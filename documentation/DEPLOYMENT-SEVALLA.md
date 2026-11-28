@@ -259,13 +259,19 @@ Until step 10, the old platforms stay as they are: both Vercel projects with the
     2. **Roll back** (as above). A rollback applies the current process settings, so this one deployment both puts the old image back and stops the web process: the old code never serves against the new schema. Check the **Processes** tab shows none running. Don't use **Deploy now** here: it builds `main`'s latest commit, which is still the bad code, and its migrate job would apply the bad migration again.
     3. Take one more manual backup, so this state can be recovered. A target keeps 5 manual backups: if it already has 5, delete the oldest first.
     4. **Restore the pre-deployment backup the step-6 way, not with the Restore button.** The backups are SQL dumps that drop and recreate only the objects they contain, so a table the bad migration added would survive a restore while its row in `_prisma_migrations` is gone, and every later deploy would then fail its migrate job on "already exists". Download the backup (`cincin-db` → **External backups** → the backup → **Download**; from a target that isn't Sevalla object storage, fetch it from that bucket), open the external connection (step 6.3), and:
+       The three commands are chained, so the schema is only emptied once `gunzip -t` has checked the file:
        ```bash
-       gunzip -t <backup>.sql.gz && echo intact
-       psql "$SEVALLA_EXTERNAL_URL" -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
+       gunzip -t <backup>.sql.gz &&
+       psql "$SEVALLA_EXTERNAL_URL" -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;' &&
        gunzip -c <backup>.sql.gz | psql --single-transaction -v ON_ERROR_STOP=1 -d "$SEVALLA_EXTERNAL_URL"
        ```
-       Only empty the schema once `gunzip -t` prints `intact`. **Everything written since that backup is lost.** If the restore fails, the schema is left empty: restore the backup from step 3 the same way.
-    5. **Check before going live:** `SELECT migration_name FROM _prisma_migrations ORDER BY 1;` should list the migrations of the code you rolled back to (`ls prisma/migrations` at that commit), and `SELECT count(*) FROM users;` should be about what it was before the bad deployment. Turn the external connection off again.
+       **Everything written since that backup is lost.** If the restore fails after the schema was emptied, restore the backup from step 3 the same way: that puts back the state before this step. Then find out why (a wrong file, a cut-off download) and repeat this step.
+    5. **Check before going live:**
+       ```bash
+       psql "$SEVALLA_EXTERNAL_URL" -c 'SELECT migration_name FROM _prisma_migrations ORDER BY 1;'
+       psql "$SEVALLA_EXTERNAL_URL" -c 'SELECT count(*) FROM users;'
+       ```
+       The migrations should be those of the code you rolled back to (`ls prisma/migrations | grep -v migration_lock` at that commit), and the user count about what you noted with the backup (step 9). Turn the external connection off again.
     6. Set the instances back to 1 and deploy with **Skip building (restart latest)**, which restarts the rolled-back image. Then fix the code on `main` (automatic deployment is off, step 2.1) before the next ordinary deploy.
 - **A static site:** revert the commit on `main`; auto-deploy publishes the previous version.
 
@@ -274,7 +280,7 @@ Until step 10, the old platforms stay as they are: both Vercel projects with the
 Deployments are by hand (step 2.1), because each one drops live multi-device games.
 
 1. Deploy at a quiet hour in Australia.
-2. If the deployment adds a migration, first take a manual backup of `cincin-db` (**External backups** → **Create backup**), with a note naming it. A target keeps 5 manual backups, each for 14 days: if it already has 5, delete the oldest first.
+2. If the deployment adds a migration, first take a manual backup of `cincin-db` (**External backups** → **Create backup**), with a note naming it. A target keeps 5 manual backups, each for 14 days: if it already has 5, delete the oldest first. Note `SELECT count(*) FROM users;` alongside it, to check a restore against (step 8).
 
 Scheduled jobs (weekly standings, season reminders, monthly wrapped) run in **UTC**. The cron schedules in `src/jobs/cronScheduler.js` have no time zone, and the image sets no `TZ`. That matches Railway, so the move changes nothing: "Mondays 09:00" goes out at 19:00 or 20:00 in Sydney. Changing that is cincin_frontend#25.
 

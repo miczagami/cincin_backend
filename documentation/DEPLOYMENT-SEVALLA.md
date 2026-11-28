@@ -155,7 +155,7 @@ A full run against the Sevalla API, with Railway untouched, so the cutover only 
 
 Do this immediately before switching `api.playcincin.com` (step 7, row c). The API is unavailable from here until its new DNS record is live. Allow the dump and restore time you measured in step 5, plus 5–10 minutes for DNS.
 
-**Go/no-go:** if `api.playcincin.com` isn't **Active** on Sevalla, with a certificate, 30 minutes after its CNAME goes in (step 7, row c), roll back (see "Rolling back"). The clock starts at the DNS change, so a long restore doesn't eat into it. Just before 6.1, check the domain still says **Verification** (step 2.7).
+**Go/no-go:** if `api.playcincin.com` isn't **Active** on Sevalla, with a certificate, 30 minutes after its CNAME goes in (step 7, row c), roll back (see "Rolling back"). The clock starts at the DNS change, so a long restore doesn't eat into it. **If a step-6 command fails** (the restore, a mismatch in 6.6, or the 6.8 deploy's migrate job), the API hasn't gone Active either: stop and roll back the same way ("The API never went Active"), then find the cause before trying again. Just before 6.1, check the domain still says **Verification** (step 2.7).
 
 1. **Stop writes on Railway.** Railway → API service → set replicas to 0. Rolling back then only needs them set back to 1. If Railway won't take 0, remove the active deployment instead; rolling back then means redeploying it.
 2. **Dump the database:**
@@ -228,15 +228,16 @@ Webhook URLs (Stripe, Onfido), Google/Apple sign-in origins and email links don'
 
 Until step 10, the old platforms stay as they are: both Vercel projects with their domains attached, the Railway API service, and Railway's Postgres. Recreate any record from the zone export (step 0).
 
-**Instance counts and variables only change when the application deploys.** Each time this section sets the Sevalla web process's instances or `CRON_ENABLED`: **Processes** → ⋯ on the web process → **Update process** (or save the variable), then deploy with **Deploy now** → **Skip building (restart latest)**, and check the **Processes** tab shows the new count. That restarts the running image with the new settings, without building. A plain **Deploy now** builds `main`'s latest commit instead, which isn't what you want in the middle of a rollback.
+**Instance counts and variables only change when the application deploys.** Each time this section sets the Sevalla web process's instances or `CRON_ENABLED`, unless a step says otherwise: **Processes** → ⋯ on the web process → **Update process** (or save the variable), then deploy with **Deploy now** → **Skip building (restart latest)**, and check the **Processes** tab shows the new count. That restarts the running image with the new settings, without building. A plain **Deploy now** builds `main`'s latest commit instead, which isn't what you want in the middle of a rollback.
 
 **Point of no return for the API:** 24 hours after a clean API cutover. After that, fix forward on Sevalla. The app and the marketing site can go back to Vercel any time before step 10.
 
 - **The app or the marketing site fails after its DNS switch** (rows a–b, any time before step 10): in Cloudflare, delete Sevalla's pointing record and recreate the Vercel record. Vercel serves again once DNS propagates. Sevalla's `_acme-challenge` record can stay.
-- **The API never went Active** (row c failed its go/no-go). Until `api` is Active, no player, webhook or check can reach Sevalla, so nothing has been written there:
+- **The API never went Active** (a step-6 command failed, or row c failed its go/no-go). Until `api` is Active, no player, webhook or check can reach Sevalla, so nothing has been written there:
   1. Set the Sevalla web process's instances to 0 and deploy, so its copy of production does nothing in the background.
-  2. Recreate Railway's CNAME and its `_railway-verify.api` TXT record.
-  3. Set the Railway API's replicas back to 1 (or redeploy it, if its deployment was removed).
+  2. Check the `api` domain on Sevalla again. If it went **Active** while you were stopping the API, Sevalla may have taken writes: follow "The API went Active, then failed" from its step 2 instead.
+  3. Recreate Railway's CNAME and its `_railway-verify.api` TXT record.
+  4. Set the Railway API's replicas back to 1 (or redeploy it, if its deployment was removed).
 
   No data is lost, because the cutover only read Railway's database. To try the cutover again later: check `CRON_ENABLED` is still `false`, set the Sevalla web process's instances back to 1 and deploy, then go from step 2.7 (the `api` domain needs to be in **Verification** within 7 days of the new window) and step 6.
 - **The API went Active, then failed.** Once `api` was Active, assume Sevalla has taken writes (players, your own step-7 checks, webhooks Stripe and Onfido won't send again), whatever the clock says:
@@ -247,8 +248,14 @@ Until step 10, the old platforms stay as they are: both Vercel projects with the
      psql "$RAILWAY_DATABASE_PUBLIC_URL" -c 'CREATE DATABASE rollback_check;'
      pg_restore --no-owner --no-acl --single-transaction -d "${RAILWAY_DATABASE_PUBLIC_URL%/*}/rollback_check" sevalla.dump
      ```
-     If the restore fails, stop here: Railway still holds its own data, and DNS still points at Sevalla. Drop `rollback_check`, turn `cincin-db`'s external connection off, set the Sevalla instances back to 1 and deploy (restart), and fix forward on Sevalla. If step 7's "Finish the cutover" hadn't run yet, run it now: the scheduled jobs are still off.
-  4. Restore it into Railway the step-6 way: empty Railway's `public` schema, then `pg_restore --single-transaction`. Then `psql "$RAILWAY_DATABASE_PUBLIC_URL" -c 'DROP DATABASE rollback_check;'`.
+     If the restore fails, stop here: Railway still holds its own data, and DNS still points at Sevalla. Drop `rollback_check`, turn `cincin-db`'s external connection off, set the Sevalla instances back to 1 and deploy (restart), and fix forward on Sevalla. If step 7's "Finish the cutover" hadn't run yet, do its two parts now: delete `CRON_ENABLED` and restart (Skip building) with the instances, and take the manual backup.
+  4. Restore **`sevalla.dump`** (not `cincin.dump`, which is Railway's data from before the cutover) into Railway. The commands are chained, so Railway is only emptied once the dump is there:
+     ```bash
+     test -s sevalla.dump &&
+     psql "$RAILWAY_DATABASE_PUBLIC_URL" -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;' &&
+     pg_restore --no-owner --no-acl --single-transaction -d "$RAILWAY_DATABASE_PUBLIC_URL" sevalla.dump
+     ```
+     If the restore fails after Railway was emptied, `rollback_check` still holds the same data: run the restore again. Then compare Railway with Sevalla (the `compare` function in step 6.6, with `compare Railway …` and `compare Sevalla …`): they must match before Railway takes traffic. Then `psql "$RAILWAY_DATABASE_PUBLIC_URL" -c 'DROP DATABASE rollback_check;'`.
   5. Set the Railway API's replicas back to 1 (or redeploy it) and recreate Railway's DNS records. Turn `cincin-db`'s external connection off again.
   6. Before any later retry: set `CRON_ENABLED=false` on Sevalla again (step 2.4), set its instances back to 1, and deploy. Then delete the `api` domain on Sevalla and add it again (step 2.7) within 7 days of the new window: the new domain has new record values, so in Cloudflare replace the old `_acme-challenge` record with the new one. Repeat the cutover from step 6.
 - **A bad deployment later on Sevalla:**
@@ -258,8 +265,7 @@ Until step 10, the old platforms stay as they are: both Vercel projects with the
     1. Set the web process's instances to 0 (**Update process**), without deploying yet.
     2. **Roll back** (as above). A rollback applies the current process settings, so this one deployment both puts the old image back and stops the web process: the old code never serves against the new schema. Check the **Processes** tab shows none running. Don't use **Deploy now** here: it builds `main`'s latest commit, which is still the bad code, and its migrate job would apply the bad migration again.
     3. Take one more manual backup, so this state can be recovered. A target keeps 5 manual backups: if it already has 5, delete the oldest first.
-    4. **Restore the pre-deployment backup the step-6 way, not with the Restore button.** The backups are SQL dumps that drop and recreate only the objects they contain, so a table the bad migration added would survive a restore while its row in `_prisma_migrations` is gone, and every later deploy would then fail its migrate job on "already exists". Download the backup (`cincin-db` → **External backups** → the backup → **Download**; from a target that isn't Sevalla object storage, fetch it from that bucket), open the external connection (step 6.3), and:
-       The three commands are chained, so the schema is only emptied once `gunzip -t` has checked the file:
+    4. **Restore the pre-deployment backup the step-6 way, not with the Restore button.** The backups are SQL dumps that drop and recreate only the objects they contain, so a table the bad migration added would survive a restore while its row in `_prisma_migrations` is gone, and every later deploy would then fail its migrate job on "already exists". Download the backup (`cincin-db` → **External backups** → the backup → **Download**; from a target that isn't Sevalla object storage, fetch it from that bucket), and open the external connection (step 6.3). Note the backup's time (UTC), for step 6. The three commands are chained, so the schema is only emptied once `gunzip -t` has checked the file:
        ```bash
        gunzip -t <backup>.sql.gz &&
        psql "$SEVALLA_EXTERNAL_URL" -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;' &&
@@ -271,8 +277,14 @@ Until step 10, the old platforms stay as they are: both Vercel projects with the
        psql "$SEVALLA_EXTERNAL_URL" -c 'SELECT migration_name FROM _prisma_migrations ORDER BY 1;'
        psql "$SEVALLA_EXTERNAL_URL" -c 'SELECT count(*) FROM users;'
        ```
-       The migrations should be those of the code you rolled back to (`ls prisma/migrations | grep -v migration_lock` at that commit), and the user count about what you noted with the backup (step 9). Turn the external connection off again.
-    6. Set the instances back to 1 and deploy with **Skip building (restart latest)**, which restarts the rolled-back image. Then fix the code on `main` (automatic deployment is off, step 2.1) before the next ordinary deploy.
+       The migrations should be those of the code you rolled back to: in a checkout at that commit, step 5.3's `comm` recipe with `$SEVALLA_EXTERNAL_URL` in place of Railway's URL prints nothing. The user count should be about what you noted with the backup (step 9). Turn the external connection off again.
+    6. **Put back the payments written since the backup.** Stripe got a 2xx for every webhook since the backup's time, so it won't send them again, and the restore has removed what they wrote. In Stripe → Developers → **Events**, list the events since that time, and for each customer in them:
+       - If they **started a checkout** in that window, the restore also removed the Stripe customer ID the API saved for them, and the subscription events find players by that ID. Put it back from the checkout session (its `customer`, and `metadata.userId`), with the external connection open: `psql "$SEVALLA_EXTERNAL_URL" -c "UPDATE users SET \"stripeCustomerId\" = 'cus_…' WHERE id = '<userId>';"`. Then resend their `checkout.session.completed` event, which links the subscription to their account.
+       - Then resend **only that customer's latest** `customer.subscription.*` event. The latest one is their current state; resending an older one would overwrite it (step 7).
+       - A player who **signed up** after the backup no longer has an account, so these events can't find them. Find them in the step-3 backup (users created after the backup's time), then cancel and refund their subscription in Stripe and tell them.
+
+       Do the same in Onfido's webhook log for checks completed in that window.
+    7. Set the instances back to 1 and deploy with **Skip building (restart latest)**, which restarts the rolled-back image. Then fix the code on `main` (automatic deployment is off, step 2.1) before the next ordinary deploy.
 - **A static site:** revert the commit on `main`; auto-deploy publishes the previous version.
 
 ## 9. Deploying the API later
@@ -280,7 +292,7 @@ Until step 10, the old platforms stay as they are: both Vercel projects with the
 Deployments are by hand (step 2.1), because each one drops live multi-device games.
 
 1. Deploy at a quiet hour in Australia.
-2. If the deployment adds a migration, first take a manual backup of `cincin-db` (**External backups** → **Create backup**), with a note naming it. A target keeps 5 manual backups, each for 14 days: if it already has 5, delete the oldest first. Note `SELECT count(*) FROM users;` alongside it, to check a restore against (step 8).
+2. If the deployment adds a migration, first take a manual backup of `cincin-db` (**External backups** → **Create backup**), with a note naming it. A target keeps 5 manual backups, each for 14 days: if it already has 5, delete the oldest first. Note the user count alongside it, to check a restore against (step 8): open the external connection (step 6.3), run `psql "$SEVALLA_EXTERNAL_URL" -c 'SELECT count(*) FROM users;'`, and turn it off again.
 
 Scheduled jobs (weekly standings, season reminders, monthly wrapped) run in **UTC**. The cron schedules in `src/jobs/cronScheduler.js` have no time zone, and the image sets no `TZ`. That matches Railway, so the move changes nothing: "Mondays 09:00" goes out at 19:00 or 20:00 in Sydney. Changing that is cincin_frontend#25.
 
@@ -333,8 +345,8 @@ Every item from the [runbook review](https://github.com/miczagami/cincin_fronten
 | W5 the API down before its domain can verify | Step 2.7 adds the domain and its `_acme-challenge` within 7 days of the window; step 7 switches the app and the marketing site first; step 6 sets a go/no-go time. |
 | W6 elided DNS targets | Step 0 exports the zone; step 8 restores records from it. |
 | W7 Stripe's "Send test event" | Step 7: watch a live delivery get a 2xx, let Stripe retry failures, and never resend subscription events by hand. |
-| G1 no rehearsal of the new API | Step 5, on a separate rehearsal static site, with the scheduled jobs off until the API cutover is done (steps 2.4 and 6), so the copy of production sends nothing, even if the cutover rolls back. |
-| G2 no backups | Step 1.2 checks the backup target; manual backups after the restore (step 6) and before migrations (step 9); step 6.2 keeps the dump. |
+| G1 no rehearsal of the new API | Step 5, on a separate rehearsal static site, with the scheduled jobs off until the API cutover is done (steps 2.4 and 7), so the copy of production sends nothing, even if the cutover rolls back. |
+| G2 no backups | Step 1.2 checks the backup target; manual backups after the cutover (step 7) and before migrations (step 9); step 6.2 keeps the dump. |
 | G3 auto-deploy drops live games | Step 2.1 turns it off; step 9 deploys by hand at quiet hours. |
 | G4 `CLIENT_IP_HEADER` not verified | Step 7, API checks. |
 | G5 cron runs in UTC | Step 9 says it's intended for now, and links cincin_frontend#25. |

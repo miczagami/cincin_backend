@@ -228,7 +228,7 @@ Webhook URLs (Stripe, Onfido), Google/Apple sign-in origins and email links don'
 
 Until step 10, the old platforms stay as they are: both Vercel projects with their domains attached, the Railway API service, and Railway's Postgres. Recreate any record from the zone export (step 0).
 
-**Instance counts and variables only change when the application deploys.** Each time this section sets the Sevalla web process's instances or `CRON_ENABLED`: **Processes** → ⋯ on the web process → **Update process** (or save the variable), then **deploy** the application, and check the **Processes** tab shows the new count. The deploy rebuilds nothing new and its migrate job has nothing to do.
+**Instance counts and variables only change when the application deploys.** Each time this section sets the Sevalla web process's instances or `CRON_ENABLED`: **Processes** → ⋯ on the web process → **Update process** (or save the variable), then deploy with **Deploy now** → **Skip building (restart latest)**, and check the **Processes** tab shows the new count. That restarts the running image with the new settings, without building. A plain **Deploy now** builds `main`'s latest commit instead, which isn't what you want in the middle of a rollback.
 
 **Point of no return for the API:** 24 hours after a clean API cutover. After that, fix forward on Sevalla. The app and the marketing site can go back to Vercel any time before step 10.
 
@@ -247,23 +247,26 @@ Until step 10, the old platforms stay as they are: both Vercel projects with the
      psql "$RAILWAY_DATABASE_PUBLIC_URL" -c 'CREATE DATABASE rollback_check;'
      pg_restore --no-owner --no-acl --single-transaction -d "${RAILWAY_DATABASE_PUBLIC_URL%/*}/rollback_check" sevalla.dump
      ```
-     If the restore fails, stop here: Railway still holds its own data, and DNS still points at Sevalla, so set the Sevalla instances back to 1, deploy, and fix forward on Sevalla.
+     If the restore fails, stop here: Railway still holds its own data, and DNS still points at Sevalla. Drop `rollback_check`, turn `cincin-db`'s external connection off, set the Sevalla instances back to 1 and deploy (restart), and fix forward on Sevalla. If step 7's "Finish the cutover" hadn't run yet, run it now: the scheduled jobs are still off.
   4. Restore it into Railway the step-6 way: empty Railway's `public` schema, then `pg_restore --single-transaction`. Then `psql "$RAILWAY_DATABASE_PUBLIC_URL" -c 'DROP DATABASE rollback_check;'`.
   5. Set the Railway API's replicas back to 1 (or redeploy it) and recreate Railway's DNS records. Turn `cincin-db`'s external connection off again.
-  6. Before any later retry: set `CRON_ENABLED=false` on Sevalla again (step 2.4), set its instances back to 1, and deploy. Then delete the `api` domain on Sevalla and add it again (step 2.7) within 7 days of the new window, and repeat the cutover from step 6.
+  6. Before any later retry: set `CRON_ENABLED=false` on Sevalla again (step 2.4), set its instances back to 1, and deploy. Then delete the `api` domain on Sevalla and add it again (step 2.7) within 7 days of the new window: the new domain has new record values, so in Cloudflare replace the old `_acme-challenge` record with the new one. Repeat the cutover from step 6.
 - **A bad deployment later on Sevalla:**
   - **Rollback** (application → **Deployments** → ⋯ on the deployment before the live one → **Roll back**) puts the previous image back without building it. It keeps the current environment variables.
   - A failed pre-deploy job already leaves the old version running.
   - Migrations only go forward: rolling the code back past a migration needs the old code to work with the new schema. If it doesn't, restore the manual backup taken before that deployment (step 9):
-    1. Roll the image back, then set the web process's instances to 0 and deploy, so nothing writes during the restore.
-    2. Take one more manual backup, so this state can be recovered. A target keeps 5 manual backups: if it already has 5, delete the oldest first.
-    3. **Restore the pre-deployment backup the step-6 way, not with the Restore button.** The backups are SQL dumps that drop and recreate only the objects they contain, so a table the bad migration added would survive a restore while its row in `_prisma_migrations` is gone, and every later deploy would then fail its migrate job on "already exists". Download the backup (`cincin-db` → **External backups** → the backup → **Download**; from a target that isn't Sevalla object storage, fetch it from that bucket), open the external connection (step 6.3), and:
+    1. Set the web process's instances to 0 (**Update process**), without deploying yet.
+    2. **Roll back** (as above). A rollback applies the current process settings, so this one deployment both puts the old image back and stops the web process: the old code never serves against the new schema. Check the **Processes** tab shows none running. Don't use **Deploy now** here: it builds `main`'s latest commit, which is still the bad code, and its migrate job would apply the bad migration again.
+    3. Take one more manual backup, so this state can be recovered. A target keeps 5 manual backups: if it already has 5, delete the oldest first.
+    4. **Restore the pre-deployment backup the step-6 way, not with the Restore button.** The backups are SQL dumps that drop and recreate only the objects they contain, so a table the bad migration added would survive a restore while its row in `_prisma_migrations` is gone, and every later deploy would then fail its migrate job on "already exists". Download the backup (`cincin-db` → **External backups** → the backup → **Download**; from a target that isn't Sevalla object storage, fetch it from that bucket), open the external connection (step 6.3), and:
        ```bash
+       gunzip -t <backup>.sql.gz && echo intact
        psql "$SEVALLA_EXTERNAL_URL" -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
        gunzip -c <backup>.sql.gz | psql --single-transaction -v ON_ERROR_STOP=1 -d "$SEVALLA_EXTERNAL_URL"
        ```
-       **Everything written since that backup is lost.** Turn the external connection off again.
-    4. Set the instances back to 1 and deploy.
+       Only empty the schema once `gunzip -t` prints `intact`. **Everything written since that backup is lost.** If the restore fails, the schema is left empty: restore the backup from step 3 the same way.
+    5. **Check before going live:** `SELECT migration_name FROM _prisma_migrations ORDER BY 1;` should list the migrations of the code you rolled back to (`ls prisma/migrations` at that commit), and `SELECT count(*) FROM users;` should be about what it was before the bad deployment. Turn the external connection off again.
+    6. Set the instances back to 1 and deploy with **Skip building (restart latest)**, which restarts the rolled-back image. Then fix the code on `main` (automatic deployment is off, step 2.1) before the next ordinary deploy.
 - **A static site:** revert the commit on `main`; auto-deploy publishes the previous version.
 
 ## 9. Deploying the API later
@@ -271,7 +274,7 @@ Until step 10, the old platforms stay as they are: both Vercel projects with the
 Deployments are by hand (step 2.1), because each one drops live multi-device games.
 
 1. Deploy at a quiet hour in Australia.
-2. If the deployment adds a migration, first take a manual backup of `cincin-db` (**External backups** → **Create backup**), with a note naming it.
+2. If the deployment adds a migration, first take a manual backup of `cincin-db` (**External backups** → **Create backup**), with a note naming it. A target keeps 5 manual backups, each for 14 days: if it already has 5, delete the oldest first.
 
 Scheduled jobs (weekly standings, season reminders, monthly wrapped) run in **UTC**. The cron schedules in `src/jobs/cronScheduler.js` have no time zone, and the image sets no `TZ`. That matches Railway, so the move changes nothing: "Mondays 09:00" goes out at 19:00 or 20:00 in Sydney. Changing that is cincin_frontend#25.
 

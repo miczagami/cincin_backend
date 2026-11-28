@@ -666,10 +666,57 @@ async function endSeason(clubId, seasonId, adminUserId) {
  * Phase 4: Now async. Includes all 5 awards:
  *   - Champion (highest total score)
  *   - Sharpest Palate (highest average per game)
- *   - Iron Stomach (played every game)
+ *   - Steady Palate (most consistent scores, among players with STEADY_PALATE_MIN_GAMES games or more)
  *   - Most Improved (score progression: 2nd-half avg − 1st-half avg)
  *   - Precision King (most specific variant bonuses across approved games)
  */
+// Fewer games than this can't show that a player's scores are consistent
+const STEADY_PALATE_MIN_GAMES = 3;
+
+/**
+ * The player whose per-game scores vary least (lowest standard deviation) across the season's
+ * approved games, among players with at least STEADY_PALATE_MIN_GAMES games. A tie goes to the
+ * player with the higher average. Returns null when nobody has played enough games.
+ */
+async function findSteadiestPlayer(clubId, seasonId, leaderboard) {
+  const season = await prisma.season.findUnique({ where: { id: seasonId } });
+  const approvedGames = await prisma.game.findMany({
+    where: {
+      cellarClubId: clubId,
+      clubApprovalStatus: "APPROVED",
+      status: "COMPLETED",
+      endedAt: {
+        gte: season.startDate,
+        ...(season.endDate ? { lte: season.endDate } : {}),
+      },
+    },
+    select: { players: { select: { userId: true, totalScore: true } } },
+  });
+
+  const scoresByPlayer = new Map();
+  for (const player of approvedGames.flatMap((g) => g.players)) {
+    scoresByPlayer.set(player.userId, [...(scoresByPlayer.get(player.userId) || []), player.totalScore]);
+  }
+
+  let steadiest = null;
+  for (const entry of leaderboard) {
+    const scores = scoresByPlayer.get(entry.userId) || [];
+    if (scores.length < STEADY_PALATE_MIN_GAMES) continue;
+    const mean = scores.reduce((sum, s) => sum + s, 0) / scores.length;
+    const spread = Math.sqrt(scores.reduce((sum, s) => sum + (s - mean) ** 2, 0) / scores.length);
+    if (!steadiest || spread < steadiest.spread || (spread === steadiest.spread && mean > steadiest.mean)) {
+      steadiest = { entry, spread, mean };
+    }
+  }
+  if (!steadiest) return null;
+
+  return {
+    userId: steadiest.entry.userId,
+    displayName: steadiest.entry.displayName,
+    value: Math.round(steadiest.spread * 10) / 10, // the standard deviation of their scores
+  };
+}
+
 async function calculateAwards(clubId, seasonId, leaderboard) {
   if (leaderboard.length === 0) return {};
 
@@ -694,15 +741,12 @@ async function calculateAwards(clubId, seasonId, leaderboard) {
     };
   }
 
-  // Iron Stomach — played every game
-  const maxGames = Math.max(...leaderboard.map((p) => p.gamesPlayed));
-  const everyGamePlayers = leaderboard.filter((p) => p.gamesPlayed === maxGames);
-  if (everyGamePlayers.length > 0) {
-    awards.ironStomach = {
-      userId: everyGamePlayers[0].userId,
-      displayName: everyGamePlayers[0].displayName,
-      value: maxGames,
-    };
+  // Steady Palate — most consistent scores (it doesn't count how much anyone played)
+  try {
+    const steadiest = await findSteadiestPlayer(clubId, seasonId, leaderboard);
+    if (steadiest) awards.steadyPalate = steadiest;
+  } catch (err) {
+    console.error("[CellarClub] Steady Palate calculation failed:", err.message);
   }
 
   // ── Phase 4: Most Improved ──

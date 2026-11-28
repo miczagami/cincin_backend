@@ -1,0 +1,116 @@
+/**
+ * Season awards: what ending a season gives out, and how earlier seasons' awards read in the season history.
+ */
+const fs = require("fs");
+const path = require("path");
+const { startServer, client, createUser, prisma } = require("./helpers");
+
+const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz";
+
+let server;
+let api;
+let hostToken;
+let host;
+
+beforeAll(async () => {
+  server = await startServer();
+  api = client(server.url);
+  hostToken = await api.login("host@test.com");
+  host = await prisma.user.findUnique({ where: { email: "host@test.com" } });
+});
+afterAll(() => server.close());
+
+/** A rolling club the host runs, with its active season. */
+async function clubWithSeason() {
+  const created = await api.post("/clubs", { name: `Awards Club ${Date.now()}`, seasonType: "ROLLING" }, { token: hostToken });
+  const detail = await api.get(`/clubs/${created.body.id}`, { token: hostToken });
+  return { clubId: created.body.id, inviteCode: created.body.inviteCode, seasonId: detail.body.activeSeason.id };
+}
+
+/** Club games the player played, one per score: approved and finished this season unless `game` says otherwise. */
+async function playGames({ clubId }, player, scores, game = {}) {
+  for (const score of scores) {
+    await prisma.game.create({
+      data: {
+        hostId: host.id,
+        bottleId: BOTTLE_ID,
+        gameCode: Math.random().toString(36).slice(2, 8).toUpperCase(),
+        status: "COMPLETED",
+        endedAt: new Date(),
+        cellarClubId: clubId,
+        clubApprovalStatus: "APPROVED",
+        players: { create: { userId: player.id, totalScore: score } },
+        ...game,
+      },
+    });
+  }
+}
+
+/** A new club member who has played approved club games this season, one game per score. */
+async function memberWithGames(club, name, scores) {
+  const member = await createUser({ name });
+  await api.post("/clubs/join", { inviteCode: club.inviteCode }, { token: await api.login(member.email) });
+  await playGames(club, member, scores);
+  return member;
+}
+
+test("Steady Palate goes to the player with the most consistent scores, among players with at least 3 games", async () => {
+  const club = await clubWithSeason();
+  await memberWithGames(club, "Volume Player", [100, 20, 90, 10, 80]); // most games and points, scores all over the place
+  const steady = await memberWithGames(club, "Steady Player", [50, 52, 48]);
+  await memberWithGames(club, "Two-Game Player", [60, 60]); // identical scores, but too few games
+
+  const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.status).toBe(200);
+  // 50, 52 and 48 sit a standard deviation of 1.6 pts from their average of 50
+  expect(ended.body.awards.steadyPalate).toEqual({ userId: steady.id, displayName: "Steady Player", value: 1.6 });
+  expect(ended.body.awards).not.toHaveProperty("ironStomach");
+});
+
+test("between two equally consistent players, Steady Palate goes to the one with the higher average", async () => {
+  const club = await clubWithSeason();
+  // The same spread of scores; the busier player leads the standings on total points
+  await memberWithGames(club, "Busy Player", [40, 42, 44, 40, 42, 44]);
+  const high = await memberWithGames(club, "Higher Average", [70, 72, 74]);
+
+  const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.body.awards.steadyPalate).toMatchObject({ userId: high.id });
+});
+
+test("no one wins Steady Palate when no player has 3 games in the season", async () => {
+  const club = await clubWithSeason();
+  await memberWithGames(club, "Pair Player", [50, 50]);
+
+  const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.status).toBe(200);
+  expect(ended.body.awards).toHaveProperty("champion");
+  expect(ended.body.awards).not.toHaveProperty("steadyPalate");
+});
+
+test("only the season's approved, finished games count towards Steady Palate", async () => {
+  const club = await clubWithSeason();
+  const steady = await memberWithGames(club, "Counted Player", [50, 56, 44]); // 4.9 pts from their average
+  // Each of these players is 8.2 pts from their average in the season's games, but would be
+  // 4.7 pts from it if six more games of 50 counted
+  const SIX_FIFTIES = [50, 50, 50, 50, 50, 50];
+  const unapproved = await memberWithGames(club, "Unapproved Player", [40, 60, 50]);
+  await playGames(club, unapproved, SIX_FIFTIES, { clubApprovalStatus: "PENDING" });
+  const lastSeason = await memberWithGames(club, "Last Season Player", [40, 60, 50]);
+  await playGames(club, lastSeason, SIX_FIFTIES, { endedAt: new Date("2020-01-01") });
+  const unfinished = await memberWithGames(club, "Unfinished Player", [40, 60, 50]);
+  await playGames(club, unfinished, SIX_FIFTIES, { status: "IN_PROGRESS" });
+  const otherClub = await memberWithGames(club, "Other Club Player", [40, 60, 50]);
+  await playGames(await clubWithSeason(), otherClub, SIX_FIFTIES);
+  // A season with an end date counts only the games that finished by then
+  const endDate = new Date(Date.now() + 24 * 3600 * 1000);
+  await prisma.season.update({ where: { id: club.seasonId }, data: { endDate } });
+  const late = await memberWithGames(club, "Late Player", [40, 60, 50]);
+  await playGames(club, late, SIX_FIFTIES, { endedAt: new Date(endDate.getTime() + 3600 * 1000) });
+
+  const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.body.awards.steadyPalate).toMatchObject({ userId: steady.id });
+});

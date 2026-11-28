@@ -279,7 +279,7 @@ Until step 10, the old platforms stay as they are: both Vercel projects with the
        ```
        The migrations should be those of the code you rolled back to: in a checkout at that commit, step 5.3's recipe with `$SEVALLA_EXTERNAL_URL` in place of Railway's URL, and `comm -3` in place of `comm -13`, prints nothing. (`-3` also shows a migration the database has and the code doesn't, which a wrong backup would leave.) The user count should be about what you noted with the backup (step 9). Keep the external connection open for step 6.
     6. **Put back what the restore removed, before going live.** Stripe and Onfido got a 2xx for every webhook between the backup's time and the stop in step 2, so they won't send those again, and the restore has removed what they wrote. It has also removed the IDs the API saved when a player started a checkout or an age check, which the later webhooks need to find them. With the external connection still open:
-       - **Stripe customers:** in Stripe → **Customers**, list the customers created since the backup's time, whether or not they went on to pay. For each, take the player ID from their checkout session (`metadata.userId`) and check the player still exists: `psql "$SEVALLA_EXTERNAL_URL" -c "SELECT id FROM users WHERE id = '<userId>';"`.
+       - **Stripe customers:** in Stripe → **Customers**, list the customers created since the backup's time, whether or not they went on to pay. For each, take the player ID from the customer's own `metadata.userId` (the API sets it when it creates the customer) and check the player still exists: `psql "$SEVALLA_EXTERNAL_URL" -c "SELECT id FROM users WHERE id = '<userId>';"`.
          - No row: they signed up after the backup and their account is gone. Cancel and refund anything they paid in Stripe, expire any open checkout session of theirs, and tell them.
          - Otherwise, put back their customer ID: `psql "$SEVALLA_EXTERNAL_URL" -c "UPDATE users SET \"stripeCustomerId\" = 'cus_…' WHERE id = '<userId>';"`. Without it, a checkout they open before the stop and pay later would never be found by the subscription events.
 
@@ -288,12 +288,12 @@ Until step 10, the old platforms stay as they are: both Vercel projects with the
 
        Turn the external connection off again.
     7. Set the instances back to 1 and deploy with **Skip building (restart latest)**, which restarts the rolled-back image. Then fix the code on `main` (automatic deployment is off, step 2.1) before the next ordinary deploy.
-    8. **Resend the webhooks, once Stripe's own retries are done.** Stripe retries on its own, over hours, the deliveries that failed while the API was stopped, and the API applies each one's state as it arrives. A late retry of an older event would overwrite a newer one you resent, so wait until the endpoint (Stripe → Developers → Webhooks → your endpoint) shows no deliveries still to retry. Then, for each remaining customer from step 6, resend in this order (Stripe → the event → **Resend**), skipping any that didn't happen in the window:
-       1. their `checkout.session.completed`, which links the subscription to their account;
-       2. their `customer.subscription.created`, which records their trial;
-       3. their latest `customer.subscription.*` event, if it isn't the one in 2. That is their current state.
+    8. **Resend the webhooks, once Stripe's own retries are done.** Stripe retries on its own, over hours, the deliveries that failed while the API was stopped, and the API applies each one's state as it arrives. A late retry of an older event would overwrite a newer one you resent, so wait until the endpoint (Stripe → Developers → Webhooks → your endpoint) shows no deliveries still to retry. Then list, in Stripe → Developers → **Events**, every customer with a subscription event since the backup's time: new customers and returning ones, leaving out those whose account is gone (step 6). For each, resend in this order (Stripe → the event → **Resend**):
+       1. their `checkout.session.completed`, if it was since the backup: it links the subscription to their account;
+       2. their `customer.subscription.created`, if it was since the backup: it records their trial;
+       3. **always**, their latest `customer.subscription.*` event, whenever it happened, including one Stripe has just retried. It is their current state, and it has to come last.
 
-       Resend nothing else older than their latest subscription event (see step 7's webhook checks). In Onfido, resend each check from step 6 that has completed. In-app "payment failed" notifications from the window aren't put back.
+       Resend nothing else older than their latest subscription event (see step 7's webhook checks). In Onfido, resend every check completed since the backup's time, whenever its applicant was created: a check started before the backup and finished in the window is found by the reference the restore kept. In-app "payment failed" notifications from the window aren't put back.
 
 - **A static site:** revert the commit on `main`; auto-deploy publishes the previous version.
 

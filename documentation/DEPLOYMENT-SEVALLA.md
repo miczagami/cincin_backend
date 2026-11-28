@@ -215,7 +215,7 @@ Checks after each switch:
   - `curl https://api.playcincin.com/health` returns ok (status 200, `"database":"connected"`).
   - Log in on the app.
   - Start a multi-device game. In DevTools → Network, the `socket.io` request should upgrade (status **101**).
-  - **Webhooks:** in Stripe → Developers → Webhooks → your endpoint, watch for the first live event delivered after the switch, and check it got a 2xx. Stripe retries deliveries that failed during the outage on its own. **Don't resend subscription events by hand:** the API applies each event's state as it arrives, with no check on its age, so an old `customer.subscription.deleted` would downgrade a player who has since resubscribed, and an old `invoice.payment_failed` sends them another "payment failed" message. In Onfido's webhook log, resend only checks that failed during the outage. (The Stripe CLI's `stripe trigger` only sends test-mode events, so it can't check the live endpoint.)
+  - **Webhooks:** in Stripe → Developers → Webhooks → your endpoint, watch for the first live event delivered after the switch, and check it got a 2xx. Stripe retries deliveries that failed during the outage on its own. **Don't resend subscription events by hand** (the only exception is restoring a backup, step 8, which says exactly which ones): the API applies each event's state as it arrives, with no check on its age, so an old `customer.subscription.deleted` would downgrade a player who has since resubscribed, and an old `invoice.payment_failed` sends them another "payment failed" message. In Onfido's webhook log, resend only checks that failed during the outage. (The Stripe CLI's `stripe trigger` only sends test-mode events, so it can't check the live endpoint.)
   - **Per-visitor rate limits (`CLIENT_IP_HEADER`):** request `https://api.playcincin.com/api/scan/taxonomy` from two different networks, for example Wi-Fi and phone data, with the app closed on both devices so only your requests count, and compare the `RateLimit-Remaining` response headers (the response itself is a 401 without a login, which is fine). Each network should count down on its own, by exactly 1 per request. If they share one count, the header isn't reaching the API, and every player shares one limit of 100 requests per 15 minutes.
   - Then work through the checklist's per-feature checks: push, the email sender, the Onfido webhook and the Stripe live webhook.
   - **Finish the cutover**, once `api` is **Active** and these checks pass:
@@ -236,7 +236,7 @@ Until step 10, the old platforms stay as they are: both Vercel projects with the
 - **The API never went Active** (a step-6 command failed, or row c failed its go/no-go). Until `api` is Active, no player, webhook or check can reach Sevalla, so nothing has been written there:
   1. Set the Sevalla web process's instances to 0 and deploy, so its copy of production does nothing in the background.
   2. Check the `api` domain on Sevalla again. If it went **Active** while you were stopping the API, Sevalla may have taken writes: follow "The API went Active, then failed" from its step 2 instead.
-  3. Recreate Railway's CNAME and its `_railway-verify.api` TXT record.
+  3. If row c was done, recreate Railway's CNAME and its `_railway-verify.api` TXT record.
   4. Set the Railway API's replicas back to 1 (or redeploy it, if its deployment was removed).
 
   No data is lost, because the cutover only read Railway's database. To try the cutover again later: check `CRON_ENABLED` is still `false`, set the Sevalla web process's instances back to 1 and deploy, then go from step 2.7 (the `api` domain needs to be in **Verification** within 7 days of the new window) and step 6.
@@ -277,14 +277,21 @@ Until step 10, the old platforms stay as they are: both Vercel projects with the
        psql "$SEVALLA_EXTERNAL_URL" -c 'SELECT migration_name FROM _prisma_migrations ORDER BY 1;'
        psql "$SEVALLA_EXTERNAL_URL" -c 'SELECT count(*) FROM users;'
        ```
-       The migrations should be those of the code you rolled back to: in a checkout at that commit, step 5.3's `comm` recipe with `$SEVALLA_EXTERNAL_URL` in place of Railway's URL prints nothing. The user count should be about what you noted with the backup (step 9). Turn the external connection off again.
-    6. **Put back the payments written since the backup.** Stripe got a 2xx for every webhook since the backup's time, so it won't send them again, and the restore has removed what they wrote. In Stripe → Developers → **Events**, list the events since that time, and for each customer in them:
-       - If they **started a checkout** in that window, the restore also removed the Stripe customer ID the API saved for them, and the subscription events find players by that ID. Put it back from the checkout session (its `customer`, and `metadata.userId`), with the external connection open: `psql "$SEVALLA_EXTERNAL_URL" -c "UPDATE users SET \"stripeCustomerId\" = 'cus_…' WHERE id = '<userId>';"`. Then resend their `checkout.session.completed` event, which links the subscription to their account.
-       - Then resend **only that customer's latest** `customer.subscription.*` event. The latest one is their current state; resending an older one would overwrite it (step 7).
-       - A player who **signed up** after the backup no longer has an account, so these events can't find them. Find them in the step-3 backup (users created after the backup's time), then cancel and refund their subscription in Stripe and tell them.
+       The migrations should be those of the code you rolled back to: in a checkout at that commit, step 5.3's recipe with `$SEVALLA_EXTERNAL_URL` in place of Railway's URL, and `comm -3` in place of `comm -13`, prints nothing. (`-3` also shows a migration the database has and the code doesn't, which a wrong backup would leave.) The user count should be about what you noted with the backup (step 9). Turn the external connection off again.
+    6. **Put back what the restore removed, before going live.** Stripe and Onfido got a 2xx for every webhook between the backup's time and the stop in step 1, so they won't send those again, and the restore has removed what they wrote. With the external connection still open:
+       - **Players who no longer exist:** in Stripe → Developers → **Events**, list the events since the backup's time. For each customer in them, take the player ID from their checkout session (`metadata.userId`) and check it: `psql "$SEVALLA_EXTERNAL_URL" -c "SELECT id FROM users WHERE id = '<userId>';"`. No row means they signed up after the backup and their account is gone: cancel and refund their subscription in Stripe, and tell them. Leave them out of the rest of this step.
+       - **Stripe customer IDs:** for a remaining player who started a checkout in that window, put back the customer ID the API saved for them (the checkout session's `customer`): `psql "$SEVALLA_EXTERNAL_URL" -c "UPDATE users SET \"stripeCustomerId\" = 'cus_…' WHERE id = '<userId>';"`. The subscription events find players by it.
+       - **Age checks:** in Onfido's webhook log, list the checks completed since the backup's time. For each whose player had no `ageVerifyRef` before (it was saved when the check started, after the backup), put it back: match the Onfido applicant's email to the player, then `psql "$SEVALLA_EXTERNAL_URL" -c "UPDATE users SET \"ageVerifyRef\" = '<applicant id>', \"ageVerifyRegion\" = 'AU' WHERE email = '<email>';"` (the region the check was for).
 
-       Do the same in Onfido's webhook log for checks completed in that window.
+       Turn the external connection off again.
     7. Set the instances back to 1 and deploy with **Skip building (restart latest)**, which restarts the rolled-back image. Then fix the code on `main` (automatic deployment is off, step 2.1) before the next ordinary deploy.
+    8. **Resend the webhooks, now that the API is running.** Stripe also retries on its own the deliveries that failed while the API was stopped; let those show as delivered first. Then, for each remaining customer from step 6, resend in this order (Stripe → the event → **Resend**), skipping any that didn't happen in the window:
+       1. their `checkout.session.completed`, which links the subscription to their account;
+       2. their `customer.subscription.created`, which records their trial;
+       3. their latest `customer.subscription.*` event, if it isn't the one in 2. That is their current state.
+
+       Resend nothing older than their latest subscription event: the API applies each event's state as it arrives, so an older one would overwrite the current state (see step 7's webhook checks). In Onfido, resend each check from step 6.
+
 - **A static site:** revert the commit on `main`; auto-deploy publishes the previous version.
 
 ## 9. Deploying the API later
@@ -344,7 +351,7 @@ Every item from the [runbook review](https://github.com/miczagami/cincin_fronten
 | W4 commas in `GOOGLE_CLIENT_IDS` / `APPLE_CLIENT_IDS` | Checked: Sevalla passes commas literally at runtime, so no code change is needed. Step 2.4 says so, and step 2.6 prints the values. (Social sign-in can't be rehearsed, step 5.6.) |
 | W5 the API down before its domain can verify | Step 2.7 adds the domain and its `_acme-challenge` within 7 days of the window; step 7 switches the app and the marketing site first; step 6 sets a go/no-go time. |
 | W6 elided DNS targets | Step 0 exports the zone; step 8 restores records from it. |
-| W7 Stripe's "Send test event" | Step 7: watch a live delivery get a 2xx, let Stripe retry failures, and never resend subscription events by hand. |
+| W7 Stripe's "Send test event" | Step 7: watch a live delivery get a 2xx, let Stripe retry failures, and never resend subscription events by hand, except as step 8's backup restore sets out. |
 | G1 no rehearsal of the new API | Step 5, on a separate rehearsal static site, with the scheduled jobs off until the API cutover is done (steps 2.4 and 7), so the copy of production sends nothing, even if the cutover rolls back. |
 | G2 no backups | Step 1.2 checks the backup target; manual backups after the cutover (step 7) and before migrations (step 9); step 6.2 keeps the dump. |
 | G3 auto-deploy drops live games | Step 2.1 turns it off; step 9 deploys by hand at quiet hours. |

@@ -114,3 +114,27 @@ test("only the season's approved, finished games count towards Steady Palate", a
 
   expect(ended.body.awards.steadyPalate).toMatchObject({ userId: steady.id });
 });
+
+test("an Iron Stomach award from an earlier season reads as Steady Palate once the rename migration has run", async () => {
+  const winner = { userId: host.id, displayName: "Test Host", value: 210 };
+  const mostGames = { userId: host.id, displayName: "Test Host", value: 7 };
+  const club = await clubWithSeason();
+  await prisma.season.update({
+    where: { id: club.seasonId },
+    data: { status: "ENDED", endDate: new Date(), awards: { champion: winner, ironStomach: mostGames } },
+  });
+  // Seasons without an Iron Stomach award are left as they were
+  const otherClub = await clubWithSeason();
+  await prisma.season.update({
+    where: { id: otherClub.seasonId },
+    data: { status: "ENDED", endDate: new Date(), awards: { champion: winner } },
+  });
+
+  const migration = path.join(__dirname, "../../prisma/migrations/20261128000000_rename_iron_stomach_award/migration.sql");
+  await prisma.$executeRawUnsafe(fs.readFileSync(migration, "utf8"));
+
+  const history = await api.get(`/clubs/${club.clubId}/seasons`, { token: hostToken });
+  expect(history.body[0].awards).toEqual({ champion: winner, steadyPalate: mostGames });
+  const otherHistory = await api.get(`/clubs/${otherClub.clubId}/seasons`, { token: hostToken });
+  expect(otherHistory.body[0].awards).toEqual({ champion: winner });
+});

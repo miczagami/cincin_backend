@@ -676,7 +676,8 @@ const STEADY_PALATE_MIN_GAMES = 3;
 /**
  * The player whose per-game scores vary least (lowest standard deviation) across the season's
  * approved games, among players with at least STEADY_PALATE_MIN_GAMES games. A tie goes to the
- * player with the higher average. Returns null when nobody has played enough games.
+ * player with the higher average, then by name, so it never depends on how many games anyone
+ * played. Returns null when nobody has played enough games.
  */
 async function findSteadiestPlayer(clubId, seasonId, leaderboard) {
   const season = await prisma.season.findUnique({ where: { id: seasonId } });
@@ -698,22 +699,30 @@ async function findSteadiestPlayer(clubId, seasonId, leaderboard) {
     scoresByPlayer.set(player.userId, [...(scoresByPlayer.get(player.userId) || []), player.totalScore]);
   }
 
-  let steadiest = null;
-  for (const entry of leaderboard) {
-    const scores = scoresByPlayer.get(entry.userId) || [];
-    if (scores.length < STEADY_PALATE_MIN_GAMES) continue;
-    const mean = scores.reduce((sum, s) => sum + s, 0) / scores.length;
-    const spread = Math.sqrt(scores.reduce((sum, s) => sum + (s - mean) ** 2, 0) / scores.length);
-    if (!steadiest || spread < steadiest.spread || (spread === steadiest.spread && mean > steadiest.mean)) {
-      steadiest = { entry, spread, mean };
-    }
-  }
-  if (!steadiest) return null;
+  // Scores are whole numbers, so compare in integers: the variance is spread / n², where
+  // spread = n·Σx² − (Σx)², and the average is Σx / n. Floats would tell equal spreads apart.
+  const candidates = leaderboard
+    .map((entry) => {
+      const scores = scoresByPlayer.get(entry.userId) || [];
+      const n = scores.length;
+      const sum = scores.reduce((total, x) => total + x, 0);
+      const spread = n * scores.reduce((total, x) => total + x * x, 0) - sum * sum;
+      return { entry, n, sum, spread };
+    })
+    .filter((c) => c.n >= STEADY_PALATE_MIN_GAMES);
+  if (candidates.length === 0) return null;
+
+  const steadier = (a, b) =>
+    a.spread * b.n * b.n - b.spread * a.n * a.n || // lower variance
+    b.sum * a.n - a.sum * b.n || // higher average
+    a.entry.displayName.localeCompare(b.entry.displayName) ||
+    a.entry.userId.localeCompare(b.entry.userId);
+  const steadiest = candidates.sort(steadier)[0];
 
   return {
     userId: steadiest.entry.userId,
     displayName: steadiest.entry.displayName,
-    value: Math.round(steadiest.spread * 10) / 10, // the standard deviation of their scores
+    value: Math.round((Math.sqrt(steadiest.spread) / steadiest.n) * 10) / 10, // the standard deviation of their scores
   };
 }
 

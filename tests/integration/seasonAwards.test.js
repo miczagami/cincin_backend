@@ -79,6 +79,57 @@ test("between two equally consistent players, Steady Palate goes to the one with
   expect(ended.body.awards.steadyPalate).toMatchObject({ userId: high.id });
 });
 
+test("equally consistent players are told apart exactly, not by rounding noise", async () => {
+  const club = await clubWithSeason();
+  // 21, 36, 34 and 56, 71, 69 have exactly the same spread (the second is the first plus 35)
+  await memberWithGames(club, "Lower Average", [21, 36, 34]);
+  const higher = await memberWithGames(club, "Higher Average", [56, 71, 69]);
+
+  const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.body.awards.steadyPalate).toMatchObject({ userId: higher.id });
+});
+
+test("a full tie on spread and average goes by name, not by who played more", async () => {
+  const club = await clubWithSeason();
+  await memberWithGames(club, "Zed Taster", [50, 50, 50, 50, 50, 50]); // more games and points
+  const anna = await memberWithGames(club, "Anna Taster", [50, 50, 50]);
+
+  const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.body.awards.steadyPalate).toMatchObject({ userId: anna.id });
+});
+
+test("a full tie on spread and average doesn't go to whoever played fewer games either", async () => {
+  const club = await clubWithSeason();
+  await memberWithGames(club, "Zed Taster", [50, 50, 50]);
+  const anna = await memberWithGames(club, "Anna Taster", [50, 50, 50, 50, 50, 50]);
+
+  const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.body.awards.steadyPalate).toMatchObject({ userId: anna.id });
+});
+
+test("a full tie between two players of the same name has the same winner whichever of them played more", async () => {
+  const first = await clubWithSeason();
+  const second = await clubWithSeason();
+  const sam = await memberWithGames(first, "Sam Taster", [50, 50, 50]);
+  const otherSam = await memberWithGames(first, "Sam Taster", [50, 50, 50, 50, 50, 50]);
+  for (const member of [sam, otherSam]) {
+    await api.post("/clubs/join", { inviteCode: second.inviteCode }, { token: await api.login(member.email) });
+  }
+  await playGames(second, sam, [50, 50, 50, 50, 50, 50]);
+  await playGames(second, otherSam, [50, 50, 50]);
+
+  const winners = [];
+  for (const club of [first, second]) {
+    const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+    winners.push(ended.body.awards.steadyPalate.userId);
+  }
+
+  expect(winners[1]).toBe(winners[0]);
+});
+
 test("no one wins Steady Palate when no player has 3 games in the season", async () => {
   const club = await clubWithSeason();
   await memberWithGames(club, "Pair Player", [50, 50]);

@@ -50,7 +50,7 @@ Real-time multiplayer and Cellar Club system for the CinCin AI tasting game.
 - Admin approval workflow with push notification
 - Approved games contribute cumulative scores to season leaderboard
 - Season end: final standings snapshot, awards calculation, member notifications
-- Awards: Champion, Sharpest Palate (best avg), Iron Stomach (most games)
+- Awards: Champion, Sharpest Palate (best avg), Steady Palate (most consistent scores, 3+ games)
 - Admin can start new season with same or modified settings, or archive club
 - Season history preserved and accessible
 

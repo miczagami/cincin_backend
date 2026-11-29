@@ -52,14 +52,19 @@ const FILTERED = "[Filtered]";
 // Keys whose values are personal data or secrets, under an object key or written in text.
 // Compared lowercase without "_" or "-". A key matches whole, or with a "*", as the start
 // ("password*") or the end ("*token") of a longer key.
+// People's names, dates of birth, addresses and phone numbers: written bare in text, their values
+// can hold spaces.
+const PERSONAL_KEYS = [
+  "displayname", "firstname", "lastname", "fullname", "username", "customername",
+  "dob", "dateofbirth", "birthdate", "address", "addresses", "phone",
+];
 const SENSITIVE_KEYS = [
-  "email", "displayname", "firstname", "lastname", "fullname", "username",
-  "dob", "dateofbirth", "birthdate", "phone", "address", "addresses",
+  ...PERSONAL_KEYS, "email",
   "password*", "*password", "authorization", "cookie", "cookies", "setcookie", "signature",
   "stripesignature", "xsha2signature", "apikey", "*secret", "*token",
   // Provider payloads: Onfido applicants, documents and reports; Stripe customers and raw errors
   "applicant", "applicants", "document", "documents", "report", "reports", "breakdown", "properties",
-  "idnumbers", "documentnumbers", "raw", "payload", "customeremail", "customername", "customerdetails", "billingdetails",
+  "idnumbers", "documentnumbers", "raw", "payload", "customeremail", "customerdetails", "billingdetails",
   "shipping", "shippingdetails", "receiptemail", "paymentmethoddetails", "card",
 ];
 // People's names: name, playerName, guestName, guestPlayerNames. Not applied under object keys where
@@ -85,15 +90,6 @@ const keyInTextPattern = (rule) => {
   return `${rule.startsWith("*") ? String.raw`\w*` : ""}${spelled}${rule.endsWith("*") ? String.raw`\w*` : ""}`;
 };
 
-// Those keys inside text: JSON, JS object literals (Prisma echoes its arguments) and key=value.
-// A value is a quoted string, a Date as Prisma prints it, an object (one level of nesting inside),
-// a list, a "Bearer <token>", or a bare word. A Date or list that is never closed runs to the end of the
-// text: were its ")" or "]" required, each key before it would read on to the end and fail, which is
-// quadratic.
-const KEY_IN_TEXT = new RegExp(
-  String.raw`(["']?)\b(${[...SENSITIVE_KEYS, ...NAME_KEYS].map(keyInTextPattern).join("|")})\1(\s*[:=]\s*)("[^"]*"|'[^']*'|(?:new\s+)?Date\([^)]*\)?|\{(?:[^{}]|\{[^{}]*\})*\}|\[[^\]]*\]?|Bearer\s+[^\s,&}\]]+|[^\s,&}\]]+)`,
-  "gi"
-);
 const TEXT_PATTERNS = [
   // The lookbehind starts a match only where an address can start, so a long run of word
   // characters is read once, not once from every position in it
@@ -105,8 +101,31 @@ const TEXT_PATTERNS = [
   [/\bwhsec_\w+/g, "[stripe key]"],
 ];
 
+// What scrubbing leaves in place of a value. Scrubbed again (an error can wrap a scrubbed message),
+// a marker after a key stays as it is.
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const MARKER = `(?:${[FILTERED, ...TEXT_PATTERNS.map(([, replacement]) => replacement)].map(escapeRegExp).join("|")})`;
+
+// Those keys inside text: JSON, JS object literals (Prisma echoes its arguments) and key=value.
+// A value is a quoted string (to its closing quote: an escaped one doesn't close it), a Date as
+// Prisma prints it, an object (one level of nesting inside), a list, a "Bearer <token>", or a bare
+// value. A Date or list that is never closed runs to the end of the text: were its ")" or "]"
+// required, each key before it would read on to the end and fail, which is quadratic.
+const VALUE_IN_TEXT = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:new\s+)?Date\([^)]*\)?|\{(?:[^{}]|\{[^{}]*\})*\}|\[[^\]]*\]?|Bearer\s+[^\s,&}\]]+`;
+const keyInText = (rules, bareValue) => new RegExp(
+  String.raw`(["']?)\b(${rules.map(keyInTextPattern).join("|")})\1(\s*[:=](?!\s*(?:Bearer\s+)?${MARKER})\s*)(${VALUE_IN_TEXT}|${bareValue})`,
+  "gi"
+);
+// A bare name can hold spaces ("name=Jane Doe"), so it runs on to a delimiter that plainly ends a
+// value, or the end of the line: the rest of a sentence may go with it, but never a surname
+const PERSONAL_IN_TEXT = keyInText([...PERSONAL_KEYS, ...NAME_KEYS], String.raw`[^&,;})\n]+`);
+// A bare secret is one word
+const KEY_IN_TEXT = keyInText(SENSITIVE_KEYS, String.raw`[^\s,&}\]]+`);
+
 function scrubText(text) {
-  let out = text.replace(KEY_IN_TEXT, (_m, quote, key, sep) => `${quote}${key}${quote}${sep}${FILTERED}`);
+  const filterValue = (_m, quote, key, sep) => `${quote}${key}${quote}${sep}${FILTERED}`;
+  // Personal values first: read as one word, a name would leave its surname behind
+  let out = text.replace(PERSONAL_IN_TEXT, filterValue).replace(KEY_IN_TEXT, filterValue);
   for (const [pattern, replacement] of TEXT_PATTERNS) out = out.replace(pattern, replacement);
   return out;
 }

@@ -134,11 +134,30 @@ test.each([
   ["a bearer token after a colon", "Authorization: Bearer abcdef123456", ["abcdef123456"]],
   ["a bearer token after an equals sign", "authorization=Bearer abcdef123456", ["abcdef123456"]],
   ["Onfido document numbers", '{"document_numbers":[{"type":"passport","value":"PA1234567"}]}', ["PA1234567"]],
+  ["a quoted name holding escaped quotes", 'data: {\n  displayName: "Jane \\"JJ\\" Doe",\n}', ["JJ", "Doe"]],
+  ["a single-quoted name holding an escaped quote", "lastName: 'O\\'Brien Smith'", ["Brien", "Smith"]],
+  ["a bare name holding a space", "lookup failed name=Jane Doe for club", ["Jane", "Doe"]],
+  ["a bare first name holding a space", "Onfido 422: first_name=Mary Ann", ["Ann"]],
+  ["a bare date of birth holding spaces", "age check failed: dateOfBirth=12 April 1990", ["April", "1990"]],
+  ["a bare address holding spaces", "Stripe 400: address=12 Vine St", ["Vine St"]],
+  ["a bare phone number holding spaces", "SMS failed: phone=+61 400 123 456", ["400 123 456"]],
 ])("scrubbing removes %s from message text", (_shape, text, secrets) => {
   const { message } = scrubEvent({ message: text });
 
   for (const secret of secrets) expect(message).not.toContain(secret);
   expect(message).toContain("[Filtered]");
+});
+
+// A bare personal value runs to the first delimiter that ends a value in text, not past it
+test.each([
+  ["an ampersand", "name=Jane Doe&club=club-77", "name=[Filtered]&club=club-77"],
+  ["a comma", "name=Jane Doe, in club-77", "name=[Filtered], in club-77"],
+  ["a semicolon", "name=Jane Doe; in club-77", "name=[Filtered]; in club-77"],
+  ["a closing brace", "{ name: Jane Doe } in club-77", "{ name: [Filtered]} in club-77"],
+  ["a closing parenthesis", "(name=Jane Doe) in club-77", "(name=[Filtered]) in club-77"],
+  ["the end of the line", "name=Jane Doe\nUnknown argument `nickname`.", "name=[Filtered]\nUnknown argument `nickname`."],
+])("a bare name ends at %s, and the text after it stays", (_delimiter, text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
 test("scrubbing removes names and document numbers held under object keys", () => {
@@ -180,6 +199,14 @@ test.each([
   ["a key that ends in names", { nicknames: ["JJ"] }, "JJ"],
 ])("scrubbing removes %s under an object key, as it does in text", (_kind, extra, secret) => {
   expect(JSON.stringify(scrubEvent({ extra }).extra)).not.toContain(secret);
+});
+
+// An event can be scrubbed again (an error that wraps a scrubbed message); what was replaced stays as it is
+test.each([
+  ["a bearer token", "Authorization: Bearer [token]"],
+  ["an email", "email: [email]"],
+])("scrubbing again keeps the marker left for %s", (_kind, text) => {
+  expect(scrubEvent({ message: text }).message).toBe(text);
 });
 
 test("scrubbing keeps the names Sentry itself records about the runtime and SDK", () => {
@@ -227,6 +254,11 @@ test.each([
   ["many lists after a key that are never closed", "name: [a ".repeat(LONG / 9)],
   ["many Dates after a key that are never closed", "dob: new Date(".repeat(LONG / 14)],
   ["many dash-joined starts of a token", "eyJa-".repeat(LONG / 5)],
+  ["a quoted name that is never closed", 'name: "' + "Jane ".repeat(LONG / 5)],
+  ["a quoted value that is never closed, holding a run of backslashes", 'password: "' + "\\".repeat(LONG)],
+  ["many quoted values, each never closed on its line", 'displayName: "a\\\n'.repeat(LONG / 18)],
+  ["many escaped quotes in one quoted name", 'name: "' + '\\"'.repeat(LONG / 2) + '"'],
+  ["many bare names, each running to the end of its line", "name=Jane Doe\n".repeat(LONG / 14)],
 ])("scrubbing %s finishes well under a second", (_shape, text) => {
   const started = Date.now();
   scrubEvent({ message: text });

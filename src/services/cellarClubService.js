@@ -165,6 +165,7 @@ async function listUserClubs(userId) {
     id: m.club.id,
     clubId: m.club.id,
     name: m.club.name,
+    inviteCode: m.club.inviteCode,
     role: m.role,
     adminName: m.club.admin.displayName,
     memberCount: m.club.members.length,

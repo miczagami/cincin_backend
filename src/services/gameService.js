@@ -812,14 +812,21 @@ async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null } 
     });
   }
 
+  return { message: "Score locked", finalScore: player.totalScore, allOut: await everyoneOut(gameId) };
+}
+
+/**
+ * Whether no player of the game, registered or guest, is still active: everyone has opted out
+ * (or dropped out), which ends the game (Section 4.8).
+ */
+async function everyoneOut(gameId) {
   const activeRegistered = await prisma.gamePlayer.count({
     where: { gameId, status: "ACTIVE" },
   });
   const activeGuests = await prisma.guestPlayer.count({
     where: { gameId, status: "ACTIVE" },
   });
-
-  return { message: "Score locked", finalScore: player.totalScore, allOut: activeRegistered + activeGuests === 0 };
+  return activeRegistered + activeGuests === 0;
 }
 
 // ═══════════════════════════════════════════
@@ -854,11 +861,12 @@ async function advanceRound(gameId, hostId) {
     ...game.guestPlayers.map(g => ({ ...g, type: "guest" })),
   ].sort((a, b) => a.playerOrder - b.playerOrder);
 
-  // Filter to active players only
-  const activePlayers = allPlayers.filter(p => p.status === "ACTIVE");
-  if (activePlayers.length === 0) {
+  if (await everyoneOut(gameId)) {
     return (await endGameOnce(gameId, "ALL_OPTED_OUT")).game;
   }
+
+  // Filter to active players only
+  const activePlayers = allPlayers.filter(p => p.status === "ACTIVE");
 
   if (game.multiplayerType === "PASS_THE_PHONE") {
     // Find next active player after current turn

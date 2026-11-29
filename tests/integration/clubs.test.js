@@ -86,3 +86,19 @@ test("season history gives each season's length, so a new season can copy an end
   expect(history.status).toBe(200);
   expect(history.body[0]).toMatchObject({ seasonType: "FIXED_LENGTH", lengthDays: 30 });
 });
+
+test("a club admin can't end another club's season through their own club's path", async () => {
+  const own = await api.post("/clubs", { name: `Own Club ${Date.now()}`, seasonType: "ROLLING" }, { token: hostToken });
+  const otherAdmin = await createUser();
+  const otherToken = await api.login(otherAdmin.email);
+  const other = await api.post("/clubs", { name: `Other Club ${Date.now()}`, seasonType: "ROLLING" }, { token: otherToken });
+  const otherSeasonId = (await api.get(`/clubs/${other.body.id}`, { token: otherToken })).body.activeSeason.id;
+
+  const ended = await api.post(`/clubs/${own.body.id}/seasons/${otherSeasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.status).toBe(404);
+  const otherDetail = await api.get(`/clubs/${other.body.id}`, { token: otherToken });
+  expect(otherDetail.body.activeSeason).toMatchObject({ id: otherSeasonId, status: "ACTIVE" });
+  const history = await api.get(`/clubs/${other.body.id}/seasons`, { token: otherToken });
+  expect(history.body).toEqual([expect.objectContaining({ id: otherSeasonId, status: "ACTIVE" })]);
+});

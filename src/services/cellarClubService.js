@@ -624,8 +624,10 @@ async function getSeasonLeaderboard(clubId, seasonId) {
 async function endSeason(clubId, seasonId, adminUserId) {
   await requireAdmin(clubId, adminUserId);
 
-  const season = await prisma.season.findUnique({ where: { id: seasonId } });
-  if (!season || season.status !== "ACTIVE") {
+  // The season must belong to the club in the path, whose admin was just checked
+  const season = await prisma.season.findFirst({ where: { id: seasonId, clubId } });
+  if (!season) throw Object.assign(new Error("Season not found"), { statusCode: 404 });
+  if (season.status !== "ACTIVE") {
     throw Object.assign(new Error("Season not found or already ended"), { statusCode: 400 });
   }
 
@@ -739,8 +741,14 @@ async function calculateAwards(clubId, season, leaderboard) {
     };
   }
 
-  // Sharpest Palate — highest average per game
-  const byAverage = [...leaderboard].sort((a, b) => b.averageScore - a.averageScore);
+  // Sharpest Palate — highest average per game. Averages are compared exactly (the shown
+  // averageScore is rounded), and a tie never goes by how many games anyone played.
+  const byAverage = [...leaderboard].sort(
+    (a, b) =>
+      b.totalScore * a.gamesPlayed - a.totalScore * b.gamesPlayed ||
+      a.displayName.localeCompare(b.displayName) ||
+      a.userId.localeCompare(b.userId)
+  );
   if (byAverage[0]) {
     awards.sharpestPalate = {
       userId: byAverage[0].userId,

@@ -596,7 +596,7 @@ async function endGame(gameId, reason, { userId, answered = false } = {}) {
   } catch (err) {
     if (err.waitedOnAnotherEnd) return false;
     console.error(`[WS] endGame failed, game ${gameId} left in progress: ${err.message}`);
-    reportError(err, { userId, tags: { game_end: reason } });
+    reportError(err, { userId }); // tagged by endGameOnce with the end that failed
     if (!answered) {
       broadcastToGame(gameId, "game:end-failed", { gameId, error: END_FAILED });
       gamesToldEndFailed.add(gameId);

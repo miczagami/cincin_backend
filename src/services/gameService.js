@@ -1109,7 +1109,9 @@ async function runEnd(gameId, reason, { userId }) {
       data: completed,
     })).count;
   });
+  let triedAgain = false;
   const transitioned = await endInOneTransaction().catch((err) => {
+    triedAgain = true;
     console.warn(`[Game] ending game ${gameId} failed, trying again: ${err.message}`);
     return endInOneTransaction();
   }).catch(async (err) => {
@@ -1120,16 +1122,22 @@ async function runEnd(gameId, reason, { userId }) {
 
   const game = await findEndedGame(gameId);
 
+  // Both tries end the game at the same time, so when a try committed but its answer was lost (the
+  // next try, or the check, then finds the game completed), the game's end time shows this end did
+  // it. An end whose first try found the game completed didn't: another end, as quick, may share
+  // the millisecond.
+  const endedNow = transitioned > 0 || (triedAgain && game.endedAt?.getTime() === completed.endedAt.getTime());
+
   // Update palate profile stats + trend snapshots for registered players. The game has ended by
   // now, and ending it again would find nothing to end, so a fault here is reported, not passed on.
-  if (transitioned) {
+  if (endedNow) {
     await updatePalateStats(game).catch((err) => {
       console.error(`[Game] palate stats for ended game ${gameId} not recorded: ${err.message}`);
       reportError(err, { userId, tags: { game_end: reason } });
     });
   }
 
-  return { game, endedNow: transitioned > 0 };
+  return { game, endedNow };
 }
 
 /** Add bonus points, [{ gamePlayerId, points }], to the players' scores. */

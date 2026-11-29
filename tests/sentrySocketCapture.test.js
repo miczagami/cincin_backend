@@ -3,6 +3,7 @@
  * rejections (a game that isn't there, a player who isn't the host) don't.
  */
 jest.mock("../src/config/database", () => ({
+  $transaction: jest.fn(),
   session: { findUnique: jest.fn() },
   game: { findUnique: jest.fn() },
   gamePlayer: { findMany: jest.fn(), updateMany: jest.fn() },
@@ -97,6 +98,20 @@ test("a player who isn't the host ending the game is not reported", async () => 
 
   expect(ack).toEqual({ success: false, error: "Only the host can end the game" });
   expect(await sentry.events()).toEqual([]);
+});
+
+test("a fault while ending the game is reported, tagged with why it ended", async () => {
+  prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id });
+  prisma.$transaction.mockRejectedValue(new Error("Connection pool timed out"));
+
+  await emit("game:end", { gameId: "game-1" });
+
+  const events = await sentry.events();
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({
+    exception: { values: [{ value: "Connection pool timed out" }] },
+    tags: { game_end: "HOST_ENDED" },
+  });
 });
 
 test("a fault while handling a disconnect is reported", async () => {

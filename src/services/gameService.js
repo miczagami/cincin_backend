@@ -1000,21 +1000,24 @@ async function endGame(gameId, reason) {
   // Only the call that actually completes the game records palate stats
   // (REST and socket paths can both try to end the same game). A game that was played is
   // completed first, so it's known whether this end finished a started game.
-  const completed = { status: "COMPLETED", endedAt: new Date(), endReason: reason };
-  const { count: played } = await prisma.game.updateMany({
-    where: { id: gameId, status: "IN_PROGRESS" },
-    data: completed,
-  });
-  const transitioned = played || (await prisma.game.updateMany({
-    where: { id: gameId, status: { not: "COMPLETED" } },
-    data: completed,
-  })).count;
-
   // The flat sponsored bonus is part of the final scores read below. It is for a game that was
-  // played, so a game ended from the lobby earns none.
-  if (played) {
-    await prisma.$transaction(async (tx) => addBonusPoints(tx, await commerceService.recordSponsoredBonuses(tx, gameId)));
-  }
+  // played, so a game ended from the lobby earns none. It is written in the same transaction as
+  // the end, so a failed bonus write leaves the game unended, to be ended again in full.
+  const completed = { status: "COMPLETED", endedAt: new Date(), endReason: reason };
+  const transitioned = await prisma.$transaction(async (tx) => {
+    const { count: played } = await tx.game.updateMany({
+      where: { id: gameId, status: "IN_PROGRESS" },
+      data: completed,
+    });
+    if (played) {
+      await addBonusPoints(tx, await commerceService.recordSponsoredBonuses(tx, gameId));
+      return played;
+    }
+    return (await tx.game.updateMany({
+      where: { id: gameId, status: { not: "COMPLETED" } },
+      data: completed,
+    })).count;
+  });
 
   const game = await prisma.game.findUnique({
     where: { id: gameId },

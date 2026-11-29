@@ -130,6 +130,26 @@ async function playGame(host, bottleId, { joiners = [] } = {}) {
   return Object.fromEntries(results.body.leaderboard.map((p) => [p.displayName, p.totalScore]));
 }
 
+// The database refuses the next sponsored bonus written for `bottleId`, as a dropped connection would
+async function failNextBonusWrite(bottleId) {
+  await prisma.$executeRawUnsafe("CREATE SEQUENCE IF NOT EXISTS test_bonus_write_failures");
+  await prisma.$executeRawUnsafe(`
+    CREATE OR REPLACE FUNCTION test_fail_bonus_write() RETURNS trigger AS $$
+    BEGIN
+      IF NEW."bottleId" = '${bottleId}' AND nextval('test_bonus_write_failures') = 1 THEN
+        RAISE EXCEPTION 'bonus write failed';
+      END IF;
+      RETURN NEW;
+    END $$ LANGUAGE plpgsql`);
+  await prisma.$executeRawUnsafe(`CREATE TRIGGER test_fail_bonus_write BEFORE INSERT ON sponsored_bonuses
+    FOR EACH ROW EXECUTE FUNCTION test_fail_bonus_write()`);
+}
+async function stopFailingBonusWrites() {
+  await prisma.$executeRawUnsafe("DROP TRIGGER IF EXISTS test_fail_bonus_write ON sponsored_bonuses");
+  await prisma.$executeRawUnsafe("DROP FUNCTION IF EXISTS test_fail_bonus_write");
+  await prisma.$executeRawUnsafe("DROP SEQUENCE IF EXISTS test_bonus_write_failures");
+}
+
 describe("sponsored bonus points", () => {
   test("a player's first completed game with a sponsored bottle earns the flat bonus", async () => {
     const { bottleId } = await createSponsoredTasting();
@@ -180,6 +200,30 @@ describe("sponsored bonus points", () => {
     const players = await prisma.gamePlayer.findMany({ where: { gameId }, select: { totalScore: true } });
     expect(players.map((p) => p.totalScore)).toEqual([0, 0]);
     expect(await playGame(host, bottleId, { joiners: [friend] })).toEqual({ "Lobby Host": 10, "Lobby Friend": 10 });
+  });
+
+  test("a game whose bonus write fails is left in progress, so ending it again records the bonus and palate stats", async () => {
+    const { bottleId } = await createSponsoredTasting();
+    const host = await createUser({ name: "Retry Host" });
+    const hostToken = await api.login(host.email);
+    const created = await api.post("/games", { bottleId, multiplayerType: "PASS_THE_PHONE", guestPlayerNames: ["Guesty"] }, { token: hostToken });
+    const gameId = created.body.id;
+    expect((await api.post(`/games/${gameId}/start`, undefined, { token: hostToken })).status).toBe(200);
+    const guess = await api.post(`/games/${gameId}/guess`, { guessText: "vanilla" }, { token: hostToken });
+    expect(guess.status).toBe(200);
+
+    await failNextBonusWrite(bottleId);
+    try {
+      expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(500);
+    } finally {
+      await stopFailingBonusWrites();
+    }
+    expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(200);
+
+    const results = await api.get(`/games/${gameId}/results`, { token: hostToken });
+    expect(results.body.leaderboard.find((p) => p.displayName === "Retry Host").totalScore).toBe(guess.body.pointsAwarded + 10);
+    const snapshot = await prisma.palateSnapshot.findUnique({ where: { userId_gameId: { userId: host.id, gameId } } });
+    expect(snapshot).toMatchObject({ totalGuesses: 1 });
   });
 
   test("a bottle whose sponsored tasting is not live earns no bonus", async () => {

@@ -543,8 +543,9 @@ async function endGame(gameId, reason) {
   try {
     await gameService.endGame(gameId, reason);
   } catch (err) {
-    // Game may already be ended
+    // A fault leaves the game unended (gameService.endGame is one transaction), to be ended again
     console.warn(`[WS] endGame warning: ${err.message}`);
+    reportError(err, { tags: { game_end: reason } });
   }
 
   const results = await gameService.getResults(gameId, null).catch(() => null);

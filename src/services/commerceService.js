@@ -220,6 +220,8 @@ async function getSponsoredContent(user, limit = 5) {
 
   const where = {
     isActive: true,
+    // Sponsor copy reaches players only once a person has approved it (frontend#34, J8)
+    reviewStatus: "APPROVED",
     startDate: { lte: now },
     OR: [{ endDate: null }, { endDate: { gte: now } }],
   };

@@ -719,7 +719,9 @@ model SponsoredTasting {
   targetDrinkTypes String[]
   startDate        DateTime  @default(now())
   endDate          DateTime?
-  isActive         Boolean   @default(true)
+  isActive         Boolean   @default(false) // switched on by hand once the copy is APPROVED
+  reviewStatus     SponsoredReviewStatus @default(DRAFT)
+  abacReference    String?   // ABAC pre-vetting reference, recorded on approval
   impressions      Int       @default(0)
   gameStarts       Int       @default(0)
   createdAt        DateTime  @default(now())
@@ -729,6 +731,12 @@ model SponsoredTasting {
   @@index([isActive, startDate, endDate])
   @@index([bottleId])
   @@map("sponsored_tastings")
+}
+
+// Sponsor copy review: only APPROVED rows reach the discovery feed
+enum SponsoredReviewStatus {
+  DRAFT
+  APPROVED
 }
 
 // Organic discovery feed items (trending bottles, seasonal picks)

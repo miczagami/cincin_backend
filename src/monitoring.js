@@ -194,8 +194,8 @@ function keysWritten(written, index) {
   const parts = words.at(-1).split("-");
   const lastParts = parts.map((_, i) => (i === 0 || i >= parts.length - 3 ? parts.slice(i).join("-") : "")).filter(Boolean);
   // A word that only looks like a key is no part of one run together with another ("v2 mobile_os=")
-  const own = words.map((word) => (NOT_KEYS.has(normaliseKey(word)) ? "|" : word));
-  return { keys: [...new Set([own.join(""), ...words, ...lastParts, ...inBrackets])], lastTwoWords: words.slice(-2).join("") };
+  const keyWords = words.map((word) => (NOT_KEYS.has(normaliseKey(word)) ? "|" : word));
+  return { keys: [...new Set([keyWords.join(""), ...words, ...lastParts, ...inBrackets])], lastTwoWords: words.slice(-2).join("") };
 }
 
 // Where a value written in text ends can't be told from the text (a name can hold brackets, commas

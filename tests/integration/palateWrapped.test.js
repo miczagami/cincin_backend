@@ -2,7 +2,7 @@
  * Palate Wrapped (POST /api/palate/wrapped): a Pro player's month in numbers.
  * Its share card counts notes found, not games (miczagami/cincin_frontend#34, J4).
  */
-const { startServer, client, createUser, prisma } = require("./helpers");
+const { startServer, client, createUser, newGameCode, prisma } = require("./helpers");
 
 const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz";
 // October 2026 (month 9): mid-month, clear of the period's edges in any server timezone
@@ -28,7 +28,7 @@ async function playedGame(userId, guesses) {
     data: {
       hostId: userId,
       bottleId: BOTTLE_ID,
-      gameCode: Math.random().toString(36).slice(2, 8).toUpperCase(),
+      gameCode: newGameCode(),
       status: "COMPLETED",
       startedAt: IN_OCTOBER,
       endedAt: IN_OCTOBER,

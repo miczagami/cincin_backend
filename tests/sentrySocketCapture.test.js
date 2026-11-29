@@ -91,6 +91,31 @@ test.each([
   expect(await sentry.events()).toEqual([]);
 });
 
+// A client can send any payload, or none: each is refused as a bad request, and not reported
+test.each([
+  ["no payload", []],
+  ["a null payload", [null]],
+  ["a payload that isn't an object", ["game-1"]],
+  ["no game ID", [{}]],
+  ["a game ID that isn't a string", [{ gameId: { x: "a".repeat(1000) } }]],
+])("an event with %s is refused, and not reported", async (_case, args) => {
+  const ack = await socket.timeout(2000).emitWithAck("game:join", ...args);
+
+  expect(ack).toEqual({ success: false, error: "A game ID is required" });
+  expect(prisma.game.findUnique).not.toHaveBeenCalled();
+  expect(await sentry.events()).toEqual([]);
+});
+
+test("a heartbeat with no payload is refused, and the server carries on", async () => {
+  prisma.gamePlayer.updateMany.mockResolvedValue({ count: 1 });
+
+  socket.emit("game:ping"); // no payload and no ack: the handler once threw outside any catch
+  const ack = await emit("game:ping", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: true });
+  expect(await sentry.events()).toEqual([]);
+});
+
 test("a player who isn't the host ending the game is not reported", async () => {
   prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: "someone-else" });
 

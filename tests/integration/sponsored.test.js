@@ -4,7 +4,7 @@
  * There is no admin API for sponsored tastings yet, so the tests create and approve them in the
  * database, the way an operator does today.
  */
-const { startServer, client, createUser, connectSocket, emitAck, prisma } = require("./helpers");
+const { startServer, client, createUser, connectSocket, emitAck, nextEvent, prisma } = require("./helpers");
 
 let server;
 let api;
@@ -259,6 +259,96 @@ describe("sponsored bonus points", () => {
 
     expect((await feedFor(player)).find((i) => i.id === tasting.id).bonusPoints).toBe(0);
     expect((await feedFor(other)).find((i) => i.id === tasting.id).bonusPoints).toBe(10);
+  });
+});
+
+/**
+ * A multi-device game with a sponsored bottle, started, with the host and a friend in its room
+ * over sockets. `names` prefixes the players' display names.
+ */
+async function startSocketGame(names) {
+  const { bottleId } = await createSponsoredTasting();
+  const host = await createUser({ name: `${names} Host` });
+  const friend = await createUser({ name: `${names} Friend` });
+  const hostToken = await api.login(host.email);
+  const friendToken = await api.login(friend.email);
+  const created = await api.post("/games", { bottleId, multiplayerType: "MULTI_DEVICE", guestPlayerNames: [] }, { token: hostToken });
+  expect(created.status).toBe(201);
+  const gameId = created.body.id;
+  expect((await api.post("/games/join", { gameCode: created.body.gameCode }, { token: friendToken })).status).toBe(200);
+
+  const hostSocket = await connectSocket(server.url, hostToken);
+  const friendSocket = await connectSocket(server.url, friendToken);
+  await emitAck(hostSocket, "game:join", { gameId });
+  await emitAck(friendSocket, "game:join", { gameId });
+  expect((await api.post(`/games/${gameId}/start`, undefined, { token: hostToken })).status).toBe(200);
+
+  return {
+    bottleId,
+    gameId,
+    hostToken,
+    hostSocket,
+    friendSocket,
+    // Each player's score by display name, and the game's status
+    scores: async () => {
+      const results = await api.get(`/games/${gameId}/results`, { token: hostToken });
+      return Object.fromEntries(results.body.leaderboard.map((p) => [p.displayName, p.totalScore]));
+    },
+    status: async () => (await api.get(`/games/${gameId}/state`, { token: hostToken })).body.game.status,
+    close: () => { hostSocket.close(); friendSocket.close(); },
+  };
+}
+
+// Every game:ended the socket receives from now on
+function recordEnds(socket) {
+  const ends = [];
+  socket.on("game:ended", (data) => ends.push(data));
+  return ends;
+}
+
+describe("the host ending a game over sockets while the bonus write fails", () => {
+  test("a write that fails once is tried again, so the game ends with its bonus for everyone", async () => {
+    const game = await startSocketGame("Blip");
+    try {
+      await failBonusWrites(game.bottleId, { times: 1 });
+      const friendSeesEnd = nextEvent(game.friendSocket, "game:ended");
+
+      const ack = await game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
+
+      expect(ack).toEqual({ success: true, ended: true });
+      expect(await friendSeesEnd).toMatchObject({ gameId: game.gameId, reason: "HOST_ENDED" });
+      expect(await game.status()).toBe("COMPLETED");
+      expect(await game.scores()).toEqual({ "Blip Host": 10, "Blip Friend": 10 });
+    } finally {
+      await stopFailingBonusWrites();
+      game.close();
+    }
+  });
+
+  test("a write that keeps failing leaves the game in progress: the host is told, nobody is told it ended", async () => {
+    const game = await startSocketGame("Outage");
+    try {
+      await failBonusWrites(game.bottleId);
+      const friendEnds = recordEnds(game.friendSocket);
+
+      const ack = await game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
+
+      expect(ack).toEqual({ success: false, error: expect.any(String) });
+      // A broadcast to the room reaches the friend before the server answers the friend's next event
+      await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
+      expect(friendEnds).toEqual([]);
+      expect(await game.status()).toBe("IN_PROGRESS");
+
+      // The room is still there, so once the database recovers, ending again ends it for everyone
+      await stopFailingBonusWrites();
+      const friendSeesEnd = nextEvent(game.friendSocket, "game:ended");
+      expect(await game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId })).toEqual({ success: true, ended: true });
+      await friendSeesEnd;
+      expect(await game.scores()).toEqual({ "Outage Host": 10, "Outage Friend": 10 });
+    } finally {
+      await stopFailingBonusWrites();
+      game.close();
+    }
   });
 });
 

@@ -132,18 +132,30 @@ test("a player who isn't the host ending the game is not reported", async () => 
   expect(await sentry.events()).toEqual([]);
 });
 
-test("a fault while ending the game is reported, tagged with why it ended", async () => {
+test("a fault that keeps the game from ending is reported once, tagged with why it ended and the host's ID", async () => {
   prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id });
   prisma.$transaction.mockRejectedValue(new Error("Connection pool timed out"));
 
-  await emit("game:end", { gameId: "game-1" });
+  const ack = await emit("game:end", { gameId: "game-1" });
 
+  expect(ack).toEqual({ success: false, error: expect.any(String) });
   const events = await sentry.events();
   expect(events).toHaveLength(1);
   expect(events[0]).toMatchObject({
     exception: { values: [{ value: "Connection pool timed out" }] },
     tags: { game_end: "HOST_ENDED" },
+    user: { id: USER.id },
   });
+});
+
+test("a fault that clears when the end is tried again is not reported", async () => {
+  prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id });
+  prisma.$transaction.mockRejectedValueOnce(new Error("Connection pool timed out")).mockResolvedValue(0);
+
+  const ack = await emit("game:end", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: true, ended: true });
+  expect(await sentry.events()).toEqual([]);
 });
 
 test("a fault while handling a disconnect is reported", async () => {

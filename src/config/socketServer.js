@@ -74,7 +74,8 @@ function initSocketServer(httpServer) {
     console.log(`[WS] Connected: ${socket.userId} (${socket.id})`);
 
     // Each handler acks { success: true, ...result } or { success: false, error }.
-    // Faults (anything but an expected 4xx rejection) go to error monitoring.
+    // Faults (anything but an expected 4xx rejection) go to error monitoring. A handler that has
+    // reported a fault itself answers { success: false, error } as its result.
     // Every event names its game. A client can send anything, or nothing (then the ack comes
     // first), so a payload without a non-empty string gameId is refused before a handler sees it.
     const on = (event, handler) => socket.on(event, async (...args) => {
@@ -395,7 +396,9 @@ async function handleHostEnd(socket, gameId) {
     throw new AppError("Only the host can end the game", 403);
   }
 
-  await endGame(gameId, "HOST_ENDED");
+  if (!(await endGame(gameId, "HOST_ENDED", { userId: socket.userId }))) {
+    return { success: false, error: "The game could not be ended. Please try again." };
+  }
   return { ended: true };
 }
 
@@ -539,17 +542,26 @@ async function revealRoundResults(gameId, roundNumber) {
 }
 
 /**
- * End the game and broadcast results.
+ * End the game and broadcast results. Resolves to whether the game ended.
+ * A fault leaves the game unended (gameService.endGame is one transaction), so it is tried once
+ * more at once, as a dropped connection usually clears. If it fails again, the fault is reported
+ * (naming `userId`, the player whose event ended the game, if any), nobody is told the game
+ * ended, and its room stays, so a later end can complete it.
  */
-async function endGame(gameId, reason) {
+async function endGame(gameId, reason, { userId } = {}) {
   const gameService = require("../services/gameService");
 
   try {
     await gameService.endGame(gameId, reason);
-  } catch (err) {
-    // A fault leaves the game unended (gameService.endGame is one transaction), to be ended again
-    console.warn(`[WS] endGame warning: ${err.message}`);
-    reportError(err, { tags: { game_end: reason } });
+  } catch (firstErr) {
+    console.warn(`[WS] endGame failed, trying again: ${firstErr.message}`);
+    try {
+      await gameService.endGame(gameId, reason);
+    } catch (err) {
+      console.error(`[WS] endGame failed again, game ${gameId} left in progress: ${err.message}`);
+      reportError(err, { userId, tags: { game_end: reason } });
+      return false;
+    }
   }
 
   const results = await gameService.getResults(gameId, null).catch(() => null);
@@ -562,6 +574,7 @@ async function endGame(gameId, reason) {
 
   // Clean up room state
   gameRooms.delete(gameId);
+  return true;
 }
 
 // ═══════════════════════════════════════════

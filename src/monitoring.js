@@ -90,6 +90,8 @@ const NOT_KEYS = new Set([
   "bottlename", "filename", "modelname", "eventname", "namespace", "mobileapp", "mobileos", "phonemodel",
   "telemetry", "spin", "spinner", "pinot", "accounttype", "hotpot",
   "errorcode", "statuscode", "httpcode", "gamecode", "countrycode", "keycode", "primarykey", "foreignkey", "sortkey", "cachekey",
+  // Sentry's own: the host the event came from
+  "servername",
 ]);
 
 const normaliseKey = (key) => key.toLowerCase().replace(/[-_\s]/g, "");

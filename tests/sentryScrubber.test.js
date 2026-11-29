@@ -447,7 +447,7 @@ test.each(SPELLINGS)("scrubbing removes a value under the object key %s", (key, 
 const KEPT_KEYS = ["mobileApp", "mobile_os", "phoneModel", "cellular", "telemetry", "spin", "spinner", "pinot", "accountType",
   "fileName", "modelName", "eventName", "bottleName", "hotpot", "bottleNames", "fileNames", "modelNames", "eventNames", "namespace",
   "errorCode", "statusCode", "httpCode", "gameCode", "countryCode", "keyCode", "primaryKey", "foreignKey", "sortKey", "cacheKey",
-  "statusCodes", "Status code", "Error code"];
+  "statusCodes", "Status code", "Error code", "server_name", "serverName"];
 
 test.each(KEPT_KEYS)("scrubbing keeps a value under %s, in text and under an object key", (key) => {
   expect(scrubEvent({ message: `Render (${key}=on, attempt 2)` }).message).toBe(`Render (${key}=on, attempt 2)`);

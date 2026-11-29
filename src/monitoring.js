@@ -74,21 +74,20 @@ const SENSITIVE_WORDS = [
   // Tokens, API keys and one-time codes (smsOtp, otp_code)
   "token", "apikey", "otp",
 ];
-// People's names: name, nicknames, guestPlayerNames, playerName, guestName, hostName. Not applied
-// under object keys where Sentry itself records names (contexts, sdk, modules), which are runtime,
-// OS and package names. A key of one name says whose it is, so a frame's "filename" and a model's
-// "modelName" stay.
-const NAME_WORDS = ["names", "nickname", "playername", "guestname", "membername", "hostname", "accountname"];
+// People's names: any key that holds "name" (nicknames, guestPlayerNames, adminName, hostName),
+// unless it is one of the names of things in NOT_KEYS (a frame's "filename", a model's "modelName").
+// Not applied under object keys where Sentry itself records names (contexts, sdk, modules), which are
+// runtime, OS and package names. Other names of things go too (a "pathname", a "className").
+const NAME_WORDS = ["name"];
 // Words too short to be read inside a longer key, as a whole key; "cell" is a phone word too
 const WHOLE_PHONE_KEYS = ["cell"];
 const WHOLE_KEYS = [...WHOLE_PHONE_KEYS, "raw"];
-const WHOLE_NAME_KEYS = ["name"];
 // Codes and keys: a key that ends in "code" or "key" (a securityCode, a "Private key"), plural or
 // numbered, holds a secret
 const CODE_OR_KEY = /(?:code|key)$/;
 // Keys that only look like a sensitive one, plural or numbered
 const NOT_KEYS = new Set([
-  "bottlenames", "filenames", "modelnames", "eventnames", "namespace", "mobileapp", "mobileos", "phonemodel",
+  "bottlename", "filename", "modelname", "eventname", "namespace", "mobileapp", "mobileos", "phonemodel",
   "telemetry", "spin", "spinner", "pinot", "accounttype", "hotpot",
   "errorcode", "statuscode", "httpcode", "gamecode", "countrycode", "keycode", "primarykey", "foreignkey", "sortkey", "cachekey",
 ]);
@@ -103,7 +102,7 @@ const holdsOneOf = (words, whole) => {
   return (k) => wholeKeys.has(k) || pattern.test(k);
 };
 const holdsSensitive = holdsOneOf(SENSITIVE_WORDS, WHOLE_KEYS);
-const holdsName = holdsOneOf(NAME_WORDS, WHOLE_NAME_KEYS);
+const holdsName = holdsOneOf(NAME_WORDS, []);
 /**
  * Whether a key is sensitive: by the words it holds (`held`; names only with `names`) or by how it
  * ends (`end`), as a whole key is.

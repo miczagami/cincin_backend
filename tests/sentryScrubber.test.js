@@ -338,6 +338,9 @@ const SPELLINGS = [
   ["nicknames", "Jane Doe"],
   ["nickname", "Jane Doe"],
   ["guestplayernames", "Jane Doe"],
+  ["adminName", "Jane Doe"],
+  ["contactName", "Jane Doe"],
+  ["club_owner_name", "Jane Doe"],
   ["passcode", "1234"],
   ["userPasscode", "two words"],
   ["otp", "123456"],
@@ -383,7 +386,7 @@ test.each(SPELLINGS)("scrubbing removes a value under the object key %s", (key, 
 // Keys that only look like a sensitive one keep their values, in text and under an object key, as
 // the app's own scrubber keeps them
 const KEPT_KEYS = ["mobileApp", "mobile_os", "phoneModel", "cellular", "telemetry", "spin", "spinner", "pinot", "accountType",
-  "fileName", "modelName", "eventName", "hotpot", "bottleNames", "fileNames", "modelNames", "eventNames", "namespace",
+  "fileName", "modelName", "eventName", "bottleName", "hotpot", "bottleNames", "fileNames", "modelNames", "eventNames", "namespace",
   "errorCode", "statusCode", "httpCode", "gameCode", "countryCode", "keyCode", "primaryKey", "foreignKey", "sortKey", "cacheKey",
   "statusCodes", "Status code", "Error code"];
 

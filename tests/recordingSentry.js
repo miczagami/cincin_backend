@@ -4,6 +4,7 @@
  */
 const Sentry = require("@sentry/node");
 const { sentryOptions } = require("../src/monitoring");
+const { envelopeItems } = require("./envelopes");
 
 const TEST_DSN = "https://publickey@o0.ingest.de.sentry.io/0";
 
@@ -15,15 +16,9 @@ function startRecordingSentry(env = {}) {
   });
   Sentry.init({ ...sentryOptions({ SENTRY_DSN: TEST_DSN, NODE_ENV: "test", ...env }), transport });
 
-  // Each envelope is a header line, then (item header, item payload) line pairs
   async function items(type) {
     await Sentry.flush(2000);
-    return envelopes.flatMap((envelope) => {
-      const lines = envelope.split("\n").filter(Boolean).map((line) => JSON.parse(line));
-      const found = [];
-      for (let i = 1; i < lines.length; i += 2) if (lines[i].type === type) found.push(lines[i + 1]);
-      return found;
-    });
+    return envelopeItems(envelopes, type);
   }
 
   return {

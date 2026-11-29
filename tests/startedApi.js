@@ -6,6 +6,7 @@ const { spawn } = require("child_process");
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
+const { envelopeItems } = require("./envelopes");
 
 const ROOT = path.join(__dirname, "..");
 const [command, ...args] = JSON.parse(fs.readFileSync(path.join(ROOT, "Dockerfile"), "utf8").match(/^CMD (\[.*\])$/m)[1]);
@@ -28,12 +29,7 @@ async function startIngest() {
     req.on("end", () => { envelopes.push(body); res.end("{}"); });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const events = () => envelopes.flatMap((envelope) => {
-    const lines = envelope.split("\n").filter(Boolean).map((line) => JSON.parse(line));
-    const found = [];
-    for (let i = 1; i < lines.length; i += 2) if (lines[i].type === "event") found.push(lines[i + 1]);
-    return found;
-  });
+  const events = () => envelopeItems(envelopes, "event");
   return { dsn: `http://publickey@127.0.0.1:${server.address().port}/1`, events, close: () => server.close() };
 }
 

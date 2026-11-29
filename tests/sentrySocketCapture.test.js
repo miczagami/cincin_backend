@@ -185,6 +185,35 @@ test("a fault that keeps the game from ending when the last player opts out is r
   expect(events[0]).toMatchObject({ tags: { game_end: "ALL_OPTED_OUT" }, user: { id: USER.id } });
 });
 
+test("an end whose tries fail, and whose check on the game fails too, reports why the end failed", async () => {
+  prisma.game.findUnique
+    .mockResolvedValueOnce({ id: "game-1", hostId: USER.id, status: "IN_PROGRESS" })
+    .mockImplementation(() => Promise.reject(new Error("Connection refused")));
+  prisma.$transaction.mockImplementation(() => Promise.reject(new Error("Connection pool timed out")));
+
+  const ack = await emit("game:end", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: false, error: expect.any(String) });
+  const events = await sentry.events();
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({ exception: { values: [{ value: "Connection pool timed out" }] } });
+});
+
+// The last player opting out, or another end by the host, can complete the game while this end fails
+test("an end whose tries fail while another end completes the game is answered as ended, and not reported", async () => {
+  const game = { id: "game-1", hostId: USER.id, status: "IN_PROGRESS" };
+  prisma.game.findUnique
+    .mockResolvedValueOnce(game) // the host's end finds the game in progress
+    .mockResolvedValue({ ...game, status: "COMPLETED" }); // by the time both tries have failed, it has ended
+  prisma.$transaction.mockImplementation(() => Promise.reject(new Error("Connection pool timed out")));
+
+  const ack = await emit("game:end", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: true, ended: true });
+  expect(await sentry.events()).toEqual([]);
+  expect(consoleOut.output()).not.toContain("left in progress");
+});
+
 test("a fault that clears when the end is tried again is not reported", async () => {
   prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id });
   prisma.$transaction.mockRejectedValueOnce(new Error("Connection pool timed out")).mockResolvedValue(0);

@@ -1010,7 +1010,8 @@ async function endGame(gameId, reason, { userId } = {}) {
   // played, so a game ended from the lobby earns none. It is written in the same transaction as
   // the end, so a failed bonus write leaves the game unended, to be ended again in full.
   // A failed transaction leaves the game as it was, so it is tried once more at once, as a dropped
-  // connection usually clears. A second failure is passed on.
+  // connection usually clears. A second failure is passed on, unless another end (the last player
+  // opting out, the host ending it again) has completed the game meanwhile: then it has ended.
   const completed = { status: "COMPLETED", endedAt: new Date(), endReason: reason };
   const endInOneTransaction = () => prisma.$transaction(async (tx) => {
     const { count: played } = await tx.game.updateMany({
@@ -1029,6 +1030,10 @@ async function endGame(gameId, reason, { userId } = {}) {
   const transitioned = await endInOneTransaction().catch((err) => {
     console.warn(`[Game] ending game ${gameId} failed, trying again: ${err.message}`);
     return endInOneTransaction();
+  }).catch(async (err) => {
+    const now = await prisma.game.findUnique({ where: { id: gameId }, select: { status: true } }).catch(() => null);
+    if (now?.status !== "COMPLETED") throw err;
+    return 0;
   });
 
   const game = await prisma.game.findUnique({

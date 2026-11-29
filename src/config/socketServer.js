@@ -28,12 +28,15 @@ const gameRooms = new Map();
 const disconnectTimers = new Map();
 
 const RECONNECT_WINDOW_MS = 2 * 60 * 1000; // 2 minutes per Section 4.9
+let reconnectWindowMs = RECONNECT_WINDOW_MS;
 
 /**
  * Initialise Socket.io on the HTTP server.
- * Called from server.js after Express is listening.
+ * Called from server.js after Express is listening. `reconnectWindowMs` is how long a player who
+ * disconnects has to come back (2 minutes; tests shorten it).
  */
-function initSocketServer(httpServer) {
+function initSocketServer(httpServer, { reconnectWindowMs: windowMs = RECONNECT_WINDOW_MS } = {}) {
+  reconnectWindowMs = windowMs;
   io = new Server(httpServer, {
     cors: {
       origin: config.corsOrigin,
@@ -159,6 +162,14 @@ async function handleJoinRoom(socket, gameId) {
   });
 
   if (!game) throw new AppError("Game not found", 404);
+
+  // A player coming back to a game whose end failed (the host gone too long, the last opt-out) has
+  // missed the room's game:end-failed, so they are told now, even if the game takes no new joins:
+  // the app offers the host End Game, and shows the others a message to wait
+  const gameService = require("../services/gameService");
+  if (gameService.lastEndFailed(gameId)) {
+    socket.emit("game:end-failed", { gameId, error: END_FAILED });
+  }
 
   // Check if reconnecting to an in-progress game
   const reconnectKey = `${gameId}:${socket.userId}`;
@@ -632,13 +643,13 @@ async function handleDisconnect(socket, reason) {
     if (gp.game.hostId === socket.userId) {
       io.to(`game:${gameId}`).emit("game:host-disconnected", {
         message: "Host disconnected. Waiting 2 minutes for reconnection...",
-        reconnectDeadline: new Date(Date.now() + RECONNECT_WINDOW_MS).toISOString(),
+        reconnectDeadline: new Date(Date.now() + reconnectWindowMs).toISOString(),
       });
     } else {
       io.to(`game:${gameId}`).emit("game:player-disconnected", {
         userId: socket.userId,
         displayName: socket.displayName,
-        reconnectDeadline: new Date(Date.now() + RECONNECT_WINDOW_MS).toISOString(),
+        reconnectDeadline: new Date(Date.now() + reconnectWindowMs).toISOString(),
       });
     }
 
@@ -662,7 +673,7 @@ async function handleDisconnect(socket, reason) {
           message: "Player did not reconnect. Score frozen.",
         });
       }
-    }, RECONNECT_WINDOW_MS);
+    }, reconnectWindowMs);
 
     disconnectTimers.set(reconnectKey, {
       timeout,

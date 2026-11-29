@@ -249,7 +249,7 @@ test.each([
 // After any value, the lines after it that start with a space, a tab or a "-" go with it, past any
 // blank lines, as an address or a YAML block written over lines does
 test.each([
-  ["an address over lines", "address: 1 Main St\n  Sydney NSW 2000\nretrying", "address: [Filtered]\nretrying"],
+  ["an address over lines", "address: 1 Main St\n  Sydney NSW 2000\nstatus: retrying", "address: [Filtered]\nstatus: retrying"],
   ["names over lines", "names: Jane Citizen\n  Bob Smith", "names: [Filtered]"],
   ["a line after a blank line", "address: 1 Main St\n\n  Sydney NSW 2000\nretrying", "address: [Filtered]\nretrying"],
   ["a stack after a value", "name=Jane Citizen\n    at lookup (/app/src/x.js:1:2)", "name=[Filtered]"],
@@ -941,6 +941,11 @@ test.each([
   ["many runs of six words with no separator", (n) => "a b c d e f ".repeat(n / 12)],
   ["many markers, each with a word after it", (n) => "[token] x ".repeat(n / 10)],
   ["a long run of digits and then two words", (n) => "1".repeat(n) + "x y"],
+  ["many sensitive XML tags", (n) => "<password>x".repeat(n / 11)],
+  ["many HTML-escaped quotes", (n) => "&quot;a".repeat(n / 7)],
+  ["many quotes opened after a key and never closed", (n) => 'name="a\n'.repeat(n / 8)],
+  ["an address over many lines", (n) => "address:\n" + "x\n".repeat(n / 2)],
+  ["many starts of a token's path", (n) => "/verify" + "-a".repeat(n / 2)],
   ["a long run of blank lines after a value", (n) => "password: x" + "\n".repeat(n) + "y"],
   ["many values, each with a blank line and then a line after it", (n) => "name: a\n\nb\n".repeat(n / 12)],
   ["many empty values, each with blank lines after it", (n) => "name:\n \n\n".repeat(n / 10)],

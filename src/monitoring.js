@@ -237,6 +237,11 @@ const TEXT_PATTERNS = [
   // end of the line
   [/\b([Nn]amed[ \t]+)\S[^\r\n]*/g, `$1${FILTERED}`],
   [/\b([Aa]\/[Cc](?:[ \t]*(?:[:#=]|no\.?))?[ \t]*)\d[^\r\n]*/g, `$1${FILTERED}`],
+  // What a tag holds in XML or HTML, when its name is a sensitive key ("<password>hunter2</password>")
+  [/<([A-Za-z][\w:.-]{0,63})((?:[ \t][^<>\r\n]{0,256})?>)([^<\r\n]+)/g,
+    (tag, name, rest) => (isSensitiveKey(name) ? `<${name}${rest}${FILTERED}` : tag)],
+  // A token in a link's path, after its reset, verification, invite, token or magic part
+  [/(\/(?:reset-password|verify|invite|token|magic)[\w-]*\/)[\w-]{20,}/gi, "$1[token]"],
   // Who is signed in ("signed in as Jane Citizen"), to the end of the line
   [/\b([Ss]igned (?:in |up )?as[ \t]+)\S[^\r\n]*/g, `$1${FILTERED}`],
   // A code written straight on to its key ("OTP482913", "pin1234"), or before the words that say what
@@ -284,8 +289,9 @@ const QUOTED_INDEX = String.raw`(?:${IN_BRACKETS}|\.[\w-]+)*`;
 // How a number after a key with no separator starts (numberAfter), or a phone, card or IBAN number or
 // a date already gone by its shape, or a value already filtered, so a text scrubbed again reads as it did
 const NUMBER_STARTS = String.raw`[+(]?\d|[A-Za-z]{2}\d{2}|\[(?:phone|iban|card|date|Filtered)\]`;
-// A quote: ", ' or `, or one escaped with a backslash, as JSON inside a string writes it
-const QUOTE = String.raw`\\?["'\`]`;
+// A quote: ", ' or `, or one escaped with a backslash, as JSON inside a string writes it, or by HTML
+// ("&quot;"), JSON's "\u0022" or a URL ("%22")
+const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // The value's opening quote is not read with the key, so a quoted key straight after a key that
 // isn't sensitive ('Unknown arg: "name": ...') is read from its own quote
 const KEY_IN_TEXT = new RegExp(
@@ -321,16 +327,30 @@ function keysWritten(written, index) {
 // the end of its line.
 const TO_LINE_END = /[^\r\n]+/y;
 // A value runs on to the lines after it. An empty value is the next line that has text, whatever it
-// holds ("password:\nhunter2"). After a line that ends in a comma or opens a bracket (a list or an
-// object written over lines), the next line goes with it. After any other, the next lines that
-// start with a space, a tab or a "-" go, as a list's, an address's or a YAML block's do. Blank lines
-// are passed over, after an open list too ("Jane,\n\nBob"), and go only with a line after them. Each
-// line is read once.
+// holds ("password:\nhunter2"), and so is one of empty quotes ('name: ""'). A quote the value opens
+// and doesn't close runs on over lines to its close (QUOTED_LINES at most). After a line that ends
+// in a comma, opens a bracket or ends in a backslash (a list, an object or a line continued), the
+// next line goes with it. After any other, the next lines that start with a space of any kind, a
+// tab, a "-", "*" or "•", or a list's number ("2. ") go, as a list's, an address's or a YAML block's
+// do. An address's lines all go, up to a blank line, a line that starts with a key and a separator,
+// or one that closes a bracket.
+// Blank lines are passed over, after an open list too ("Jane,\n\nBob"), and go only with a line
+// after them. Each line is read once.
 const NEXT_LINE = /(?:\r\n?|\n)([^\r\n]*)/y;
-const opensNext = (line) => /[,[{(]$/.test(line.trimEnd());
-function valueEnd(text, valueAt, lineEnd) {
-  let empty = text.slice(valueAt, lineEnd).trim() === "";
-  let open = opensNext(text.slice(valueAt, lineEnd));
+const opensNext = (line) => /[,[{(\\]$/.test(line.trimEnd());
+const LIST_LINE = /^(?:\s|[-*•]|\d{1,3}[.)]\s)/;
+// A line that starts with a key and a separator, or closes a bracket
+const KEY_LINE = /^\s*(?:[\w ."'-]{1,40}?[ \t]*[:=]|[\]})])/;
+const QUOTED_LINES = 16;
+function valueEnd(text, valueAt, lineEnd, { quote, address: isAddress = false } = {}) {
+  const first = text.slice(valueAt, lineEnd).trim();
+  // A value already filtered took the lines that went with it then, so a text scrubbed again keeps
+  // the lines it kept
+  const filtered = first === FILTERED;
+  let address = isAddress && !filtered;
+  let empty = first === "" || first === quote;
+  let open = opensNext(first);
+  let quotedLines = quote && !filtered && !first.includes(quote) ? QUOTED_LINES : 0;
   let end = lineEnd;
   let at = lineEnd;
   for (;;) {
@@ -338,11 +358,18 @@ function valueEnd(text, valueAt, lineEnd) {
     const next = NEXT_LINE.exec(text);
     if (!next) return end;
     at = NEXT_LINE.lastIndex;
-    if (next[1].trim() === "") continue;
-    if (!(empty || open || /^[ \t-]/.test(next[1]))) return end;
+    const line = next[1];
+    if (line.trim() === "") {
+      // An address ends at a blank line; lines after it go as after any value
+      if (!empty) address = false;
+      continue;
+    }
+    const goes = quotedLines > 0 || empty || open || LIST_LINE.test(line) || (address && !KEY_LINE.test(line));
+    if (!goes) return end;
     end = at;
+    quotedLines = quotedLines > 0 && !line.includes(quote) ? quotedLines - 1 : 0;
     empty = false;
-    open = opensNext(next[1]);
+    open = opensNext(line);
   }
 }
 // With no ":" or "=", a number straight after a phone, account, card or PIN key is its value
@@ -396,8 +423,11 @@ const SECRET_WORD = new RegExp(String.raw`^${SECRET_VALUE_START}`, "i");
 // A name's: a quote or a bracket, or a capitalised word ("name Jane Citizen", "Name Jane")
 const NAME_AFTER_KEY = /["'(A-Z][^\r\n]*/y;
 
+// A value in text is personal data whatever it is under ('"value": ...', as an express-validator
+// error holds the input it refused). Not under an object key: Sentry's own exception values are one.
+const TEXT_ONLY_KEYS = new Set(["value"]);
 const isSensitiveWritten = ({ keys, whole, lastTwoWords }) =>
-  keys.some((key) => isSensitiveKey(key, { end: false, whole: false })) ||
+  TEXT_ONLY_KEYS.has(normaliseKey(whole)) || keys.some((key) => isSensitiveKey(key, { end: false, whole: false })) ||
   isSensitiveKey(lastTwoWords, { held: false, whole: false }) || isSensitiveKey(whole, { held: false, end: false });
 
 /**
@@ -476,7 +506,10 @@ function scrubText(original) {
       writtenAt: key.index + match.indexOf(written.whole),
       keyEnd,
     });
-    const end = span && valueEnd(text, span.from ?? span.at, span.lineEnd);
+    const end = span && valueEnd(text, span.from ?? span.at, span.lineEnd, {
+      quote: openingQuote ? openingQuote.replace(/^\\/, "") : undefined,
+      address: written.keys.some((k) => normaliseKey(k).includes("address")),
+    });
     if (!span || end === span.at) {
       // A key with no separator and a word after it may have run on into words that start another
       // key: try from its next word. One with a number after it is not sensitive ("status code 500").
@@ -524,12 +557,24 @@ function scrubbedBeforeSplit(text) {
   return whole.slice(0, same);
 }
 
+// An object key that is itself an email address or a phone number becomes its marker, and a number
+// in the shape of a card's or a phone's goes under any key
+const KEY_SHAPES = TEXT_PATTERNS.filter(([, marker]) => marker === "[email]" || marker === "[phone]");
+const NUMBER_SHAPES = TEXT_PATTERNS.filter(([, marker]) => marker === "[phone]" || marker === cardOrNot);
+const shaped = (text, shapes) => shapes.reduce((scrubbed, [pattern, marker]) => scrubbed.replace(pattern, marker), text);
+function scrubNumber(number) {
+  if (!Number.isSafeInteger(number)) return number;
+  const scrubbed = shaped(String(number), NUMBER_SHAPES);
+  return scrubbed === String(number) ? number : scrubbed;
+}
+
 function scrubValue(value, keyRules) {
   if (typeof value === "string") return scrubString(value);
+  if (typeof value === "number") return scrubNumber(value);
   if (Array.isArray(value)) return value.map((inner) => scrubValue(inner, keyRules));
   if (value && typeof value === "object") {
     return Object.fromEntries(Object.entries(value).map(([key, inner]) =>
-      [key, isSensitiveKey(key, keyRules) ? FILTERED : scrubValue(inner, keyRules)]));
+      [shaped(key, KEY_SHAPES), isSensitiveKey(key, keyRules) ? FILTERED : scrubValue(inner, keyRules)]));
   }
   return value;
 }

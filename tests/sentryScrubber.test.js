@@ -178,6 +178,9 @@ test.each([
   ["a bare password written as passwd, holding a space", "login failed: passwd=hunter2 hunter3", ["hunter2", "hunter3"]],
   ["a bare PIN", "card declined: pin=1234", ["1234"]],
   ["an API key under a header's name", "Onfido 401: x-api-key=live_abc123def", ["live_abc123def"]],
+  ["a name under a key that ends in -name", "lookup failed: x-name=Jane Citizen", ["Jane", "Citizen"]],
+  ["a name under a key of words, one of them name", "lookup failed: name of guest: Jane Citizen", ["Jane", "Citizen"]],
+  ["a name under a key of words, another of them a token's", "lookup failed: token name: Jane Citizen", ["Jane", "Citizen"]],
 ])("scrubbing removes %s from message text", (_shape, text, secrets) => {
   const { message } = scrubEvent({ message: text });
 
@@ -291,6 +294,24 @@ const SPELLINGS = [
   ["otp", "123456"],
   ["smsOtp", "123456"],
   ["otp_code", "123456"],
+  // Any key of names, and any key with phone or mobile in it, plural or numbered
+  ...["names", "userNames", "firstNames", "lastNames", "displayNames", "fullNames", "participantNames", "customerNames",
+    "teamNames", "winnerNames", "profileNames", "guestPlayerNames2"].map((key) => [key, "Jane Doe"]),
+  ...["phoneNumbers", "phone_num", "phoneNum", "phone1", "phones", "phoneE164", "telephoneNo", "mobileNumbers", "mobile1",
+    "mobile_num", "microphone_number", "user_cell no", "homeTel number", "Telephone no", "Phone num"].map((key) => [key, "+61 412 345 678"]),
+  // Keys of a secret, plural or numbered
+  ["tokens", "abc123"],
+  ["token1", "abc123"],
+  ["apiKeys", "abc123"],
+  ["pins", "1234"],
+  ["pin2", "1234"],
+  ["PIN num", "1234"],
+  ["emails", "jane"],
+  ["passwords2", "hunter2"],
+  ["secrets", "s3cr3t"],
+  ["Secret key", "s3cr3t"],
+  ["addresses2", "12 Vine St"],
+  ["accountNumbers", "12 3456 7890"],
 ];
 const lastPart = (value) => value.split(" ").at(-1);
 
@@ -309,19 +330,11 @@ test.each(SPELLINGS)("scrubbing removes a value under the object key %s", (key, 
 // Keys that only look like a sensitive one keep their values, in text and under an object key, as
 // the app's own scrubber keeps them
 const KEPT_KEYS = ["mobileApp", "mobile_os", "phoneModel", "cellular", "telemetry", "spin", "spinner", "pinot", "accountType",
-  "fileName", "modelName", "eventName", "hotpot", "bottleNames"];
+  "fileName", "modelName", "eventName", "hotpot", "bottleNames", "fileNames", "modelNames", "eventNames", "namespace"];
 
 test.each(KEPT_KEYS)("scrubbing keeps a value under %s, in text and under an object key", (key) => {
   expect(scrubEvent({ message: `Render (${key}=on, attempt 2)` }).message).toBe(`Render (${key}=on, attempt 2)`);
   expect(scrubEvent({ extra: { [key]: "on" } }).extra).toEqual({ [key]: "on" });
-});
-
-// Only a long key's end is split into words: the word that end cuts into is not read as a word
-test("a long key that only ends like a phone key keeps its value, wherever its end is cut", () => {
-  for (let apart = 1; apart < 100; apart += 1) {
-    const key = `microphone${"_".repeat(apart)}number`;
-    expect(scrubEvent({ extra: { [key]: "on" } }).extra).toEqual({ [key]: "on" });
-  }
 });
 
 test("keys that only start with mobile keep their values, and each other's", () => {
@@ -335,6 +348,11 @@ test.each([
   ["SMS failed: { 'Mobile Phone Number': '+61 412 345 678' }", ["345 678"]],
   ['card declined: {"user pin code": "1234"}', ["1234"]],
   ['age check failed: {"date of birth": "12 April 1990"}', ["April", "1990"]],
+  // Sensitive whatever words come after it
+  ['SMS failed: {"Customer Phone Number Here": "0412 345 678"}', ["345 678"]],
+  ['card declined: {"Your PIN Please": "1234"}', ["1234"]],
+  ['payout failed: {"Account Of The Customer": "12 3456 7890"}', ["3456"]],
+  ['lookup failed: {"name of guest": "Jane Citizen"}', ["Jane", "Citizen"]],
 ])("scrubbing removes the value under a quoted key of many words in %s", (text, secrets) => {
   const { message } = scrubEvent({ message: text });
 
@@ -342,21 +360,21 @@ test.each([
   expect(message).toContain("[Filtered]");
 });
 
-// Two words before a ":" are one key only when, run together, they are a key ("Phone number");
-// else the second word is the key, so a sensitive first word leaves ordinary text as it is
+// Words before a ":" are a key when any of them, or all of them run together, is a key, so a
+// label whose first word is one goes ("Password reset: ..."), as a "card holder: ..." would
 test.each([
   "Session expired: please sign in again",
-  "Password reset: link expired",
-  "Password policy: too short",
-  "Email delivery: failed",
-  "Token refresh: 401",
-  "Address lookup: no results",
-  "Card declined: insufficient funds",
-  "card game: poker",
-  "card type: visa",
-  "dob check: passed",
 ])("scrubbing keeps %s", (text) => {
   expect(scrubEvent({ message: text }).message).toBe(text);
+});
+
+test.each([
+  ["card holder: Jane Citizen", "card holder: [Filtered]"],
+  ["Account holder: Jane Citizen", "Account holder: [Filtered]"],
+  ["Address book: 12 Vine St", "Address book: [Filtered]"],
+  ["mobile contacts: +61 412 345 678", "mobile contacts: [Filtered]"],
+])("scrubbing removes the value after a key of words whose first is a key: %s", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
 // The keys of two words the app's scrubber knows, each read as one key

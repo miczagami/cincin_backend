@@ -147,13 +147,13 @@ async function comeBack(url, token, gameId, sockets) {
 
 /**
  * Make the database slow to write, or refuse writes, as a slow or dropped connection would, until
- * clearWriteFault(). Each `write` (as a trigger names it, e.g. "INSERT ON sponsored_bonuses") of a
- * row that matches `where` (SQL on NEW) is refused after `afterSeconds`: the first `times` of them
+ * clearWriteFault(). Each write of `op` ("INSERT" or "UPDATE") to `table` (e.g. "sponsored_bonuses") of
+ * a row that matches `where` (SQL on NEW) is refused after `afterSeconds`: the first `times` of them
  * (every one, without `times`). With `refuse: false`, each takes `afterSeconds` and goes through.
  * faultedWriteStarted() waits until such a write has started. One fault at a time.
  */
 let faultedTable = null;
-async function faultWrites({ write, where, times, afterSeconds = 0, refuse = true }) {
+async function faultWrites({ op, table, where, times, afterSeconds = 0, refuse = true }) {
   await prisma.$executeRawUnsafe("CREATE SEQUENCE IF NOT EXISTS test_write_fault_refusals");
   // A sequence counts outside the writing transaction, so the test sees a write start at once
   await prisma.$executeRawUnsafe("CREATE SEQUENCE IF NOT EXISTS test_write_fault_started");
@@ -172,9 +172,9 @@ async function faultWrites({ write, where, times, afterSeconds = 0, refuse = tru
       END IF;
       RETURN NEW;
     END $$ LANGUAGE plpgsql`);
-  await prisma.$executeRawUnsafe(`CREATE TRIGGER test_write_fault BEFORE ${write}
+  await prisma.$executeRawUnsafe(`CREATE TRIGGER test_write_fault BEFORE ${op} ON ${table}
     FOR EACH ROW EXECUTE FUNCTION test_write_fault()`);
-  [, faultedTable] = write.split(" ON ");
+  faultedTable = table;
 }
 
 /**

@@ -16,7 +16,7 @@ beforeAll(async () => {
 afterAll(() => server.close());
 
 // The database refuses to complete `gameId`, as a dropped connection would, until stopFailingEnds
-const failEnds = (gameId) => faultWrites({ write: "UPDATE ON games", where: `NEW.id = '${gameId}' AND NEW.status = 'COMPLETED'` });
+const failEnds = (gameId) => faultWrites({ op: "UPDATE", table: "games", where: `NEW.id = '${gameId}' AND NEW.status = 'COMPLETED'` });
 const stopFailingEnds = clearWriteFault;
 
 /** A started multi-device game with the host and a friend in its room over sockets. */

@@ -166,7 +166,7 @@ async function playGame(host, bottleId, { joiners = [] } = {}) {
 // The database refuses the next `times` sponsored bonuses written for `bottleId` (every one, without
 // `times`), as a dropped connection would. With `afterSeconds`, each refusal comes that long after
 // the write, as a connection that times out, so ends sent together overlap.
-const bonusWritesFor = (bottleId) => ({ write: "INSERT ON sponsored_bonuses", where: `NEW."bottleId" = '${bottleId}'` });
+const bonusWritesFor = (bottleId) => ({ op: "INSERT", table: "sponsored_bonuses", where: `NEW."bottleId" = '${bottleId}'` });
 const failBonusWrites = (bottleId, { times, afterSeconds } = {}) =>
   faultWrites({ ...bonusWritesFor(bottleId), times, afterSeconds });
 // Each sponsored bonus written for `bottleId` takes `seconds` to write, as on a slow connection, so

@@ -67,6 +67,7 @@ test("an End that finds the game already ended by another is refused as for an e
 test.each([
   ["the host's End", "/games/game-1/end", "HOST_ENDED"],
   ["the last player opting out", "/games/game-1/opt-out", "ALL_OPTED_OUT"],
+  ["the host advancing a game everyone has opted out of", "/games/game-1/advance", "ALL_OPTED_OUT"],
 ])("a fault recording palate stats after %s ends the game is reported with the player's ID", async (_action, path, reason) => {
   prisma.game.findUnique.mockResolvedValue({ ...GAME, players: [{ userId: HOST.id, guesses: [] }] });
   prisma.gamePlayer.findFirst.mockResolvedValue({ id: "player-1", status: "ACTIVE", totalScore: 4 });

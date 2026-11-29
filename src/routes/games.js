@@ -161,10 +161,12 @@ router.post("/:gameId/opt-out", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// POST /api/games/:gameId/advance — advance to next turn/round (host only)
+// POST /api/games/:gameId/advance — advance to next turn/round (host only). An advance that ends
+// the game tells the room, as the host's End does.
 router.post("/:gameId/advance", async (req, res, next) => {
   try {
-    const result = await gameService.advanceRound(req.params.gameId, req.user.id);
+    const { result, endedNow, reason } = await gameService.advanceRound(req.params.gameId, req.user.id);
+    if (endedNow) await announceEnded(req.params.gameId, reason);
     res.json(result);
   } catch (err) { next(err); }
 });

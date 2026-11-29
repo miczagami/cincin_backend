@@ -623,6 +623,52 @@ describe("the last player opting out over the API", () => {
   });
 });
 
+describe("the host advancing a game over the API", () => {
+  const advance = (game) => api.post(`/games/${game.gameId}/advance`, undefined, { token: game.hostToken });
+
+  test("that everyone opted out of while its end failed ends it, and tells the room once", async () => {
+    const game = await startSocketGame("Nudge");
+    try {
+      await failBonusWrites(game.bottleId);
+      for (const token of [game.hostToken, game.friendToken]) {
+        expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token })).status).toBe(200);
+      }
+      await stopFailingBonusWrites();
+      const friendEnds = record(game.friendSocket, "game:ended");
+
+      const advanced = await advance(game);
+
+      expect(advanced.status).toBe(200);
+      expect(advanced.body).toMatchObject({ id: game.gameId, status: "COMPLETED", endReason: "ALL_OPTED_OUT" });
+      await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
+      expect(friendEnds).toEqual([expect.objectContaining({ gameId: game.gameId, reason: "ALL_OPTED_OUT" })]);
+    } finally {
+      await stopFailingBonusWrites();
+      game.close();
+    }
+  });
+
+  test.each([
+    ["past its last round", { maxRounds: 1 }, "MAX_ROUNDS_REACHED"],
+    // The sponsored bottle has no tasting notes, so in a competitive game they are all claimed
+    ["with every note claimed in a competitive game", { mode: "COMPETITIVE" }, "ALL_NOTES_CLAIMED"],
+  ])("%s ends it, and tells the room once", async (_when, data, reason) => {
+    const game = await startSocketGame("Final");
+    try {
+      await prisma.game.update({ where: { id: game.gameId }, data });
+      const friendEnds = record(game.friendSocket, "game:ended");
+
+      const advanced = await advance(game);
+
+      expect(advanced.body).toMatchObject({ id: game.gameId, status: "COMPLETED", endReason: reason });
+      await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
+      expect(friendEnds).toEqual([expect.objectContaining({ gameId: game.gameId, reason })]);
+    } finally {
+      game.close();
+    }
+  });
+});
+
 describe("the last player opting out over sockets while the bonus write fails", () => {
   test("a write that fails once is tried again, so the game ends with its bonus for everyone", async () => {
     const game = await startSocketGame("Fold");

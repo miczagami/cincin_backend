@@ -341,10 +341,10 @@ async function startSocketGame(names) {
   };
 }
 
-// Every game:ended the socket receives from now on
-function recordEnds(socket) {
+// Every game:ended (or other `event`) the socket receives from now on
+function recordEnds(socket, event = "game:ended") {
   const ends = [];
-  socket.on("game:ended", (data) => ends.push(data));
+  socket.on(event, (data) => ends.push(data));
   return ends;
 }
 
@@ -367,11 +367,12 @@ describe("the host ending a game over sockets while the bonus write fails", () =
     }
   });
 
-  test("a write that keeps failing leaves the game in progress: the host is told, nobody is told it ended", async () => {
+  test("a write that keeps failing leaves the game in progress: the host is told, nobody else is told anything", async () => {
     const game = await startSocketGame("Outage");
     try {
       await failBonusWrites(game.bottleId);
       const friendEnds = recordEnds(game.friendSocket);
+      const friendEndFails = recordEnds(game.friendSocket, "game:end-failed");
 
       const ack = await game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
 
@@ -379,6 +380,8 @@ describe("the host ending a game over sockets while the bonus write fails", () =
       // A broadcast to the room reaches the friend before the server answers the friend's next event
       await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
       expect(friendEnds).toEqual([]);
+      // The host's own End was answered; the others can't end the game
+      expect(friendEndFails).toEqual([]);
       expect(await game.status()).toBe("IN_PROGRESS");
 
       // The room is still there, so once the database recovers, ending again ends it for everyone

@@ -559,11 +559,11 @@ const END_FAILED = "The game could not be ended. Please try again.";
  * gameService.endGameOnce tries a failed end once more itself, and reports a fault after the end has
  * committed (recording palate stats) without passing it on, as the game has ended. If the end
  * still fails, the fault is reported (naming `userId`, the player whose event ended the game, if
- * any), nobody is told the game ended, and its room stays, so a later end can complete it. The
- * room gets game:end-failed { gameId, error }: an end the server starts itself (the last opt-out,
- * the last round, every note claimed, the host gone) has nobody waiting on an answer, and the app
- * can then offer the host End Game. An end that waited on another end of the game, which failed,
- * leaves the report and the room to that end.
+ * any), nobody is told the game ended, and its room stays, so a later end can complete it. For
+ * an end the server starts itself (the last opt-out, the last round, every note claimed, the host
+ * gone), nobody is waiting on an answer, so the room gets game:end-failed { gameId, error }, and
+ * the app can then offer the host End Game. The host's own End is answered instead. An end that
+ * waited on another end of the game, which failed, leaves the report and the room to that end.
  */
 async function endGame(gameId, reason, { userId } = {}) {
   const gameService = require("../services/gameService");
@@ -575,7 +575,7 @@ async function endGame(gameId, reason, { userId } = {}) {
     if (err.waitedOnAnotherEnd) return false;
     console.error(`[WS] endGame failed, game ${gameId} left in progress: ${err.message}`);
     reportError(err, { userId, tags: { game_end: reason } });
-    io.to(`game:${gameId}`).emit("game:end-failed", { gameId, error: END_FAILED });
+    if (reason !== "HOST_ENDED") io.to(`game:${gameId}`).emit("game:end-failed", { gameId, error: END_FAILED });
     return false;
   }
   // Another end completed the game meanwhile, and told the room

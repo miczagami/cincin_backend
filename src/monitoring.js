@@ -154,7 +154,7 @@ const KEY_WORD = String.raw`\w[\w-]*`;
 const NEXT_WORD = String.raw`[ \t]+[A-Za-z_][\w-]*`;
 const KEY_IN_TEXT = new RegExp(
   String.raw`(?:(["'])(?<![\w-])-*(${KEY_WORD}(?:${NEXT_WORD})*)\1|(?<![\w-])-*(${KEY_WORD}(?:${NEXT_WORD})?))` +
-  String.raw`(?:\s*[:=](?!\s*(?:Bearer\s+)?${MARKER})\s*|([ \t]+)(?=\+?\d))`, "g");
+  String.raw`(?:\s*[:=](?!\s*(?:Bearer\s+)?${MARKER})\s*|(\.?[ \t]+)(?=\+?\d))`, "g");
 // The keys a written key can be: its words run together, when that is a key whole or by its words
 // ("Phone number", "account no", "Sort code"; not "Password reset"), and else the last word alone
 // ("failed name=..."), and that word from one of its last few "-" on ("x-api-key" is apikey too).
@@ -223,10 +223,12 @@ const kindOf = (key, { names = true, joined = false } = {}) => {
 };
 const isSensitiveKey = (key, keyRules) => kindOf(key, keyRules) !== undefined;
 
-// With no ":" or "=", only a key that ends in "number" or "no" ("account number 12") takes a
-// value, so a user agent's "iPhone OS 18_0" stays. The value is digits apart by a space or "-",
-// with a "+" first for a phone number.
+// With no ":" or "=", only a key that ends in "number" or "no" ("account number 12", "mobile no.
+// 0412"), or is a phone written whole ("phone 0412", "tel +61", "mobile phone 0412"), takes a value,
+// so a user agent's "iPhone OS 18_0" and an "iPhone 15" stay. The value is digits apart by a space
+// or "-", with a "+" first for a phone number.
 const NUMBER_KEY = /(?:number|no)$/;
+const PHONE_SPELLINGS = new Set(PHONE_KEYS.flatMap((rule) => rule.spellings));
 const NUMBER_AFTER_KEY = /\+?\d(?:[ -]?\d)*/y;
 
 // How the value after a written key is read, or null when the key isn't sensitive
@@ -234,7 +236,8 @@ function valueReader({ joined, alone }, noSeparator) {
   const kind = (joined && kindOf(joined, { joined: true })) || alone.map((key) => kindOf(key)).find(Boolean);
   if (!kind) return null;
   if (!noSeparator) return kind.value;
-  return NUMBER_KEY.test(normaliseKey(alone[0])) ? NUMBER_AFTER_KEY : null;
+  const key = normaliseKey(alone[0]);
+  return NUMBER_KEY.test(key) || PHONE_SPELLINGS.has(key) ? NUMBER_AFTER_KEY : null;
 }
 
 function scrubText(text) {

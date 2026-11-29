@@ -332,6 +332,11 @@ test.each([
   ["an account number", "payout failed: account number 12 3456 7890 with no separator", "payout failed: account number [Filtered] with no separator"],
   ["a phone number", "SMS failed: Mobile Number +61 412 345 678 unreachable", "SMS failed: Mobile Number [Filtered] unreachable"],
   ["a number after a key of one word", "payout failed: accountNumber 12 3456 7890 now", "payout failed: accountNumber [Filtered] now"],
+  ["a number after phone", "SMS failed: phone 0412 345 678 unreachable", "SMS failed: phone [Filtered] unreachable"],
+  ["a number after tel", "SMS failed: tel +61 412 345 678 unreachable", "SMS failed: tel [Filtered] unreachable"],
+  ["a number after mobile", "SMS failed: Mobile 0412 345 678 unreachable", "SMS failed: Mobile [Filtered] unreachable"],
+  ["a number after mobile phone", "SMS failed: mobile phone 0412 345 678 unreachable", "SMS failed: mobile phone [Filtered] unreachable"],
+  ["a number after mobile no.", "SMS failed: mobile no. 0412 345 678 unreachable", "SMS failed: mobile no. [Filtered] unreachable"],
 ])("scrubbing removes %s written straight after its key, and keeps the text after it", (_kind, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
@@ -342,6 +347,8 @@ test.each([
   ["pinot", "pinot=Noir"],
   ["a word before a key", "the room 12 is free"],
   ["a user agent's version after a word", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"],
+  ["a phone's model number", "crash on iPhone 15 Pro"],
+  ["a version after a full stop", "upgraded to v. 18 today"],
 ])("scrubbing keeps %s", (_kind, text) => {
   expect(scrubEvent({ message: text }).message).toBe(text);
 });

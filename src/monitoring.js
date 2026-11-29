@@ -176,8 +176,9 @@ function keysWritten(written) {
 // required, each key before it would read on to the end and fail, which is quadratic.
 const VALUE_IN_TEXT = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:new\s+)?Date\([^)]*\)?|\{(?:[^{}]|\{[^{}]*\})*\}|\[[^\]]*\]?|Bearer\s+[^\s,&}\]]+`;
 const valueAfterKey = (bareValue) => new RegExp(`(?:${VALUE_IN_TEXT}|${bareValue})`, "iy");
-// A bare secret is one word
-const WORD = String.raw`[^\s,&}\]]+`;
+// A bare secret is one word, or digits in groups apart by a space or "-" ("otp=4242 4242"), as a
+// code can be written, up to the last group that ends a word
+const WORD = String.raw`\d+(?:[ -]\d+)*(?![^\s,&}\]])|[^\s,&}\]]+`;
 // A bare name, phone or card number can hold spaces ("name=Jane Doe"), so it runs on to a
 // delimiter that plainly ends a value, or the end of the line: the rest of a sentence may go with
 // it, but never a surname or the rest of a card number

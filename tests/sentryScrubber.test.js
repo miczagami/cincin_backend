@@ -405,10 +405,14 @@ test.each([
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
-// A token or a one-time code is one word, so the text after it stays
+// A token or a one-time code is one word, so the text after it stays; digits in groups are one word
 test.each([
   ["refresh failed: refresh_token=abc123 for user-7f3a", "refresh failed: refresh_token=[Filtered] for user-7f3a"],
   ["Sign-in failed (otp=123456 expired)", "Sign-in failed (otp=[Filtered] expired)"],
+  ["Sign-in failed (otp=4242 4242 4242 4242 expired)", "Sign-in failed (otp=[Filtered] expired)"],
+  ["Sign-in failed: otp_code=123-456 for user-7f3a", "Sign-in failed: otp_code=[Filtered] for user-7f3a"],
+  ["refresh failed: token=12 ab", "refresh failed: token=[Filtered] ab"],
+  ["Sign-in failed (otp=12ab34 expired)", "Sign-in failed (otp=[Filtered] expired)"],
 ])("a bare token ends at the first space, and the text after it stays: %s", (text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
@@ -535,6 +539,8 @@ test.each([
   ["a long run of dashes", "-".repeat(LONG) + "x"],
   ["a long run of dashes before a key", "-".repeat(LONG) + "password=hunter2"],
   ["a long run of digits", "1".repeat(LONG) + " x"],
+  ["a token of digits in many groups, ending in a letter", "otp=" + "1 ".repeat(LONG / 2) + "x"],
+  ["many tokens of digits in groups", "otp=1 2 3 x ".repeat(LONG / 12)],
   ["many dashed options that aren't sensitive", "--x ".repeat(LONG / 4)],
   ["many keys that start with a digit", "2x: ".repeat(LONG / 4)],
   ["a long key that ends in a phone key's words", "a".repeat(LONG) + "_phone_number=1"],

@@ -430,9 +430,10 @@ describe("the last player opting out over sockets while the bonus write fails", 
       expect(hostEnds).toEqual([]);
       expect(await game.status()).toBe("IN_PROGRESS");
 
+      // The host ends it from End Game, over REST
       await stopFailingBonusWrites();
       const friendSeesEnd = nextEvent(game.friendSocket, "game:ended");
-      await emitAck(game.hostSocket, "game:end", { gameId: game.gameId });
+      expect((await api.post(`/games/${game.gameId}/end`, undefined, { token: game.hostToken })).status).toBe(200);
       await friendSeesEnd;
       expect(await game.scores()).toEqual({ "Stall Host": 10, "Stall Friend": 10 });
     } finally {

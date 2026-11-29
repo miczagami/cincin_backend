@@ -453,6 +453,14 @@ test.each([
   ["a number after mobile", "SMS failed: Mobile 0412 345 678 unreachable", "SMS failed: Mobile [Filtered]"],
   ["a number after mobile phone", "SMS failed: mobile phone 0412 345 678 unreachable", "SMS failed: mobile phone [Filtered]"],
   ["a number after mobile no.", "SMS failed: mobile no. 0412 345 678 unreachable", "SMS failed: mobile no. [Filtered]"],
+  ["a number after account", "payout failed: account 12 3456 7890 now", "payout failed: account [Filtered]"],
+  ["a number after bank account", "payout failed: bank account 12 3456 7890 now", "payout failed: bank account [Filtered]"],
+  ["a number after pin", "declined, pin 1234 entered", "declined, pin [Filtered]"],
+  ["a phone number of six digits alone", "SMS failed: phone 123456 unreachable", "SMS failed: phone [Filtered]"],
+  ["a short number that starts with 0 after phone", "SMS failed: phone 0412 unreachable", "SMS failed: phone [Filtered]"],
+  ["a number after phones", "SMS failed: phones 0412 345 678 unreachable", "SMS failed: phones [Filtered]"],
+  ["a number after a document number", "check failed: document number 12345678 rejected", "check failed: document number [Filtered]"],
+  ["any number after a phone number key", "SMS failed: phone number 1234 (attempt 2)", "SMS failed: phone number [Filtered]"],
 ])("scrubbing removes %s written straight after its key, and the rest of its line", (_kind, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
@@ -464,6 +472,13 @@ test.each([
   ["a word before a key", "the room 12 is free"],
   ["a user agent's version after a word", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"],
   ["a phone's model number", "crash on iPhone 15 Pro"],
+  ["a network after mobile", "slow on mobile 5G network"],
+  ["a second factor after phone, and the stack after it", "phone 2FA setup failed\n    at setup (/app/src/x.js:1:2)"],
+  ["a count of five digits after phone", "phone 12345 retries"],
+  ["a network after Mobile", "Mobile 4G lost"],
+  ["a browser's version after mobile", "Safari mobile 17.2 crashed"],
+  ["a count after phone and a full stop", "Called phone. 3 retries"],
+  ["a count after a word that only holds pin", "ping 3 times"],
   ["a version after a full stop", "upgraded to v. 18 today"],
 ])("scrubbing keeps %s", (_kind, text) => {
   expect(scrubEvent({ message: text }).message).toBe(text);

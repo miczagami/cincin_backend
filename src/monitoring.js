@@ -200,25 +200,34 @@ function valueEnd(text, valueAt, lineEnd) {
 // the last group that ends a word. Scrubbed again, a marker is that word. A token that opens with a
 // quote, a list, an object or a bracket runs to the end of its line, as any other value does.
 const ONE_WORD = new RegExp(String.raw`${MARKER}|Bearer\s+[^\s,&}\]]+|\d+(?:[ -]\d+)*(?![^\s,&}\]])|[^\s"'[{(,&}\]][^\s,&}\]]*`, "y");
-// With no ":" or "=", only a key that ends in "number" or "no" ("account number 12", "mobile no.
-// 0412"), or is a phone written whole ("phone 0412", "tel +61", "mobile phone 0412"), takes a value,
-// so a user agent's "iPhone OS 18_0" and an "iPhone 15" stay. The value starts with a digit, or a "+"
-// for a phone number, and runs to the end of the line.
-const NUMBER_KEY = /(?:number|no)$/;
-const PHONE_SPELLINGS = new Set(["phone", "telephone", "tel", "mobile", "mobilephone", "cellphone", "homephone", "contactphone",
-  "contactmobile", "contactnumber"]);
+// With no ":" or "=", a number straight after a phone, account, card or PIN key is its value
+// ("phone 0412", "bank account 12 3456", "pin 1234"), from it to the end of the line, as is one after
+// any sensitive key that ends in "number" or "no" ("Mobile Number 1234"). After a phone word alone
+// only a phone number is: one that starts with "+" or "0", or of six digits or more, so "mobile 5G",
+// "phone 2FA", "Safari mobile 17.2" and an "iPhone 15" stay. The key is read as its last two words
+// run together.
+const NUMBER_ENDING = /(?:number|no|num|nr)$/;
+const PHONE_END = /(?:phone|mobile|tel|cell)$/;
+const NUMBER_END = /(?:account|acct|pin|card|cvc|cvv|bsb|iban)$/;
+const PHONE_NUMBER_AFTER_KEY = /(?:\+\d|0|\d(?:[ -]?\d){5})[^\r\n]*/y;
 const NUMBER_AFTER_KEY = /\+?\d[^\r\n]*/y;
+function numberAfter(end) {
+  const k = singular(normaliseKey(end));
+  if (NUMBER_ENDING.test(k)) return NUMBER_AFTER_KEY;
+  if (PHONE_END.test(k)) return PHONE_NUMBER_AFTER_KEY;
+  return NUMBER_END.test(k) ? NUMBER_AFTER_KEY : null;
+}
 
 // How the value after a written key is read, or null when the key isn't sensitive. `quoted`: the
 // value opens with a quote.
-function valueReader({ keys, end }, { last, noSeparator, quoted }) {
+function valueReader({ keys, end }, { noSeparator, quoted }) {
   const kinds = [...keys.map((key) => kindOf(key, { end: false })), kindOf(end, { held: false })];
   // Read as the kind that reads the most: a key that is a password as well as a token runs on
   const kind = KEY_KINDS.find((each) => kinds.includes(each));
   if (!kind) return null;
   if (noSeparator) {
-    const key = normaliseKey(last);
-    return NUMBER_KEY.test(key) || PHONE_SPELLINGS.has(key) ? [NUMBER_AFTER_KEY] : null;
+    const reader = numberAfter(end);
+    return reader && [reader];
   }
   return kind.oneWord && !quoted ? [ONE_WORD, TO_LINE_END] : [TO_LINE_END];
 }
@@ -232,7 +241,7 @@ function scrubText(text) {
     const [match, , quotedKey, quotedIndex, bareKey, bareIndex, openingQuote, noSeparator] = key;
     const written = quotedKey ?? bareKey;
     const readers = valueReader(keysWritten(written, quotedIndex ?? bareIndex), {
-      last: written.slice(written.search(/[^ \t]*$/)), noSeparator: noSeparator !== undefined, quoted: Boolean(openingQuote),
+      noSeparator: noSeparator !== undefined, quoted: Boolean(openingQuote),
     });
     if (!readers) continue;
     const valueAt = key.index + match.length;

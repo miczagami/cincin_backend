@@ -91,11 +91,6 @@ const keyMatches = (k, rule) => {
   if (rule.endsWith("*")) return k.startsWith(rule.slice(0, -1));
   return k === rule;
 };
-const matchesAny = (k, rules) => rules.some((rule) => keyMatches(k, rule));
-const isSensitiveKey = (key, { names = true } = {}) => {
-  const k = normaliseKey(key);
-  return matchesAny(k, SENSITIVE_KEYS) || (names && matchesAny(k, NAME_KEYS));
-};
 
 const TEXT_PATTERNS = [
   // The lookbehind starts a match only where an address can start, so a long run of word
@@ -133,7 +128,7 @@ function keysWritten(first, second) {
   for (let i = 0; i < parts.length; i += 1) {
     if (i === 0 || i >= parts.length - 3) keys.push(parts.slice(i).join("-"));
   }
-  return keys.map(normaliseKey);
+  return keys;
 }
 
 // A value is a quoted string (to its closing quote: an escaped one doesn't close it), a Date as
@@ -152,33 +147,43 @@ const SPACED = String.raw`[^&,;})\n]`;
 // ")" inside it doesn't end it, then runs on to the same delimiters as a name. A ")" that ends the
 // word ends the password ("login(password=hunter2) failed"), so the text after it stays.
 const PASSWORD_WORD = String.raw`[^\s,&}\]]*[^\s,&}\])]`;
-// How each kind of key's value is read, in the order a key is tried
-const VALUE_KINDS = [
-  { keys: PASSWORD_KEYS, value: valueAfterKey(`${PASSWORD_WORD}${SPACED}*`) },
-  { keys: [...PERSONAL_KEYS, ...NAME_KEYS, ...PHONE_KEYS, ...CARD_AND_BANK_KEYS], value: valueAfterKey(`${SPACED}+`) },
-  { keys: SENSITIVE_KEYS, value: valueAfterKey(WORD) },
+// A key whole is looked up, and only the few rules with a "*" are tried in turn, so text with many
+// keys in it is read quickly
+const ruleMatcher = (rules) => {
+  const whole = new Set(rules.filter((rule) => !rule.includes("*")));
+  const parts = rules.filter((rule) => rule.includes("*"));
+  return (k) => whole.has(k) || parts.some((rule) => keyMatches(k, rule));
+};
+// The kinds of sensitive key, in the order a key is tried, with how a bare value after each is read
+// in text. Every sensitive key is of one kind; a name key only where names are filtered.
+const KEY_KINDS = [
+  { matches: ruleMatcher(PASSWORD_KEYS), value: valueAfterKey(`${PASSWORD_WORD}${SPACED}*`) },
+  {
+    matches: ruleMatcher([...PERSONAL_KEYS, ...PHONE_KEYS, ...CARD_AND_BANK_KEYS]),
+    matchesName: ruleMatcher(NAME_KEYS),
+    value: valueAfterKey(`${SPACED}+`),
+  },
+  { matches: ruleMatcher(SENSITIVE_KEYS), value: valueAfterKey(WORD) },
 ];
+/** The kind of a sensitive key, or undefined for any other key. */
+const kindOf = (key, { names = true } = {}) => {
+  const k = normaliseKey(key);
+  return KEY_KINDS.find((kind) => kind.matches(k) || (names && kind.matchesName?.(k)));
+};
+const isSensitiveKey = (key, keyRules) => kindOf(key, keyRules) !== undefined;
+
 // With no ":" or "=", only a key that ends in "number" or "no" ("account number 12") takes a
 // value, so a user agent's "iPhone OS 18_0" stays. The value is digits apart by a space or "-",
 // with a "+" first for a phone number.
 const NUMBER_KEY = /(?:number|no)$/;
 const NUMBER_AFTER_KEY = /\+?\d(?:[ -]?\d)*/y;
 
-// Each kind's keys: a key whole is looked up, and only the few rules with a "*" are tried in turn,
-// so text with many keys in it is read quickly
-const KIND_RULES = VALUE_KINDS.map(({ keys }) => ({
-  whole: new Set(keys.filter((rule) => !rule.includes("*"))),
-  parts: keys.filter((rule) => rule.includes("*")),
-}));
-const kindOf = (k) => VALUE_KINDS.find((_kind, i) =>
-  KIND_RULES[i].whole.has(k) || KIND_RULES[i].parts.some((rule) => keyMatches(k, rule)));
-
 // How the value after a written key is read, or null when the key isn't sensitive
 function valueReader(keys, noSeparator) {
-  const kind = keys.map(kindOf).find(Boolean);
+  const kind = keys.map((key) => kindOf(key)).find(Boolean);
   if (!kind) return null;
   if (!noSeparator) return kind.value;
-  return NUMBER_KEY.test(keys[0]) ? NUMBER_AFTER_KEY : null;
+  return NUMBER_KEY.test(normaliseKey(keys[0])) ? NUMBER_AFTER_KEY : null;
 }
 
 function scrubText(text) {

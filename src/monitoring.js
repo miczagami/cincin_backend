@@ -83,12 +83,13 @@ const CARD_AND_BANK_KEYS = [
   byWords(["pin", "pin code", "pin no", "pin number"], ["userpin"]),
 ];
 // Passwords and secrets: they can hold spaces ("password=two words"), and any character a word can
-const PASSWORD_KEYS = ["password*", "*password", "pwd", "passwd", "*secret"];
-// A token stays one word.
+const PASSWORD_KEYS = ["password*", "*password", "pwd", "passwd", "*passcode", "*secret"];
+// A token, or a one-time code (smsOtp, otp_code), stays one word. An otp is told by its words, so a
+// "hotpot" stays.
 const SENSITIVE_KEYS = [
   ...PERSONAL_KEYS, ...PHONE_KEYS, ...CARD_AND_BANK_KEYS, ...PASSWORD_KEYS, "email",
   "authorization", "cookie", "cookies", "setcookie", "signature",
-  "stripesignature", "xsha2signature", "apikey", "*token",
+  "stripesignature", "xsha2signature", "apikey", "*token", byWords(["otp", "otp code"]),
   // Provider payloads: Onfido applicants, documents and reports; Stripe customers and raw errors
   "applicant", "applicants", "document", "documents", "report", "reports", "breakdown", "properties",
   "idnumbers", "documentnumbers", "raw", "payload", "customeremail", "customerdetails", "billingdetails",

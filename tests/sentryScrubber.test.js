@@ -250,6 +250,11 @@ const SPELLINGS = [
   ["host_name", "Jane Doe"],
   ["accountName", "Jane Doe"],
   ["clubAccountName", "Jane Doe"],
+  ["passcode", "1234"],
+  ["userPasscode", "two words"],
+  ["otp", "123456"],
+  ["smsOtp", "123456"],
+  ["otp_code", "123456"],
 ];
 const lastPart = (value) => value.split(" ").at(-1);
 
@@ -268,7 +273,7 @@ test.each(SPELLINGS)("scrubbing removes a value under the object key %s", (key, 
 // Keys that only look like a sensitive one keep their values, in text and under an object key, as
 // the app's own scrubber keeps them
 const KEPT_KEYS = ["mobileApp", "mobile_os", "phoneModel", "cellular", "telemetry", "spin", "spinner", "pinot", "accountType",
-  "fileName", "modelName", "eventName"];
+  "fileName", "modelName", "eventName", "hotpot"];
 
 test.each(KEPT_KEYS)("scrubbing keeps a value under %s, in text and under an object key", (key) => {
   expect(scrubEvent({ message: `Render (${key}=on, attempt 2)` }).message).toBe(`Render (${key}=on, attempt 2)`);
@@ -348,10 +353,12 @@ test.each([
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
-// A token is one word, so the text after it stays
-test("a bare token ends at the first space, and the text after it stays", () => {
-  expect(scrubEvent({ message: "refresh failed: refresh_token=abc123 for user-7f3a" }).message)
-    .toBe("refresh failed: refresh_token=[Filtered] for user-7f3a");
+// A token or a one-time code is one word, so the text after it stays
+test.each([
+  ["refresh failed: refresh_token=abc123 for user-7f3a", "refresh failed: refresh_token=[Filtered] for user-7f3a"],
+  ["Sign-in failed (otp=123456 expired)", "Sign-in failed (otp=[Filtered] expired)"],
+])("a bare token ends at the first space, and the text after it stays: %s", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
 test("scrubbing removes names and document numbers held under object keys", () => {

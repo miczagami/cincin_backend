@@ -591,19 +591,20 @@ async function endGame(gameId, reason, { userId } = {}) {
     return false;
   }
   // Another end completed the game meanwhile, and told the room
-  if (!endedNow) return true;
-
-  const results = await gameService.getResults(gameId, null).catch(() => null);
-
-  io.to(`game:${gameId}`).emit("game:ended", {
-    gameId,
-    reason,
-    results,
-  });
-
-  // Clean up room state
-  gameRooms.delete(gameId);
+  if (endedNow) await announceEnded(gameId, reason);
   return true;
+}
+
+/**
+ * Tell the game's room it has ended, by `reason`: game:ended { gameId, reason, results }. Only the
+ * end that ended the game calls this, over REST or a socket, so the room is told once.
+ */
+async function announceEnded(gameId, reason) {
+  if (!io) return;
+  const gameService = require("../services/gameService");
+  const results = await gameService.getResults(gameId, null).catch(() => null);
+  io.to(`game:${gameId}`).emit("game:ended", { gameId, reason, results });
+  gameRooms.delete(gameId);
 }
 
 // ═══════════════════════════════════════════
@@ -769,6 +770,7 @@ function getIO() {
 
 module.exports = {
   initSocketServer,
+  announceEnded,
   broadcastToGame,
   sendToSocket,
   getIO,

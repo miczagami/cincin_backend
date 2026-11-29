@@ -906,15 +906,22 @@ async function startNewSeason(clubId, adminUserId, data) {
 
 /**
  * Season awards as the API sends them: an Iron Stomach award reads as Steady Palate, without its
- * games-count value, as the 20261128000000_rename_iron_stomach_award migration stores it. Seasons
- * the old API ended while that migration was being deployed still hold the old key.
+ * games-count value, and an Iron Stomach key that holds no award object is dropped. The
+ * 20261128000000_rename_iron_stomach_award migration stores seasons the same way, but a season the
+ * old API ended while that migration was being deployed still holds the old key.
  */
 function renameIronStomach(awards) {
-  if (!awards?.ironStomach) return awards;
+  if (!isPlainObject(awards)) return awards;
   const { ironStomach, ...rest } = awards;
+  if (!isPlainObject(ironStomach)) return rest;
   const winner = { ...ironStomach };
   delete winner.value;
   return { ...rest, steadyPalate: winner };
+}
+
+/** A JSON object, as Postgres' jsonb_typeof(...) = 'object' means it: not null and not an array. */
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**

@@ -1,4 +1,3 @@
-const config = require("../config");
 const { errorResponse } = require("../utils/errorStatus");
 const { reportError } = require("../monitoring");
 
@@ -9,7 +8,7 @@ function errorHandler(err, req, res, _next) {
   // Faults (5xx) go to error monitoring; expected client errors (4xx) don't
   reportError(err, { userId: req.user?.id });
 
-  const { status, body } = errorResponse(err, { production: config.env === "production" });
+  const { status, body } = errorResponse(err);
 
   // An error that carries a 4xx status of its own (an AppError, an http error) is expected and
   // gets one line. Everything else is logged in full: a fault, and also a validation failure or

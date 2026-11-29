@@ -10,9 +10,12 @@ jest.mock("../src/config/database", () => ({
   guestPlayer: { count: jest.fn() },
 }));
 
+jest.mock("../src/services/palateProfileService", () => ({ recordGameResults: jest.fn() }));
+
 const http = require("http");
 const { io: ioClient } = require("socket.io-client");
 const prisma = require("../src/config/database");
+const palateProfileService = require("../src/services/palateProfileService");
 const { signIn } = require("./signedIn");
 const { startRecordingSentry } = require("./recordingSentry");
 const { captureConsole } = require("./captureConsole");
@@ -112,6 +115,8 @@ test.each([
   ["a payload that isn't an object", ["game-1"]],
   ["no game ID", [{}]],
   ["a game ID that isn't a string", [{ gameId: { x: "a".repeat(1000) } }]],
+  ["a game ID that is only a space", [{ gameId: " " }]],
+  ["a game ID that is only a tab", [{ gameId: "\t" }]],
 ])("an event with %s is refused, and not reported", async (_case, args) => {
   const ack = await socket.timeout(2000).emitWithAck("game:join", ...args);
 
@@ -148,9 +153,21 @@ test("a player who isn't the host ending the game is not reported", async () => 
   expect(await sentry.events()).toEqual([]);
 });
 
+// As over REST: only a game in progress (or, over sockets, one still in its lobby) can be ended
+test.each(["COMPLETED", "EXPIRED", "CANCELLED"])("the host ending a game that is %s is refused, and not reported", async (status) => {
+  prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id, status });
+
+  const ack = await emit("game:end", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: false, error: "Game is not in progress" });
+  expect(prisma.$transaction).not.toHaveBeenCalled();
+  expect(await sentry.events()).toEqual([]);
+});
+
 test("a fault that keeps the game from ending is reported once, tagged with why it ended and the host's ID", async () => {
-  prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id });
-  prisma.$transaction.mockRejectedValue(new Error("Connection pool timed out"));
+  prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id, status: "IN_PROGRESS" });
+  // A new error each try: Sentry drops a second report of the same error, which would hide one
+  prisma.$transaction.mockImplementation(() => Promise.reject(new Error("Connection pool timed out")));
 
   const ack = await emit("game:end", { gameId: "game-1" });
 
@@ -169,7 +186,7 @@ test("a fault that keeps the game from ending when the last player opts out is r
   prisma.gamePlayer.count.mockResolvedValue(0);
   prisma.guestPlayer.count.mockResolvedValue(0);
   prisma.game.update.mockResolvedValue({ id: "game-1", roundSubmissions: 1, currentRound: 1, players: [] });
-  prisma.$transaction.mockRejectedValue(new Error("Connection pool timed out"));
+  prisma.$transaction.mockImplementation(() => Promise.reject(new Error("Connection pool timed out")));
 
   const ack = await emit("game:opt-out", { gameId: "game-1" });
 
@@ -179,14 +196,63 @@ test("a fault that keeps the game from ending when the last player opts out is r
   expect(events[0]).toMatchObject({ tags: { game_end: "ALL_OPTED_OUT" }, user: { id: USER.id } });
 });
 
+test("an end whose tries fail, and whose check on the game fails too, reports why the end failed", async () => {
+  prisma.game.findUnique
+    .mockResolvedValueOnce({ id: "game-1", hostId: USER.id, status: "IN_PROGRESS" })
+    .mockImplementation(() => Promise.reject(new Error("Connection refused")));
+  prisma.$transaction.mockImplementation(() => Promise.reject(new Error("Connection pool timed out")));
+
+  const ack = await emit("game:end", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: false, error: expect.any(String) });
+  const events = await sentry.events();
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({ exception: { values: [{ value: "Connection pool timed out" }] } });
+});
+
+// The last player opting out, or another end by the host, can complete the game while this end fails
+test("an end whose tries fail while another end completes the game is answered as ended, and not reported", async () => {
+  const game = { id: "game-1", hostId: USER.id, status: "IN_PROGRESS" };
+  prisma.game.findUnique
+    .mockResolvedValueOnce(game) // the host's end finds the game in progress
+    .mockResolvedValue({ ...game, status: "COMPLETED" }); // by the time both tries have failed, it has ended
+  prisma.$transaction.mockImplementation(() => Promise.reject(new Error("Connection pool timed out")));
+
+  const ack = await emit("game:end", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: true, ended: true });
+  expect(await sentry.events()).toEqual([]);
+  expect(consoleOut.output()).not.toContain("left in progress");
+});
+
 test("a fault that clears when the end is tried again is not reported", async () => {
-  prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id });
+  prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id, status: "IN_PROGRESS" });
   prisma.$transaction.mockRejectedValueOnce(new Error("Connection pool timed out")).mockResolvedValue(0);
 
   const ack = await emit("game:end", { gameId: "game-1" });
 
   expect(ack).toEqual({ success: true, ended: true });
   expect(await sentry.events()).toEqual([]);
+});
+
+test("a fault recording palate stats after the game has ended is reported, and the host is told the game ended", async () => {
+  prisma.game.findUnique.mockResolvedValue({
+    id: "game-1", hostId: USER.id, status: "IN_PROGRESS",
+    bottle: { category: "WINE", tastingNotes: [] }, players: [{ userId: USER.id, guesses: [] }], guestPlayers: [],
+  });
+  prisma.$transaction.mockResolvedValue(1); // the end commits
+  palateProfileService.recordGameResults.mockImplementation(() => Promise.reject(new Error("Palate write timed out")));
+
+  const ack = await emit("game:end", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: true, ended: true });
+  const events = await sentry.events();
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({
+    exception: { values: [{ value: "Palate write timed out" }] },
+    tags: { game_end: "HOST_ENDED" },
+    user: { id: USER.id },
+  });
 });
 
 test("a fault while handling a disconnect is reported", async () => {

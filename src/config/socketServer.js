@@ -78,12 +78,13 @@ function initSocketServer(httpServer) {
     // Faults (anything but an expected 4xx rejection) go to error monitoring. A handler that has
     // reported a fault itself answers { success: false, error } as its result.
     // Every event names its game. A client can send anything, or nothing (then the ack comes
-    // first), so a payload without a non-empty string gameId is refused before a handler sees it.
+    // first), so a payload without a string gameId that holds more than whitespace is refused
+    // before a handler sees it.
     const on = (event, handler) => socket.on(event, async (...args) => {
       const [data] = args;
       const ack = typeof args.at(-1) === "function" ? args.at(-1) : null;
       try {
-        if (typeof data?.gameId !== "string" || data.gameId === "") {
+        if (typeof data?.gameId !== "string" || data.gameId.trim() === "") {
           throw new AppError("A game ID is required", 400);
         }
         const result = await handler(data);
@@ -93,7 +94,7 @@ function initSocketServer(httpServer) {
         reportError(err, { userId: socket.userId, tags: { ws_event: event } });
         // The same answer the REST API gives: in production a fault's own message (Prisma's text,
         // with ids in it) stays on the server
-        if (ack) ack({ success: false, error: errorResponse(err, { production: config.env === "production" }).body.error });
+        if (ack) ack({ success: false, error: errorResponse(err).body.error });
       }
     });
 
@@ -365,7 +366,6 @@ async function handleOptOut(socket, gameId) {
   const result = await gameService.optOut(gameId, socket.userId, {
     isGuest: false,
     guestPlayerId: null,
-    endWhenAllOut: false,
   });
 
   // Increment submission count (opt-out counts as a submission for the round)
@@ -382,7 +382,7 @@ async function handleOptOut(socket, gameId) {
 
   // Check if all active players submitted or opted out
   const activePlayers = game.players.filter((p) => p.status === "ACTIVE");
-  if (activePlayers.length === 0) {
+  if (result.allOut) {
     await endGame(gameId, "ALL_OPTED_OUT", { userId: socket.userId });
   } else if (game.roundSubmissions >= activePlayers.length + 1) {
     // +1 because the opt-out player was active when we queried but just opted out
@@ -400,9 +400,14 @@ async function handleHostEnd(socket, gameId) {
   if (!game || game.hostId !== socket.userId) {
     throw new AppError("Only the host can end the game", 403);
   }
+  // As over REST, a game that has ended (or expired, or was cancelled) can't be ended again. Over
+  // sockets the host can also end a game still in its lobby.
+  if (game.status !== "IN_PROGRESS" && game.status !== "LOBBY") {
+    throw new AppError("Game is not in progress", 400);
+  }
 
   if (!(await endGame(gameId, "HOST_ENDED", { userId: socket.userId }))) {
-    return { success: false, error: "The game could not be ended. Please try again." };
+    return { success: false, error: END_FAILED };
   }
   return { ended: true };
 }
@@ -546,28 +551,33 @@ async function revealRoundResults(gameId, roundNumber) {
   setTimeout(() => startNewRound(gameId), 3000);
 }
 
+const END_FAILED = "The game could not be ended. Please try again.";
+
 /**
- * End the game and broadcast results. Resolves to whether the game ended.
- * A fault leaves the game unended (gameService.endGame is one transaction), so it is tried once
- * more at once, as a dropped connection usually clears. If it fails again, the fault is reported
- * (naming `userId`, the player whose event ended the game, if any), nobody is told the game
- * ended, and its room stays, so a later end can complete it.
+ * End the game and broadcast results. Resolves to whether the game has ended. Only the end that
+ * ended it broadcasts, so the room is told once.
+ * gameService.endGame tries a failed end once more itself, and reports a fault after the end has
+ * committed (recording palate stats) without passing it on, as the game has ended. If the end
+ * still fails, the fault is reported (naming `userId`, the player whose event ended the game, if
+ * any), nobody is told the game ended, and its room stays, so a later end can complete it. The
+ * room gets game:end-failed { gameId, error }: an end the server starts itself (the last opt-out,
+ * the last round, every note claimed, the host gone) has nobody waiting on an answer, and the app
+ * can then offer the host End Game.
  */
 async function endGame(gameId, reason, { userId } = {}) {
   const gameService = require("../services/gameService");
 
+  let endedNow;
   try {
-    await gameService.endGame(gameId, reason);
-  } catch (firstErr) {
-    console.warn(`[WS] endGame failed, trying again: ${firstErr.message}`);
-    try {
-      await gameService.endGame(gameId, reason);
-    } catch (err) {
-      console.error(`[WS] endGame failed again, game ${gameId} left in progress: ${err.message}`);
-      reportError(err, { userId, tags: { game_end: reason } });
-      return false;
-    }
+    ({ endedNow } = await gameService.completeGame(gameId, reason, { userId }));
+  } catch (err) {
+    console.error(`[WS] endGame failed, game ${gameId} left in progress: ${err.message}`);
+    reportError(err, { userId, tags: { game_end: reason } });
+    io.to(`game:${gameId}`).emit("game:end-failed", { gameId, error: END_FAILED });
+    return false;
   }
+  // Another end completed the game meanwhile, and told the room
+  if (!endedNow) return true;
 
   const results = await gameService.getResults(gameId, null).catch(() => null);
 

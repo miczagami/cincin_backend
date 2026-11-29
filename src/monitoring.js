@@ -51,19 +51,20 @@ const FILTERED = "[Filtered]";
 
 // Keys whose values are personal data or secrets, under an object key or written in text.
 // Compared lowercase without "_" or "-". A key matches whole, or with a "*", as the start
-// ("password*") or the end ("*token") of a longer key.
+// ("password*") or the end ("*token") of a longer key. A space marks where words meet: in text
+// they can also be written apart ("account number: ..."), under an object key the space is ignored.
 // People's names, dates of birth, addresses and phone numbers: written bare in text, their values
 // can hold spaces.
 const PERSONAL_KEYS = [
   "displayname", "firstname", "lastname", "fullname", "username", "customername",
-  "dob", "dateofbirth", "birthdate", "address", "addresses", "phone",
+  "dob", "dateofbirth", "birthdate", "address", "addresses", "phone", "mobile", "tel",
 ];
 // Card and bank account numbers, passwords and secrets: written bare in text, they can hold spaces
 // too ("cardNumber=4242 4242 4242 4242", "iban=DE89 3704 0044", "password=two words"). A token
 // stays one word.
 const SPACED_SECRET_KEYS = [
-  "card", "cardnumber", "cvc", "cvv", "iban", "bsb", "*accountnumber", "routingnumber", "sortcode",
-  "password*", "*password", "*secret",
+  "card", "cardnumber", "cvc", "cvv", "iban", "bsb", "bankaccount", "*account number", "routingnumber", "sortcode",
+  "password*", "*password", "pwd", "pin", "*secret",
 ];
 const SENSITIVE_KEYS = [
   ...PERSONAL_KEYS, ...SPACED_SECRET_KEYS, "email",
@@ -80,7 +81,8 @@ const SENSITIVE_KEYS = [
 const NAME_KEYS = ["name", "*names", "*playername", "*guestname", "*membername"];
 
 const normaliseKey = (key) => key.toLowerCase().replace(/[-_]/g, "");
-const keyMatches = (k, rule) => {
+const keyMatches = (k, spacedRule) => {
+  const rule = spacedRule.replace(/ /g, "");
   if (rule.startsWith("*")) return k.endsWith(rule.slice(1));
   if (rule.endsWith("*")) return k.startsWith(rule.slice(0, -1));
   return k === rule;
@@ -90,10 +92,11 @@ const isSensitiveKey = (key, { names = true } = {}) => {
   return SENSITIVE_KEYS.some((rule) => keyMatches(k, rule)) || (names && NAME_KEYS.some((rule) => keyMatches(k, rule)));
 };
 
-// The same keys as they are written in text: any letter may be followed by "_" or "-", and a
-// "*" is any run of word characters
+// The same keys as they are written in text: any letter may be followed by "_" or "-", words may
+// also be apart, and a "*" is any run of word characters
 const keyInTextPattern = (rule) => {
-  const spelled = rule.replace(/^\*|\*$/g, "").split("").join("[-_]?");
+  const spelled = rule.replace(/^\*|\*$/g, "").split(" ")
+    .map((word) => word.split("").join("[-_]?")).join("[-_ ]?");
   return `${rule.startsWith("*") ? String.raw`\w*` : ""}${spelled}${rule.endsWith("*") ? String.raw`\w*` : ""}`;
 };
 
@@ -126,17 +129,23 @@ const keyInText = (rules, bareValue) => new RegExp(
   String.raw`(["']?)\b(${rules.map(keyInTextPattern).join("|")})\1(\s*[:=](?!\s*(?:Bearer\s+)?${MARKER})\s*)(${VALUE_IN_TEXT}|${bareValue})`,
   "gi"
 );
+// A bare secret is one word
+const WORD = String.raw`[^\s,&}\]]+`;
 // A bare name, card number or password can hold spaces ("name=Jane Doe"), so it runs on to a
 // delimiter that plainly ends a value, or the end of the line: the rest of a sentence may go with
 // it, but never a surname or the rest of a card number
-const SPACED_IN_TEXT = keyInText([...PERSONAL_KEYS, ...NAME_KEYS, ...SPACED_SECRET_KEYS], String.raw`[^&,;})\n]+`);
-// A bare secret is one word
-const KEY_IN_TEXT = keyInText(SENSITIVE_KEYS, String.raw`[^\s,&}\]]+`);
+const SPACED = String.raw`[^&,;})\n]`;
+const SPACED_NAME_IN_TEXT = keyInText([...PERSONAL_KEYS, ...NAME_KEYS], `${SPACED}+`);
+// A password or other secret first reads one whole word, as a one-word secret would, so a ";" or
+// ")" inside it doesn't end it, then runs on to the same delimiters as a name
+const SPACED_SECRET_IN_TEXT = keyInText(SPACED_SECRET_KEYS, `${WORD}${SPACED}*`);
+const KEY_IN_TEXT = keyInText(SENSITIVE_KEYS, WORD);
 
 function scrubText(text) {
   const filterValue = (_m, quote, key, sep) => `${quote}${key}${quote}${sep}${FILTERED}`;
   // Values that can hold spaces first: read as one word, a name would leave its surname behind
-  let out = text.replace(SPACED_IN_TEXT, filterValue).replace(KEY_IN_TEXT, filterValue);
+  let out = text.replace(SPACED_NAME_IN_TEXT, filterValue).replace(SPACED_SECRET_IN_TEXT, filterValue)
+    .replace(KEY_IN_TEXT, filterValue);
   for (const [pattern, replacement] of TEXT_PATTERNS) out = out.replace(pattern, replacement);
   return out;
 }

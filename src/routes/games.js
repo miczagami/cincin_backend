@@ -69,7 +69,7 @@ router.get("/history", async (req, res, next) => {
   try {
     const limit = parseInt(req.query.limit) || 20;
     const offset = parseInt(req.query.offset) || 0;
-    const history = await gameService.getGameHistory(req.user.id, { limit, offset });
+    const history = await gameService.getGameHistory(req.user.id, { limit, offset, status: req.query.status });
     res.json(history);
   } catch (err) { next(err); }
 });

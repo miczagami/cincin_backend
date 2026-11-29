@@ -2,7 +2,9 @@
  * Smoke: the host disconnects from a multi-device game and doesn't come back in time, so the
  * server ends the game (#15). The reconnect window is shortened from 2 minutes.
  */
-const { startServer, client, createUser, connectSocket, emitAck, nextEvent, prisma } = require("./helpers");
+const {
+  startServer, client, createUser, connectSocket, emitAck, nextEvent, faultWrites, clearWriteFault, prisma,
+} = require("./helpers");
 
 let server;
 let api;
@@ -14,22 +16,8 @@ beforeAll(async () => {
 afterAll(() => server.close());
 
 // The database refuses to complete `gameId`, as a dropped connection would, until stopFailingEnds
-async function failEnds(gameId) {
-  await prisma.$executeRawUnsafe(`
-    CREATE OR REPLACE FUNCTION test_fail_game_end() RETURNS trigger AS $$
-    BEGIN
-      IF NEW.id = '${gameId}' AND NEW.status = 'COMPLETED' THEN
-        RAISE EXCEPTION 'game end failed';
-      END IF;
-      RETURN NEW;
-    END $$ LANGUAGE plpgsql`);
-  await prisma.$executeRawUnsafe(`CREATE TRIGGER test_fail_game_end BEFORE UPDATE ON games
-    FOR EACH ROW EXECUTE FUNCTION test_fail_game_end()`);
-}
-async function stopFailingEnds() {
-  await prisma.$executeRawUnsafe("DROP TRIGGER IF EXISTS test_fail_game_end ON games");
-  await prisma.$executeRawUnsafe("DROP FUNCTION IF EXISTS test_fail_game_end");
-}
+const failEnds = (gameId) => faultWrites({ write: "UPDATE ON games", where: `NEW.id = '${gameId}' AND NEW.status = 'COMPLETED'` });
+const stopFailingEnds = clearWriteFault;
 
 /** A started multi-device game with the host and a friend in its room over sockets. */
 async function startSocketGame() {

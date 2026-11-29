@@ -4,7 +4,9 @@
  * There is no admin API for sponsored tastings yet, so the tests create and approve them in the
  * database, the way an operator does today.
  */
-const { startServer, client, createUser, connectSocket, emitAck, nextEvent, prisma } = require("./helpers");
+const {
+  startServer, client, createUser, connectSocket, emitAck, nextEvent, faultWrites, clearWriteFault, prisma,
+} = require("./helpers");
 
 let server;
 let api;
@@ -163,40 +165,14 @@ async function playGame(host, bottleId, { joiners = [] } = {}) {
 // The database refuses the next `times` sponsored bonuses written for `bottleId` (every one, without
 // `times`), as a dropped connection would. With `afterSeconds`, each refusal comes that long after
 // the write, as a connection that times out, so ends sent together overlap.
-async function failBonusWrites(bottleId, { times, afterSeconds = 0 } = {}) {
-  await prisma.$executeRawUnsafe("CREATE SEQUENCE IF NOT EXISTS test_bonus_write_failures");
-  const counted = times === undefined ? "" : ` AND nextval('test_bonus_write_failures') <= ${Number(times)}`;
-  await prisma.$executeRawUnsafe(`
-    CREATE OR REPLACE FUNCTION test_fail_bonus_write() RETURNS trigger AS $$
-    BEGIN
-      IF NEW."bottleId" = '${bottleId}'${counted} THEN
-        PERFORM pg_sleep(${Number(afterSeconds)});
-        RAISE EXCEPTION 'bonus write failed';
-      END IF;
-      RETURN NEW;
-    END $$ LANGUAGE plpgsql`);
-  await prisma.$executeRawUnsafe(`CREATE TRIGGER test_fail_bonus_write BEFORE INSERT ON sponsored_bonuses
-    FOR EACH ROW EXECUTE FUNCTION test_fail_bonus_write()`);
-}
+const bonusWritesFor = (bottleId) => ({ write: "INSERT ON sponsored_bonuses", where: `NEW."bottleId" = '${bottleId}'` });
+const failBonusWrites = (bottleId, { times, afterSeconds } = {}) =>
+  faultWrites({ ...bonusWritesFor(bottleId), times, afterSeconds });
 // Each sponsored bonus written for `bottleId` takes `seconds` to write, as on a slow connection, so
 // an end that comes meanwhile overlaps the one writing it
-async function slowBonusWrites(bottleId, seconds) {
-  await prisma.$executeRawUnsafe(`
-    CREATE OR REPLACE FUNCTION test_fail_bonus_write() RETURNS trigger AS $$
-    BEGIN
-      IF NEW."bottleId" = '${bottleId}' THEN
-        PERFORM pg_sleep(${Number(seconds)});
-      END IF;
-      RETURN NEW;
-    END $$ LANGUAGE plpgsql`);
-  await prisma.$executeRawUnsafe(`CREATE TRIGGER test_fail_bonus_write BEFORE INSERT ON sponsored_bonuses
-    FOR EACH ROW EXECUTE FUNCTION test_fail_bonus_write()`);
-}
-async function stopFailingBonusWrites() {
-  await prisma.$executeRawUnsafe("DROP TRIGGER IF EXISTS test_fail_bonus_write ON sponsored_bonuses");
-  await prisma.$executeRawUnsafe("DROP FUNCTION IF EXISTS test_fail_bonus_write");
-  await prisma.$executeRawUnsafe("DROP SEQUENCE IF EXISTS test_bonus_write_failures");
-}
+const slowBonusWrites = (bottleId, seconds) =>
+  faultWrites({ ...bonusWritesFor(bottleId), afterSeconds: seconds, refuse: false });
+const stopFailingBonusWrites = clearWriteFault;
 
 describe("sponsored bonus points", () => {
   test("a player's first completed game with a sponsored bottle earns the flat bonus", async () => {

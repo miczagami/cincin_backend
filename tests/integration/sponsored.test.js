@@ -178,6 +178,20 @@ async function failBonusWrites(bottleId, { times, afterSeconds = 0 } = {}) {
   await prisma.$executeRawUnsafe(`CREATE TRIGGER test_fail_bonus_write BEFORE INSERT ON sponsored_bonuses
     FOR EACH ROW EXECUTE FUNCTION test_fail_bonus_write()`);
 }
+// Each sponsored bonus written for `bottleId` takes `seconds` to write, as on a slow connection, so
+// an end that comes meanwhile overlaps the one writing it
+async function slowBonusWrites(bottleId, seconds) {
+  await prisma.$executeRawUnsafe(`
+    CREATE OR REPLACE FUNCTION test_fail_bonus_write() RETURNS trigger AS $$
+    BEGIN
+      IF NEW."bottleId" = '${bottleId}' THEN
+        PERFORM pg_sleep(${Number(seconds)});
+      END IF;
+      RETURN NEW;
+    END $$ LANGUAGE plpgsql`);
+  await prisma.$executeRawUnsafe(`CREATE TRIGGER test_fail_bonus_write BEFORE INSERT ON sponsored_bonuses
+    FOR EACH ROW EXECUTE FUNCTION test_fail_bonus_write()`);
+}
 async function stopFailingBonusWrites() {
   await prisma.$executeRawUnsafe("DROP TRIGGER IF EXISTS test_fail_bonus_write ON sponsored_bonuses");
   await prisma.$executeRawUnsafe("DROP FUNCTION IF EXISTS test_fail_bonus_write");
@@ -475,6 +489,88 @@ describe("ends of one game that come together while the bonus write fails", () =
       expect((await api.post(`/games/${game.gameId}/end`, undefined, { token: game.hostToken })).status).toBe(200);
     } finally {
       await stopFailingBonusWrites();
+      game.close();
+    }
+  });
+});
+
+describe("the host ending a game over the API while another end is running", () => {
+  const endOverApi = (game) => api.post(`/games/${game.gameId}/end`, undefined, { token: game.hostToken });
+  const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  test("a second End sent while the first is ending the game is answered with the ended game, and the room is told once", async () => {
+    const game = await startSocketGame("Double");
+    try {
+      await slowBonusWrites(game.bottleId, 0.3);
+      const friendEnds = recordEnds(game.friendSocket);
+
+      const first = endOverApi(game);
+      await later(100);
+      const second = await endOverApi(game);
+
+      expect((await first).status).toBe(200);
+      expect(second.status).toBe(200);
+      expect(second.body).toMatchObject({ id: game.gameId, status: "COMPLETED" });
+      await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
+      expect(friendEnds).toEqual([expect.objectContaining({ gameId: game.gameId, reason: "HOST_ENDED" })]);
+    } finally {
+      await stopFailingBonusWrites();
+      game.close();
+    }
+  });
+
+  test("an End over the API sent while a socket End is ending the game tells the room nothing more", async () => {
+    const game = await startSocketGame("Mixed");
+    try {
+      await slowBonusWrites(game.bottleId, 0.3);
+      const friendEnds = recordEnds(game.friendSocket);
+
+      const socketEnd = game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
+      await later(100);
+      const apiEnd = await endOverApi(game);
+
+      expect(await socketEnd).toEqual({ success: true, ended: true });
+      expect(apiEnd.status).toBe(200);
+      await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
+      expect(friendEnds).toHaveLength(1);
+    } finally {
+      await stopFailingBonusWrites();
+      game.close();
+    }
+  });
+
+  test("an End over the API sent while a socket End is failing is answered that the game could not be ended", async () => {
+    const game = await startSocketGame("Gloom");
+    try {
+      await failBonusWrites(game.bottleId, { times: 2, afterSeconds: 0.3 });
+
+      const socketEnd = game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
+      await later(100);
+      const apiEnd = await endOverApi(game);
+
+      expect(await socketEnd).toEqual({ success: false, error: expect.any(String) });
+      // The socket End's failure is the one reported; this End only waited on it
+      expect(apiEnd).toEqual({ status: 409, body: { error: "The game could not be ended. Please try again." } });
+      expect(await game.status()).toBe("IN_PROGRESS");
+      expect((await endOverApi(game)).status).toBe(200);
+    } finally {
+      await stopFailingBonusWrites();
+      game.close();
+    }
+  });
+
+  test("an End over the API for a game that has ended is refused, and tells the room nothing", async () => {
+    const game = await startSocketGame("Late");
+    try {
+      expect((await endOverApi(game)).status).toBe(200);
+      const friendEnds = recordEnds(game.friendSocket);
+
+      const again = await endOverApi(game);
+
+      expect(again).toEqual({ status: 400, body: { error: "Game is not in progress" } });
+      await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
+      expect(friendEnds).toEqual([]);
+    } finally {
       game.close();
     }
   });

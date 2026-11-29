@@ -184,11 +184,12 @@ router.post("/:gameId/auto-skip", async (req, res, next) => {
 // POST /api/games/:gameId/end — host manually ends the game
 router.post("/:gameId/end", async (req, res, next) => {
   try {
-    const result = await gameService.hostEndGame(req.params.gameId, req.user.id);
+    const { game, endedNow } = await gameService.hostEndGame(req.params.gameId, req.user.id);
 
-    // Phase 3: Broadcast game end via WebSocket
+    // Phase 3: Broadcast game end via WebSocket. Only the end that ended the game tells the room, so
+    // it is told once.
     const io = req.app.get("io");
-    if (io) {
+    if (io && endedNow) {
       const { broadcastToGame } = require("../config/socketServer");
       broadcastToGame(req.params.gameId, "game:ended", {
         gameId: req.params.gameId,
@@ -196,7 +197,7 @@ router.post("/:gameId/end", async (req, res, next) => {
       });
     }
 
-    res.json(result);
+    res.json(game);
   } catch (err) { next(err); }
 });
 

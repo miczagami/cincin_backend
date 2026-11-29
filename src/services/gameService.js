@@ -1025,12 +1025,12 @@ class OverlappingEndFailed extends AppError {
 }
 
 /**
- * End the game with `reason`. Resolves to { game, endedNow }: the game, with its players and
- * guesses, and whether this call ended it. Ends of one game run one at a time: an end that comes
- * while another is running waits for it and is answered by how it went: never endedNow, and if
- * the game did not end, an OverlappingEndFailed (with waitedOnAnotherEnd set). So of several ends,
- * only the one that ended the game says so. `userId`, the player whose action ended it, if any,
- * names them on a fault that is reported.
+ * End the game with `reason`. Resolves to { game, endedNow, waited }: the game, with its players
+ * and guesses, whether this call ended it, and whether it waited on another end. Ends of one game
+ * run one at a time: an end that comes while another is running waits for it and is answered by
+ * how it went: never endedNow, and if the game did not end, an OverlappingEndFailed (with
+ * waitedOnAnotherEnd set). So of several ends, only the one that ended the game says so.
+ * `userId`, the player whose action ended it, if any, names them on a fault that is reported.
  */
 async function endGameOnce(gameId, reason, { userId } = {}) {
   const running = endsRunning.get(gameId);
@@ -1038,7 +1038,7 @@ async function endGameOnce(gameId, reason, { userId } = {}) {
     await running.catch(() => {}); // its own caller hears why it failed
     const game = await findEndedGame(gameId);
     if (game.status !== "COMPLETED") throw new OverlappingEndFailed();
-    return { game, endedNow: false };
+    return { game, endedNow: false, waited: true };
   }
 
   const end = runEnd(gameId, reason, { userId });
@@ -1137,7 +1137,7 @@ async function runEnd(gameId, reason, { userId }) {
     });
   }
 
-  return { game, endedNow };
+  return { game, endedNow, waited: false };
 }
 
 /** Add bonus points, [{ gamePlayerId, points }], to the players' scores. */
@@ -1147,13 +1147,20 @@ async function addBonusPoints(tx, bonuses) {
   }
 }
 
+/**
+ * The host's End over the API. Resolves to { game, endedNow } as endGameOnce does. A game that has
+ * ended is refused, also when another end completed it after the check here, unless this End
+ * waited on that end: then it is answered with the game it ended.
+ */
 async function hostEndGame(gameId, hostId) {
   const game = await prisma.game.findUnique({ where: { id: gameId } });
   if (!game) throw new AppError("Game not found", 404);
   if (game.hostId !== hostId) throw new AppError("Only the host can end the game", 403);
   if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
 
-  return (await endGameOnce(gameId, "HOST_ENDED")).game;
+  const { game: ended, endedNow, waited } = await endGameOnce(gameId, "HOST_ENDED");
+  if (!endedNow && !waited) throw new AppError("Game is not in progress", 400);
+  return { game: ended, endedNow };
 }
 
 /**

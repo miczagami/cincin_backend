@@ -312,6 +312,10 @@ const SPELLINGS = [
   ["Secret key", "s3cr3t"],
   ["addresses2", "12 Vine St"],
   ["accountNumbers", "12 3456 7890"],
+  // Codes and keys
+  ...["Security code", "Verification code", "Auth code", "Reset code", "Recovery code", "Access code", "securityCode",
+    "verificationCode", "inviteCodes", "code"].map((key) => [key, "481516"]),
+  ...["Access key", "Private key", "accessKey", "private_key", "signingKeys"].map((key) => [key, "k3y-abc"]),
 ];
 const lastPart = (value) => value.split(" ").at(-1);
 
@@ -330,7 +334,9 @@ test.each(SPELLINGS)("scrubbing removes a value under the object key %s", (key, 
 // Keys that only look like a sensitive one keep their values, in text and under an object key, as
 // the app's own scrubber keeps them
 const KEPT_KEYS = ["mobileApp", "mobile_os", "phoneModel", "cellular", "telemetry", "spin", "spinner", "pinot", "accountType",
-  "fileName", "modelName", "eventName", "hotpot", "bottleNames", "fileNames", "modelNames", "eventNames", "namespace"];
+  "fileName", "modelName", "eventName", "hotpot", "bottleNames", "fileNames", "modelNames", "eventNames", "namespace",
+  "errorCode", "statusCode", "httpCode", "gameCode", "countryCode", "keyCode", "primaryKey", "foreignKey", "sortKey", "cacheKey",
+  "statusCodes", "Status code", "Error code"];
 
 test.each(KEPT_KEYS)("scrubbing keeps a value under %s, in text and under an object key", (key) => {
   expect(scrubEvent({ message: `Render (${key}=on, attempt 2)` }).message).toBe(`Render (${key}=on, attempt 2)`);
@@ -366,6 +372,17 @@ test.each([
   "Session expired: please sign in again",
 ])("scrubbing keeps %s", (text) => {
   expect(scrubEvent({ message: text }).message).toBe(text);
+});
+
+test.each([
+  ["Request failed with status code: 500", "Request failed with status code: 500"],
+  ["Prisma: foreign key: games_hostId_fkey", "Prisma: foreign key: games_hostId_fkey"],
+])("scrubbing keeps a code or key that only looks like a secret's after other words: %s", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
+test("a private key goes whole", () => {
+  expect(scrubEvent({ message: "Private key: -----BEGIN PRIVATE KEY----- MIIEvQIBADAN" }).message).toBe("Private key: [Filtered]");
 });
 
 test.each([

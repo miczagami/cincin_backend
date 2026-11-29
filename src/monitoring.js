@@ -78,13 +78,19 @@ const NAME_WORDS = ["names", "nickname", "playername", "guestname", "membername"
 // Words too short to be read inside a longer key, as a whole key
 const WHOLE_KEYS = ["cell", "raw"];
 const WHOLE_NAME_KEYS = ["name"];
-// Keys that only look like a sensitive one
+// Codes and keys: a key that ends in "code" or "key" (a securityCode, a "Private key"), plural or
+// numbered, holds a secret
+const CODE_OR_KEY = /(?:code|key)$/;
+// Keys that only look like a sensitive one, plural or numbered
 const NOT_KEYS = new Set([
   "bottlenames", "filenames", "modelnames", "eventnames", "namespace", "mobileapp", "mobileos", "phonemodel",
   "telemetry", "spin", "spinner", "pinot", "accounttype", "hotpot",
+  "errorcode", "statuscode", "httpcode", "gamecode", "countrycode", "keycode", "primarykey", "foreignkey", "sortkey", "cachekey",
 ]);
 
 const normaliseKey = (key) => key.toLowerCase().replace(/[-_\s]/g, "");
+// A key without a plural "s" or a number at its end
+const singular = (k) => k.replace(/(?:s|\d+)$/, "");
 // Words as one test of a key run together: a key with many of them is read once
 const holdsOneOf = (words, whole) => {
   const pattern = new RegExp(words.join("|"));
@@ -93,15 +99,21 @@ const holdsOneOf = (words, whole) => {
 };
 // The kinds of sensitive key, in the order a key is tried: a token's value is one word in text, any
 // other's runs to the end of its line. A name key only where names are filtered.
+// A code or key that is also a token's (an otp_code, an apiKey) is a token's.
 const KEY_KINDS = [
   { matches: holdsOneOf(SENSITIVE_WORDS, WHOLE_KEYS), matchesName: holdsOneOf(NAME_WORDS, WHOLE_NAME_KEYS), oneWord: false },
   { matches: holdsOneOf(TOKEN_WORDS, []), oneWord: true },
+  { matchesEnd: (k) => CODE_OR_KEY.test(singular(k)), oneWord: false },
 ];
-/** The kind of a sensitive key, or undefined for any other key. */
-const kindOf = (key, { names = true } = {}) => {
+/**
+ * The kind of a sensitive key, or undefined for any other key. Read by the words it holds (`held`)
+ * and by how it ends (`end`), as a whole key is.
+ */
+const kindOf = (key, { names = true, held = true, end = true } = {}) => {
   const k = normaliseKey(key);
-  if (NOT_KEYS.has(k)) return undefined;
-  return KEY_KINDS.find((kind) => kind.matches(k) || (names && kind.matchesName?.(k)));
+  if (NOT_KEYS.has(k) || NOT_KEYS.has(singular(k))) return undefined;
+  return KEY_KINDS.find((kind) => (held && (kind.matches?.(k) || (names && kind.matchesName?.(k)))) ||
+    (end && kind.matchesEnd?.(k)));
 };
 const isSensitiveKey = (key, keyRules) => kindOf(key, keyRules) !== undefined;
 
@@ -141,7 +153,9 @@ const KEY_IN_TEXT = new RegExp(
  * "Customer Phone Number Here"), each word alone ("failed name=...", "{"name of guest": ...}"), and
  * its last word from one of its last few "-" on ("x-name" is a name). A fixed few for each word, so a
  * long run of "-" joined words is read a fixed number of times. A label whose first word is a key
- * goes too ("Password reset: link expired"), as would a "card holder: Jane Citizen".
+ * goes too ("Password reset: link expired"), as would a "card holder: Jane Citizen". `end`: the key
+ * whose end tells a code or a key, its last two words run together ("Security code", not the
+ * "code" of "failed with status code").
  */
 function keysWritten(written) {
   const words = written.split(/[ \t]+/);
@@ -149,7 +163,7 @@ function keysWritten(written) {
   const lastParts = parts.map((_, i) => (i === 0 || i >= parts.length - 3 ? parts.slice(i).join("-") : "")).filter(Boolean);
   // A word that only looks like a key is no part of one run together with others ("v2 mobile_os=")
   const joined = words.map((word) => (NOT_KEYS.has(normaliseKey(word)) ? "|" : word)).join("");
-  return [...new Set([joined, ...words, ...lastParts])];
+  return { keys: [...new Set([joined, ...words, ...lastParts])], end: words.slice(-2).join("") };
 }
 
 // Where a value written in text ends can't be told from the text (a name can hold brackets, commas
@@ -172,8 +186,8 @@ const NUMBER_AFTER_KEY = /\+?\d[^\r\n]*/y;
 
 // How the value after a written key is read, or null when the key isn't sensitive. `quoted`: the
 // value opens with a quote.
-function valueReader(keys, { last, noSeparator, quoted }) {
-  const kinds = keys.map((key) => kindOf(key));
+function valueReader({ keys, end }, { last, noSeparator, quoted }) {
+  const kinds = [...keys.map((key) => kindOf(key, { end: false })), kindOf(end, { held: false })];
   // Read as the kind that reads the most: a key that is a password as well as a token runs on
   const kind = KEY_KINDS.find((each) => kinds.includes(each));
   if (!kind) return null;

@@ -55,12 +55,16 @@ const FILTERED = "[Filtered]";
 // (a "phoneNumbers", a "guestPlayerNames", a "token1"), or is one of the short words whole, unless
 // it is one of the keys that only look like one (NOT_KEYS), whole. Some harmless keys go too (a
 // "microphone", a "mapping"): a key that stays when it shouldn't leaks.
+// Phone words: written in text, a number straight after one is its value (numberAfter), as one is
+// after a card, a bank account or a PIN
+const PHONE_WORDS = ["phone", "mobile", "tel"];
+const NUMBERED_WORDS = ["card", "cvc", "cvv", "iban", "bsb", "account", "acct", "pin"];
 const SENSITIVE_WORDS = [
   // People's names, dates of birth, addresses, phone numbers and emails
   "firstname", "lastname", "fullname", "displayname", "username", "surname", "givenname", "familyname", "customername",
-  "dob", "birth", "address", "phone", "mobile", "tel", "contactnumber", "cellno", "cellnumber", "email",
+  "dob", "birth", "address", ...PHONE_WORDS, "contactnumber", "cellno", "cellnumber", "email",
   // Card and bank account numbers and PINs
-  "card", "cvc", "cvv", "iban", "bsb", "account", "acct", "routingnumber", "sortcode", "pin",
+  ...NUMBERED_WORDS, "routingnumber", "sortcode",
   // Passwords, secrets, credentials; cookies and signatures, which hold more than one word
   // ("t=1764400000,v1=5257a8")
   "password", "passwd", "passcode", "pwd", "secret", "authorization", "cookie", "signature",
@@ -75,8 +79,9 @@ const TOKEN_WORDS = ["token", "apikey", "otp"];
 // OS and package names. A key of one name says whose it is, so a frame's "filename" and a model's
 // "modelName" stay.
 const NAME_WORDS = ["names", "nickname", "playername", "guestname", "membername", "hostname", "accountname"];
-// Words too short to be read inside a longer key, as a whole key
-const WHOLE_KEYS = ["cell", "raw"];
+// Words too short to be read inside a longer key, as a whole key; "cell" is a phone word too
+const WHOLE_PHONE_KEYS = ["cell"];
+const WHOLE_KEYS = [...WHOLE_PHONE_KEYS, "raw"];
 const WHOLE_NAME_KEYS = ["name"];
 // Codes and keys: a key that ends in "code" or "key" (a securityCode, a "Private key"), plural or
 // numbered, holds a secret
@@ -207,8 +212,9 @@ const ONE_WORD = new RegExp(String.raw`${MARKER}|Bearer\s+[^\s,&}\]]+|\d+(?:[ -]
 // "phone 2FA", "Safari mobile 17.2" and an "iPhone 15" stay. The key is read as its last two words
 // run together.
 const NUMBER_ENDING = /(?:number|no|num|nr)$/;
-const PHONE_END = /(?:phone|mobile|tel|cell)$/;
-const NUMBER_END = /(?:account|acct|pin|card|cvc|cvv|bsb|iban)$/;
+const endsInOneOf = (words) => new RegExp(`(?:${words.join("|")})$`);
+const PHONE_END = endsInOneOf([...PHONE_WORDS, ...WHOLE_PHONE_KEYS]);
+const NUMBER_END = endsInOneOf(NUMBERED_WORDS);
 const PHONE_NUMBER_AFTER_KEY = /(?:\+\d|0|\d(?:[ -]?\d){5})[^\r\n]*/y;
 const NUMBER_AFTER_KEY = /\+?\d[^\r\n]*/y;
 function numberAfter(lastTwoWords) {

@@ -158,9 +158,9 @@ const KEY_IN_TEXT = new RegExp(
  * last word from one of its last few "-" on ("x-name" is a name), and the keys in brackets after it
  * ("user[phone]"). A fixed few for each word, so a long run of "-" joined words is read a fixed
  * number of times. A label whose first word is a key goes too ("Password reset: link expired"), as
- * would a "card holder: Jane Citizen". `end`: the key whose end tells a code or a key, and whether
- * a number straight after it is its value: its last two words run together ("Security code", not
- * the "code" of "failed with status code").
+ * would a "card holder: Jane Citizen". `lastTwoWords`: the key whose end tells a code or a key, and
+ * whether a number straight after it is its value: its last two words run together ("Security
+ * code", not the "code" of "failed with status code").
  */
 function keysWritten(written, index) {
   const words = written.split(/[ \t]+/);
@@ -169,7 +169,7 @@ function keysWritten(written, index) {
   const lastParts = parts.map((_, i) => (i === 0 || i >= parts.length - 3 ? parts.slice(i).join("-") : "")).filter(Boolean);
   // A word that only looks like a key is no part of one run together with others ("v2 mobile_os=")
   const joined = words.map((word) => (NOT_KEYS.has(normaliseKey(word)) ? "|" : word)).join("");
-  return { keys: [...new Set([joined, ...words, ...lastParts, ...inBrackets])], end: words.slice(-2).join("") };
+  return { keys: [...new Set([joined, ...words, ...lastParts, ...inBrackets])], lastTwoWords: words.slice(-2).join("") };
 }
 
 // Where a value written in text ends can't be told from the text (a name can hold brackets, commas
@@ -211,8 +211,8 @@ const PHONE_END = /(?:phone|mobile|tel|cell)$/;
 const NUMBER_END = /(?:account|acct|pin|card|cvc|cvv|bsb|iban)$/;
 const PHONE_NUMBER_AFTER_KEY = /(?:\+\d|0|\d(?:[ -]?\d){5})[^\r\n]*/y;
 const NUMBER_AFTER_KEY = /\+?\d[^\r\n]*/y;
-function numberAfter(end) {
-  const k = singular(normaliseKey(end));
+function numberAfter(lastTwoWords) {
+  const k = singular(normaliseKey(lastTwoWords));
   if (NUMBER_ENDING.test(k)) return NUMBER_AFTER_KEY;
   if (PHONE_END.test(k)) return PHONE_NUMBER_AFTER_KEY;
   return NUMBER_END.test(k) ? NUMBER_AFTER_KEY : null;
@@ -220,13 +220,13 @@ function numberAfter(end) {
 
 // How the value after a written key is read, or null when the key isn't sensitive. `quoted`: the
 // value opens with a quote.
-function valueReader({ keys, end }, { noSeparator, quoted }) {
-  const kinds = [...keys.map((key) => kindOf(key, { end: false })), kindOf(end, { held: false })];
+function valueReader({ keys, lastTwoWords }, { noSeparator, quoted }) {
+  const kinds = [...keys.map((key) => kindOf(key, { end: false })), kindOf(lastTwoWords, { held: false })];
   // Read as the kind that reads the most: a key that is a password as well as a token runs on
   const kind = KEY_KINDS.find((each) => kinds.includes(each));
   if (!kind) return null;
   if (noSeparator) {
-    const reader = numberAfter(end);
+    const reader = numberAfter(lastTwoWords);
     return reader && [reader];
   }
   return kind.oneWord && !quoted ? [ONE_WORD, TO_LINE_END] : [TO_LINE_END];

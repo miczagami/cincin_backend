@@ -166,7 +166,7 @@ test("only the season's approved, finished games count towards Steady Palate", a
   expect(ended.body.awards.steadyPalate).toMatchObject({ userId: steady.id });
 });
 
-test("an Iron Stomach award from an earlier season reads as Steady Palate once the rename migration has run", async () => {
+test("the rename migration stores an earlier season's Iron Stomach award as Steady Palate", async () => {
   const winner = { userId: host.id, displayName: "Test Host", value: 210 };
   const mostGames = { userId: host.id, displayName: "Test Host", value: 7 };
   const club = await clubWithSeason();
@@ -184,10 +184,35 @@ test("an Iron Stomach award from an earlier season reads as Steady Palate once t
   const migration = path.join(__dirname, "../../prisma/migrations/20261128000000_rename_iron_stomach_award/migration.sql");
   await prisma.$executeRawUnsafe(fs.readFileSync(migration, "utf8"));
 
+  // The API also renames the old key when it reads a season, so check what the migration stored
+  const stored = async ({ seasonId }) => (await prisma.season.findUnique({ where: { id: seasonId } })).awards;
+  // Its value counted games, which isn't what a Steady Palate value means, so it goes
+  expect(await stored(club)).toEqual({ champion: winner, steadyPalate: { userId: host.id, displayName: "Test Host" } });
+  expect(await stored(otherClub)).toEqual({ champion: winner });
+});
+
+test("a season that ended with an Iron Stomach award after the rename migration ran still reads as Steady Palate", async () => {
+  // While a deploy is under way, the old API can still end a season after the migration has run
+  const club = await clubWithSeason();
+  const winner = { userId: host.id, displayName: "Test Host", value: 210 };
+  await prisma.season.update({
+    where: { id: club.seasonId },
+    data: { status: "ENDED", endDate: new Date(), awards: { champion: winner, ironStomach: { userId: host.id, displayName: "Test Host", value: 7 } } },
+  });
+
   const history = await api.get(`/clubs/${club.clubId}/seasons`, { token: hostToken });
-  expect(history.body[0].awards).toEqual({ champion: winner, steadyPalate: mostGames });
-  const otherHistory = await api.get(`/clubs/${otherClub.clubId}/seasons`, { token: hostToken });
-  expect(otherHistory.body[0].awards).toEqual({ champion: winner });
+
+  expect(history.body[0].awards).toEqual({ champion: winner, steadyPalate: { userId: host.id, displayName: "Test Host" } });
+});
+
+test("season history leaves awards without an Iron Stomach award as they are", async () => {
+  const club = await clubWithSeason();
+  const winner = { userId: host.id, displayName: "Test Host", value: 210 };
+  await prisma.season.update({ where: { id: club.seasonId }, data: { status: "ENDED", endDate: new Date(), awards: { champion: winner } } });
+
+  const history = await api.get(`/clubs/${club.clubId}/seasons`, { token: hostToken });
+
+  expect(history.body[0].awards).toEqual({ champion: winner });
 });
 
 // ── Characterization: Most Improved and Precision King read the same season games as the standings ──

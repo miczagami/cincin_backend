@@ -905,6 +905,19 @@ async function startNewSeason(clubId, adminUserId, data) {
 }
 
 /**
+ * Season awards as the API sends them: an Iron Stomach award reads as Steady Palate, without its
+ * games-count value, as the 20261128000000_rename_iron_stomach_award migration stores it. Seasons
+ * the old API ended while that migration was being deployed still hold the old key.
+ */
+function renameIronStomach(awards) {
+  if (!awards?.ironStomach) return awards;
+  const { ironStomach, ...rest } = awards;
+  const winner = { ...ironStomach };
+  delete winner.value;
+  return { ...rest, steadyPalate: winner };
+}
+
+/**
  * Get season history for a club.
  */
 async function getSeasonHistory(clubId, userId) {
@@ -927,7 +940,7 @@ async function getSeasonHistory(clubId, userId) {
     startDate: s.startDate,
     endDate: s.endDate,
     status: s.status,
-    awards: s.awards,
+    awards: renameIronStomach(s.awards),
     finalStandings: s.finalStandings,
   }));
 }

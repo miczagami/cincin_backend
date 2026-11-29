@@ -2,6 +2,7 @@ const crypto = require("crypto");
 const prisma = require("../config/database");
 const config = require("../config");
 const { AppError } = require("../utils/helpers");
+const { withReportDetail } = require("../monitoring");
 
 // ═══════════════════════════════════════════════════════════════
 //  AGE VERIFICATION SERVICE
@@ -265,12 +266,15 @@ const onfidoProvider = {
       body: body ? JSON.stringify(body) : undefined,
     });
 
-    // The request and Onfido's answer on a line of their own, with no ":" or "=", so no word of the
-    // path ("applicants", "reports") is read as a key whose value the scrubber filters: the body,
-    // which can echo the applicant's fields, comes last, under a key of its own
+    // The player is told only that verification is unavailable, and Onfido's answer, which can echo
+    // the applicant's fields, goes to the error report alone. There the request and Onfido's answer
+    // are on a line of their own, with no ":" or "=", so no word of the path ("applicants",
+    // "reports") is read as a key whose value the scrubber filters: the body comes last, under a
+    // key of its own
     if (!res.ok) {
-      const err = await res.text();
-      throw new AppError(`Onfido ${res.status} (${method} ${path}) ${res.statusText}\nresponse: ${err}`, 502);
+      const body = await res.text();
+      throw withReportDetail(new AppError("Age verification is unavailable right now", 502),
+        `Onfido ${res.status} (${method} ${path}) ${res.statusText}\nresponse: ${body}`);
     }
     return res.json();
   },

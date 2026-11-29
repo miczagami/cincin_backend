@@ -360,7 +360,18 @@ function scrubEvent(event) {
 function reportError(err, { userId, tags } = {}) {
   if (errorStatus(err) < 500) return;
   const allTags = err.reportTags || tags ? { ...err.reportTags, ...tags } : undefined;
-  Sentry.captureException(err, { user: userId ? { id: userId } : undefined, tags: allTags });
+  const extra = err.reportDetail === undefined ? undefined : { detail: err.reportDetail };
+  Sentry.captureException(err, { user: userId ? { id: userId } : undefined, tags: allTags, extra });
+}
+
+/**
+ * `err`, with `detail` for its report alone (extra.detail, scrubbed as all of an event is): what a
+ * provider answered, which can echo a player's fields, for an error whose message the player is
+ * told. The detail isn't one of the error's own enumerable properties, so a log of the error
+ * leaves it out.
+ */
+function withReportDetail(err, detail) {
+  return Object.defineProperty(err, "reportDetail", { value: detail, enumerable: false });
 }
 
 // ─── Cron monitors ───
@@ -397,4 +408,4 @@ function warnIfMonitoringNotStarted(env = process.env) {
 /** Send what is still queued before the process exits. Resolves within `timeoutMs`. */
 const flushReports = (timeoutMs = 2000) => Sentry.close(timeoutMs);
 
-module.exports = { sentryOptions, scrubEvent, reportError, monitorCronJob, warnIfMonitoringNotStarted, flushReports };
+module.exports = { sentryOptions, scrubEvent, reportError, withReportDetail, monitorCronJob, warnIfMonitoringNotStarted, flushReports };

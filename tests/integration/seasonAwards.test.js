@@ -189,3 +189,77 @@ test("an Iron Stomach award from an earlier season reads as Steady Palate once t
   const otherHistory = await api.get(`/clubs/${otherClub.clubId}/seasons`, { token: hostToken });
   expect(otherHistory.body[0].awards).toEqual({ champion: winner });
 });
+
+// ── Characterization: Most Improved and Precision King read the same season games as the standings ──
+
+/** One club game the player played, ending `minutesAgo` minutes ago: approved and finished unless `game` says otherwise. */
+async function gameAt({ clubId }, player, score, minutesAgo, game = {}) {
+  return prisma.game.create({
+    data: {
+      hostId: host.id,
+      bottleId: BOTTLE_ID,
+      gameCode: Math.random().toString(36).slice(2, 8).toUpperCase(),
+      status: "COMPLETED",
+      endedAt: new Date(Date.now() - minutesAgo * 60 * 1000),
+      cellarClubId: clubId,
+      clubApprovalStatus: "APPROVED",
+      players: { create: { userId: player.id, totalScore: score } },
+      ...game,
+    },
+    include: { players: true },
+  });
+}
+
+test("Most Improved compares each player's first and second half of the season's approved games", async () => {
+  const club = await clubWithSeason();
+  // The season starts when the club is made, so its games end from now on
+  await prisma.season.update({ where: { id: club.seasonId }, data: { startDate: new Date(Date.now() - 60 * 60 * 1000) } });
+  const improver = await memberWithGames(club, "Improver", []);
+  const flat = await memberWithGames(club, "Flat Player", []);
+  const late = await memberWithGames(club, "Late Starter", []);
+  // In order: Improver 10, Flat 30, Late 0, Improver 10 | Flat 30, Improver 50, Flat 30, Improver 50, Flat 30
+  const order = [[improver, 10], [flat, 30], [late, 0], [improver, 10], [flat, 30], [improver, 50], [flat, 30], [improver, 50], [flat, 30]];
+  for (const [i, [player, score]] of order.entries()) await gameAt(club, player, score, 50 - i);
+  // Not yet approved: would give Late Starter a second-half 100 if it counted
+  await gameAt(club, late, 100, 30, { clubApprovalStatus: "PENDING" });
+
+  const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.body.awards.mostImproved).toEqual({ userId: improver.id, displayName: "Improver", value: 40, label: "+40 pts avg improvement" });
+});
+
+test("Precision King counts specific correct guesses in the season's approved games", async () => {
+  const club = await clubWithSeason();
+  await prisma.season.update({ where: { id: club.seasonId }, data: { startDate: new Date(Date.now() - 60 * 60 * 1000) } });
+  const precise = await memberWithGames(club, "Precise Player", []);
+  const other = await memberWithGames(club, "Other Player", []);
+  const specificGuesses = async (game, count) => prisma.round.create({
+    data: {
+      gameId: game.id,
+      roundNumber: 1,
+      guesses: {
+        create: Array.from({ length: count }, (_, i) => ({
+          gamePlayerId: game.players[0].id, guessText: `guess ${i}`, isSpecific: true, isCorrect: true, pointsAwarded: 3,
+        })),
+      },
+    },
+  });
+  await specificGuesses(await gameAt(club, precise, 20, 10), 2);
+  await specificGuesses(await gameAt(club, other, 20, 9), 1);
+  // Not yet approved: would give Other Player 4 if it counted
+  await specificGuesses(await gameAt(club, other, 20, 8, { clubApprovalStatus: "PENDING" }), 3);
+
+  const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.body.awards.precisionKing).toEqual({ userId: precise.id, displayName: "Precise Player", value: 2, label: "2 specific variant bonuses" });
+});
+
+test("the final standings count only the season's approved games", async () => {
+  const club = await clubWithSeason();
+  const player = await memberWithGames(club, "Standings Player", [10]);
+  await playGames(club, player, [100], { clubApprovalStatus: "PENDING" });
+
+  const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.body.leaderboard).toEqual([expect.objectContaining({ userId: player.id, totalScore: 10, gamesPlayed: 1, rank: 1 })]);
+});

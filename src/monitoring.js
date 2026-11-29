@@ -154,13 +154,13 @@ const KEY_IN_TEXT = new RegExp(
   String.raw`(?:[ \t]*[:=][ \t]*(["']?)|(\.?[ \t]+)(?=\+?\d))`, "g");
 /**
  * The keys a key written in text can be: its words run together ("Phone number", "PIN num",
- * "Customer Phone Number Here"), each word alone ("failed name=...", "{"name of guest": ...}"), and
- * its last word from one of its last few "-" on ("x-name" is a name), and the keys in brackets after
- * it ("user[phone]"). A fixed few for each word, so a
- * long run of "-" joined words is read a fixed number of times. A label whose first word is a key
- * goes too ("Password reset: link expired"), as would a "card holder: Jane Citizen". `end`: the key
- * whose end tells a code or a key, its last two words run together ("Security code", not the
- * "code" of "failed with status code").
+ * "Customer Phone Number Here"), each word alone ("failed name=...", "{"name of guest": ...}"), its
+ * last word from one of its last few "-" on ("x-name" is a name), and the keys in brackets after it
+ * ("user[phone]"). A fixed few for each word, so a long run of "-" joined words is read a fixed
+ * number of times. A label whose first word is a key goes too ("Password reset: link expired"), as
+ * would a "card holder: Jane Citizen". `end`: the key whose end tells a code or a key, and whether
+ * a number straight after it is its value: its last two words run together ("Security code", not
+ * the "code" of "failed with status code").
  */
 function keysWritten(written, index) {
   const words = written.split(/[ \t]+/);

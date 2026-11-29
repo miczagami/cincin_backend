@@ -241,6 +241,7 @@ test.each([
   ["a list of indented lines", 'guestPlayerNames: [\n  "Jane Citizen",\n  "Bob Smith"\n]\nretrying', "guestPlayerNames: [Filtered]\n]\nretrying"],
   ["an object of indented lines", "address: {\n\tstreet: 12 Vine St\n\tcity: Sydney\n}", "address: [Filtered]\n}"],
   ["lines apart by a carriage return", "names=Jane Citizen,\r\n  Bob Smith\r\nretrying", "names=[Filtered]\r\nretrying"],
+  ["a list's next line past a blank line", "guestPlayerNames=Jane Citizen,\n\nBob Smith", "guestPlayerNames=[Filtered]"],
 ])("a value that runs on to the lines after it goes with them: %s", (_shape, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
@@ -259,7 +260,6 @@ test.each([
 });
 
 test.each([
-  ["a blank line after a list", "names=Jane,\n\nretrying", "names=[Filtered]\nretrying"],
   ["a line that isn't indented after blank lines", "names=Jane\n\nretrying", "names=[Filtered]\n\nretrying"],
 ])("the lines after %s stay", (_shape, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);

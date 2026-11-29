@@ -202,7 +202,8 @@ const TO_LINE_END = /[^\r\n]+/y;
 // holds ("password:\nhunter2"). After a line that ends in a comma or opens a bracket (a list or an
 // object written over lines), the next line goes with it. After any other, the next lines that
 // start with a space, a tab or a "-" go, as a list's, an address's or a YAML block's do. Blank lines
-// are passed over, and go only with a line after them. Each line is read once.
+// are passed over, after an open list too ("Jane,\n\nBob"), and go only with a line after them. Each
+// line is read once.
 const NEXT_LINE = /(?:\r\n?|\n)([^\r\n]*)/y;
 const opensNext = (line) => /[,[{(]$/.test(line.trimEnd());
 function valueEnd(text, valueAt, lineEnd) {
@@ -215,7 +216,7 @@ function valueEnd(text, valueAt, lineEnd) {
     const next = NEXT_LINE.exec(text);
     if (!next) return end;
     at = NEXT_LINE.lastIndex;
-    if (!open && next[1].trim() === "") continue;
+    if (next[1].trim() === "") continue;
     if (!(empty || open || /^[ \t-]/.test(next[1]))) return end;
     end = at;
     empty = false;

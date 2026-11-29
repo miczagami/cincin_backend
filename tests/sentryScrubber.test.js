@@ -140,6 +140,31 @@ test("scrubbing an address at the end of a sentence keeps the full stop after it
   expect(scrubEvent({ message: "Sent to jane@ex.com. Retrying" }).message).toBe("Sent to [email]. Retrying");
 });
 
+// A phone number or an IBAN goes wherever it is written, by its shape: a "+" or "0" and then 8 to 12
+// digits, with single spaces or dashes between them, or an area code in brackets; two capitals, two
+// digits and 11 to 30 capitals or digits
+test.each([
+  ["Call guest on 0412 345 678", "Call guest on [phone]"],
+  ["Call guest on +61 412 345 678 now", "Call guest on [phone] now"],
+  ["phone0412345678", "phone[phone]"],
+  ["sms to +61412345678 failed", "sms to [phone] failed"],
+  ["reached (02) 9876 5432 late", "reached [phone] late"],
+  ["dial 0412-345-678", "dial [phone]"],
+  ["payout to DE89370400440532013000 failed", "payout to [iban] failed"],
+  ["payout to GB33BUKB20201555555555", "payout to [iban]"],
+])("scrubbing removes a phone number or IBAN by its shape in %s", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
+test.each([
+  ["an ID", "game cmx2a0pze01wexgl8tvbncas3 ended"],
+  ["a time in milliseconds", "at 1764400000000 ms"],
+  ["a date", "on 2026-11-29 at 09:30"],
+  ["a short number after 0", "retry 0 of 3, step 0123"],
+])("scrubbing keeps %s that only holds digits", (_kind, text) => {
+  expect(scrubEvent({ message: text }).message).toBe(text);
+});
+
 // Personal data written inside an error message, in the shapes Prisma echoes its arguments and logs use
 test.each([
   ["a date of birth Prisma echoes as a Date", 'data: {\n  dateOfBirth: new Date("1990-02-03T00:00:00.000Z"),\n}', ["1990-02-03"]],
@@ -698,6 +723,9 @@ test.each([
   ["a list under a token key", 'token: ["abc", "def"]'],
   ["a JWT", `refreshed with Bearer ${JWT}`],
   ["a key with nothing after it", "login failed: name=\npassword=hunter2"],
+  ["an email after an index", "user[]jane@ex.com=x"],
+  ["a JWT in a key", "account-eyJa.b.c: v"],
+  ["a phone number in a sentence", "Call guest on 0412 345 678"],
 ])("scrubbing %s again leaves it as scrubbing it once did", (_kind, text) => {
   const once = scrubEvent({ message: text }).message;
   expect(once).not.toBe(text);
@@ -782,6 +810,13 @@ test.each([
   ["many keys, each with a list on the line after it", (n) => "names:\n  - Jane\n".repeat(n / 16)],
   ["many values ending in a comma, each line a key", (n) => "names=a,\n".repeat(n / 9)],
   ["a value ending in a comma, then a long line of spaces", (n) => "names=a," + " ".repeat(n) + "\nx"],
+  ["a long run of zeros", (n) => "0".repeat(n)],
+  ["many zeros apart by spaces", (n) => "0 ".repeat(n / 2)],
+  ["many area codes never closed", (n) => "(0".repeat(n / 2)],
+  ["many phone numbers", (n) => "+61 412 345 678, ".repeat(n / 17)],
+  ["a long dotted path", (n) => "a.".repeat(n / 2) + "name=x"],
+  ["many keys in dotted paths", (n) => "card.number=1 ".repeat(n / 14)],
+  ["many keys after a dot, none sensitive", (n) => "a.b=1 ".repeat(n / 6)],
 ])("scrubbing %s takes time in proportion to its length", (_shape, textOf) => {
   // The quickest of two scrubs, so a pause of the event loop elsewhere in the suite counts once
   const timeOf = (text) => Math.min(...[1, 2].map(() => {

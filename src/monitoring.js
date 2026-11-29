@@ -125,6 +125,12 @@ const TEXT_PATTERNS = [
   [/\beyJ(?:\w|-(?!eyJ))+\.[\w-]+\.[\w-]+/g, "[token]"],
   [/\b(?:sk|rk|pk)_(?:live|test)_\w+/g, "[stripe key]"],
   [/\bwhsec_\w+/g, "[stripe key]"],
+  // IBANs: two capitals, two digits, then 11 to 30 capitals or digits
+  [/\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/g, "[iban]"],
+  // Phone numbers: a "+" or "0" and then 8 to 12 digits, with single spaces or dashes between them,
+  // or an area code in brackets ("(02) 9876 5432"), wherever they are written ("phone0412345678").
+  // Not inside a run of digits, so each digit starts a number at most once.
+  [/(?:(?<![\d+])(?:\+|0)|\(0\d{1,3}\)[ -]?)(?:[ -]?\d){8,12}(?!\d)/g, "[phone]"],
 ];
 
 // Keys inside text: JSON, JS object literals (Prisma echoes its arguments), key=value and
@@ -145,8 +151,9 @@ const NEXT_WORD = String.raw`[ \t]+(?![A-Za-z]{2}\d{2})[A-Za-z_][\w-]*`;
 const INDEX = String.raw`(?:\[[\w-]*\]|\.\d+)*`;
 // In quotes, a dotted path is one key ('"card.number"')
 const QUOTED_INDEX = String.raw`(?:\[[\w-]*\]|\.[\w-]+)*`;
-// How a number after a key with no separator starts (numberAfter)
-const NUMBER_STARTS = String.raw`[+(]?\d|[A-Za-z]{2}\d{2}`;
+// How a number after a key with no separator starts (numberAfter), or a phone number or IBAN
+// already gone by its shape
+const NUMBER_STARTS = String.raw`[+(]?\d|[A-Za-z]{2}\d{2}|\[(?:phone|iban)\]`;
 // A quote: ", ' or `, or one escaped with a backslash, as JSON inside a string writes it
 const QUOTE = String.raw`\\?["'\`]`;
 // The value's opening quote is not read with the key, so a quoted key straight after a key that
@@ -217,7 +224,7 @@ const NUMBER_ENDING = /(?:number|no|num|nr|token|apikey|otp)$/;
 const endsInOneOf = (words) => new RegExp(`(?:${words.join("|")})$`);
 const PHONE_END = endsInOneOf([...PHONE_WORDS, ...WHOLE_PHONE_KEYS]);
 const NUMBER_END = endsInOneOf(NUMBERED_WORDS);
-const PHONE_NUMBER_AFTER_KEY = /(?:\+\d|\(?0|\d(?:[ -]?\d){5})[^\r\n]*/y;
+const PHONE_NUMBER_AFTER_KEY = /(?:\[phone\]|\+\d|\(?0|\d(?:[ -]?\d){5})[^\r\n]*/y;
 const NUMBER_AFTER_KEY = new RegExp(String.raw`(?:${NUMBER_STARTS})[^\r\n]*`, "y");
 function numberAfter(lastTwoWords) {
   const k = singular(normaliseKey(lastTwoWords));
@@ -244,7 +251,11 @@ function parentPath(text, keyAt) {
   return text.slice(from, keyAt);
 }
 
-function scrubText(text) {
+// Emails, tokens, phone numbers and IBANs go by their shape first, so a key's value is read with
+// them gone, and a text scrubbed once is scrubbed whole ("user[]jane@ex.com=x" is "user[][email]=").
+function scrubText(original) {
+  let text = original;
+  for (const [pattern, replacement] of TEXT_PATTERNS) text = text.replace(pattern, replacement);
   // Each sensitive key's value is read once
   let out = "";
   let kept = 0;
@@ -265,9 +276,7 @@ function scrubText(text) {
     kept = end;
     KEY_IN_TEXT.lastIndex = kept;
   }
-  out += text.slice(kept);
-  for (const [pattern, replacement] of TEXT_PATTERNS) out = out.replace(pattern, replacement);
-  return out;
+  return out + text.slice(kept);
 }
 
 function scrubValue(value, keyRules) {

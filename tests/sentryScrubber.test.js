@@ -566,6 +566,16 @@ test.each([
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
+// A word that starts like a number or an IBAN ends a key's words, but when no number is the key's
+// value, its separator after that word still parts it from the value
+test.each([
+  ["password DE89: SECRETZ", "password DE89: [Filtered]"],
+  ["name DE89 x: Jane Citizen", "name DE89 x: [Filtered]"],
+  ["password 2: hunter2", "password 2: [Filtered]"],
+])("scrubbing removes the value after a key with a word like a number in it: %s", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
 // The keys of two words the app's scrubber knows, each read as one key
 test.each([
   "phone number", "cell number", "cell no", "tel number", "tel no", "card number", "account number", "sort code",
@@ -912,6 +922,7 @@ test.each([
   ["many brackets never closed", (n) => "a[ b ".repeat(n / 5)],
   ["many encoded brackets never closed", (n) => "a%5Bb%20".repeat(n / 8)],
   ["many keys straight after encoded characters, none sensitive", (n) => "x%26a=1".repeat(n / 7)],
+  ["many sensitive keys, each with a word like a number after it and no separator", (n) => "password DE89 x ".repeat(n / 16)],
   ["a long run of blank lines after a value", (n) => "password: x" + "\n".repeat(n) + "y"],
   ["many values, each with a blank line and then a line after it", (n) => "name: a\n\nb\n".repeat(n / 12)],
   ["many empty values, each with blank lines after it", (n) => "name:\n \n\n".repeat(n / 10)],

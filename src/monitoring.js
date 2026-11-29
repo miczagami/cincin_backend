@@ -244,12 +244,19 @@ function numberAfter(lastTwoWords) {
   return NUMBER_END.test(k) ? NUMBER_AFTER_KEY : null;
 }
 
+// A word that starts like a number or an IBAN ends a key's words (NEXT_WORD), so that the number is
+// read as the key's value. When no number goes with the key, the key goes on past that word to its
+// separator ("password DE89: x", "name DE89 x: y"), and the value is after it (`rest` is the rest of
+// the key).
+const KEY_GOES_ON = new RegExp(
+  String.raw`(?<rest>(?:${NUMBER_STARTS})[\w-]*(?:${NEXT_WORD}){0,3}${INDEX}${SEPARATOR}[^\S\r\n]*(?:${QUOTE})?)[^\r\n]*`, "y");
+
 // How the value after a written key is read, or null when the key isn't sensitive: to the end of
-// its line, or with no separator, as a number after the key
+// its line, or with no separator, as a number after the key, or past the rest of the key
 function valueReader({ keys, lastTwoWords }, { noSeparator }) {
   const sensitive = keys.some((key) => isSensitiveKey(key, { end: false })) || isSensitiveKey(lastTwoWords, { held: false });
   if (!sensitive) return null;
-  return noSeparator ? numberAfter(lastTwoWords) : TO_LINE_END;
+  return noSeparator ? numberAfter(lastTwoWords) ?? KEY_GOES_ON : TO_LINE_END;
 }
 
 // The path a key after a dot is in ("card." of "card.number", "cards[0]." of "cards[0].number"): its
@@ -278,10 +285,11 @@ function scrubText(original) {
       noSeparator: noSeparator !== undefined,
     });
     if (!reader) continue;
-    const valueAt = key.index + match.length + (openingQuote?.length ?? 0);
-    reader.lastIndex = valueAt;
+    const keyEnd = key.index + match.length + (openingQuote?.length ?? 0);
+    reader.lastIndex = keyEnd;
     const value = reader.exec(text);
-    const end = valueEnd(text, valueAt, valueAt + (value?.[0].length ?? 0));
+    const valueAt = keyEnd + (value?.groups?.rest.length ?? 0);
+    const end = valueEnd(text, valueAt, keyEnd + (value?.[0].length ?? 0));
     if (end === valueAt) continue;
     out += text.slice(kept, valueAt) + FILTERED;
     kept = end;

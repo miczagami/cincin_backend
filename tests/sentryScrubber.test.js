@@ -124,6 +124,22 @@ test.each([
   for (const secret of secrets) expect(json).not.toContain(secret);
 });
 
+// Addresses joined with no space between them, as a list of recipients can be written: each one goes
+test.each([
+  ["an encoded comma", "sent to jane@ex.com%2Cbob@ex.org", "bob"],
+  ["a plus sign", "to jane@ex.com+bob@ex.org", "bob"],
+  ["a dot", "a@b.com.x@c.de", "c.de"],
+])("scrubbing removes every address of a run joined by %s", (_joiner, text, second) => {
+  const { message } = scrubEvent({ message: text });
+
+  expect(message).toContain("[email]");
+  expect(message).not.toContain(second);
+});
+
+test("scrubbing an address at the end of a sentence keeps the full stop after it", () => {
+  expect(scrubEvent({ message: "Sent to jane@ex.com. Retrying" }).message).toBe("Sent to [email]. Retrying");
+});
+
 // Personal data written inside an error message, in the shapes Prisma echoes its arguments and logs use
 test.each([
   ["a date of birth Prisma echoes as a Date", 'data: {\n  dateOfBirth: new Date("1990-02-03T00:00:00.000Z"),\n}', ["1990-02-03"]],
@@ -259,6 +275,7 @@ test.each([
   ["many quoted values, each never closed on its line", 'displayName: "a\\\n'.repeat(LONG / 18)],
   ["many escaped quotes in one quoted name", 'name: "' + '\\"'.repeat(LONG / 2) + '"'],
   ["many bare names, each running to the end of its line", "name=Jane Doe\n".repeat(LONG / 14)],
+  ["many addresses joined with no space between them", "a@b.co+".repeat(LONG / 7)],
 ])("scrubbing %s finishes well under a second", (_shape, text) => {
   const started = Date.now();
   scrubEvent({ message: text });

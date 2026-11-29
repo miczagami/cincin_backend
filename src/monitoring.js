@@ -92,8 +92,11 @@ const keyInTextPattern = (rule) => {
 
 const TEXT_PATTERNS = [
   // The lookbehind starts a match only where an address can start, so a long run of word
-  // characters is read once, not once from every position in it
-  [/(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[email]"],
+  // characters is read once, not once from every position in it. It reads the text as it was,
+  // so an address joined on to the one before ("jane@ex.com+bob@ex.org") can't start a match of
+  // its own: the match goes on to the end of the run instead, up to its last ".tld". That tail
+  // can't fail, so it reads the run once.
+  [/(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}(?:[A-Z0-9._%+@-]*\.[A-Z]{2,})?/gi, "[email]"],
   // JWTs: our access tokens, Onfido SDK tokens. The first part stops before a "-eyJ", where the
   // next token can start, so no part is read again from each start inside it.
   [/\beyJ(?:\w|-(?!eyJ))+\.[\w-]+\.[\w-]+/g, "[token]"],

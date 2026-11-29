@@ -136,19 +136,19 @@ const TEXT_PATTERNS = [
 // Keys inside text: JSON, JS object literals (Prisma echoes its arguments), key=value and
 // command-line options ("--password=..."). A key is a word, which can start with a digit
 // ("2fa_secret"), or up to five words apart, one of them in brackets ("Phone number", "account  no",
-// "user PIN num", "Password (old)", "Guest name already taken"), or in
-// quotes any number of words ("Bank Account Number"), or in brackets ("[password]="), joined with
-// "_" or "-" as it likes, then ":", "=", "=>", "->" or a parting word ("is", "was", "on"). It starts only where a run of word characters and "-" starts, after
-// any "-" that start the run, so a long run is read once, not once from every position in it, and a
-// quoted key is read only from its quote. A number can also follow a phone, card or bank number key
-// straight after a space ("account number 12 3456").
+// "Password (old)", "Guest name already taken"), or in quotes any number of words ("Bank Account
+// Number"), or in brackets ("[password]="), joined with "_" or "-" as it likes, then ":", "=", "=>",
+// "->" or a parting word ("is", "was", "on"). It starts only where a run of word characters and "-"
+// starts (not straight after a "%"), after any "-" that start the run, so a long run is read once,
+// not once from every position in it, and a quoted key is read only from its quote. A number can
+// also follow a phone, card or bank number key straight after a space ("account number 12 3456").
 const KEY_WORD = String.raw`\w[\w-]*`;
 // A word that parts a key from its value ("pin was 1234", "phone is 0412") is not a key's word, nor
 // is a word that starts like an IBAN ("DE89"), a value
 const PARTING_WORD = String.raw`(?:[Ii]s|[Ww]as|[Oo]n)(?![\w-])`;
 const NEXT_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2}|${PARTING_WORD})[A-Za-z_][\w-]*|\([\w -]{1,32}\))`;
-// ":", "=", "=>", "->", or a parting word, and any ":" or "=" after it ("is: ...")
-// ":" and "=" URL-encoded too ("name%3DJane")
+// ":", "=" (URL-encoded too: "name%3DJane"), "=>", "->", or a parting word and any ":" or "=" after
+// it ("is: ...")
 const SEPARATOR = String.raw`(?:\s*(?:=>|->|[:=]|%3[AaDd])|[ \t]+${PARTING_WORD}(?:[ \t]*[:=])?)`;
 // An index or a key in brackets after a key, as a query string or a flattened object writes it
 // ("guestPlayerNames[]=", "names.1:", "name[first]=", "user[phone]="). A key can start after a
@@ -172,12 +172,11 @@ const KEY_IN_TEXT = new RegExp(
   String.raw`(?<![\w%-])(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +
   String.raw`(?:${SEPARATOR}[^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+)(?=${NUMBER_STARTS}))`, "g");
 /**
- * The keys a key written in text can be: its words run together ("payment method details"), each
- * word alone ("failed name=...", "{"name of guest": ...}", "Customer Phone Number Here"), each two
- * words side by side run together ("Phone number", "sort code", "cell no"), its last word from one of its last few "-" on ("x-name" is a name), and
- * the keys in brackets after it
- * ("user[phone]"). A fixed few for each word, so a long run of "-" joined words is read a fixed
- * number of times. A label whose first word is a key goes too ("Password reset: link expired"), as
+ * The keys a key written in text can be: its words run together ("payment method details", and so
+ * any two side by side, as "sort code" or "cell no", since a key is sensitive by the words it
+ * holds), each word alone ("failed name=...", "{"name of guest": ...}"), its last word from one of
+ * its last few "-" on ("x-name" is a name), and the keys in brackets after it ("user[phone]"). A
+ * fixed few for each word, so a long run of "-" joined words is read a fixed number of times. A label whose first word is a key goes too ("Password reset: link expired"), as
  * would a "card holder: Jane Citizen". `lastTwoWords`: the key whose end tells a code or a key, and
  * whether a number straight after it is its value: its last two words run together ("Security
  * code", not the "code" of "failed with status code").
@@ -189,8 +188,7 @@ function keysWritten(written, index) {
   const lastParts = parts.map((_, i) => (i === 0 || i >= parts.length - 3 ? parts.slice(i).join("-") : "")).filter(Boolean);
   // A word that only looks like a key is no part of one run together with another ("v2 mobile_os=")
   const own = words.map((word) => (NOT_KEYS.has(normaliseKey(word)) ? "|" : word));
-  const pairs = own.slice(1).map((word, i) => own[i] + word);
-  return { keys: [...new Set([own.join(""), ...words, ...pairs, ...lastParts, ...inBrackets])], lastTwoWords: words.slice(-2).join("") };
+  return { keys: [...new Set([own.join(""), ...words, ...lastParts, ...inBrackets])], lastTwoWords: words.slice(-2).join("") };
 }
 
 // Where a value written in text ends can't be told from the text (a name can hold brackets, commas
@@ -233,7 +231,7 @@ const NUMBER_ENDING = /(?:number|no|num|nr|token|apikey|otp)$/;
 const endsInOneOf = (words) => new RegExp(`(?:${words.join("|")})$`);
 const PHONE_END = endsInOneOf([...PHONE_WORDS, ...WHOLE_PHONE_KEYS]);
 const NUMBER_END = endsInOneOf(NUMBERED_WORDS);
-const PHONE_NUMBER_AFTER_KEY = /(?:\[phone\]|\+\d|\(?0|\d(?:[ -]?\d){5})[^\r\n]*/y;
+const PHONE_NUMBER_AFTER_KEY = /(?:\+\d|\(?0|\d(?:[ -]?\d){5})[^\r\n]*/y;
 const NUMBER_AFTER_KEY = new RegExp(String.raw`(?:${NUMBER_STARTS})[^\r\n]*`, "y");
 function numberAfter(lastTwoWords) {
   const k = singular(normaliseKey(lastTwoWords));

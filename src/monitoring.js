@@ -32,8 +32,10 @@ function sentryOptions(env = process.env) {
       databaseQueryData: false,
       genAI: { inputs: false, outputs: false }, // label photos and players' guesses
     },
-    // Error text can carry a player's input at any length; the SDK cuts it short before beforeSend
-    maxValueLength: 8192,
+    // Error text can carry a player's input at any length. The SDK cuts an error's message and the
+    // request's URL to this before beforeSend, which could split a shape the scrubber knows; it is
+    // cut far shorter once scrubbed (scrubString)
+    maxValueLength: SDK_VALUE_LENGTH,
     beforeSend: scrubEvent,
     integrations: [
       // The error handler reports faults itself (reportError), with the 4xx rule the API answers by
@@ -48,6 +50,12 @@ function sentryOptions(env = process.env) {
 // Sentry's server-side scrubbers are the backstop; this keeps personal data from leaving at all.
 
 const FILTERED = "[Filtered]";
+
+// How long the SDK lets an error's message and the request's URL be (maxValueLength), and how long
+// any string leaves the API: cut after it is scrubbed, and marked as cut
+const SDK_VALUE_LENGTH = 65536;
+const VALUE_LENGTH = 8192;
+const CUT = "[cut]";
 
 // Keys whose values are personal data or secrets, under an object key or written in text. A key is
 // compared in lower case without "_", "-" or spaces, so "account number", "Card Number" and
@@ -302,8 +310,41 @@ function scrubText(original) {
   return out + text.slice(kept);
 }
 
+// Room left under VALUE_LENGTH for the markers a text cut short can gain when it is scrubbed again
+const CUT_MARGIN = 64;
+/**
+ * A string scrubbed, and cut to VALUE_LENGTH once scrubbed, ending in CUT: a shape or value split
+ * by the cut would no longer be one the scrubber knows. What is kept is scrubbed again (a marker the
+ * cut splits is whole again), so a cut text scrubs to itself: one ending in CUT is scrubbed without
+ * it, and keeps it.
+ */
+function scrubString(text) {
+  const wasCut = text.endsWith(CUT);
+  const body = wasCut ? text.slice(0, -CUT.length) : text;
+  const sdkCut = body.length === SDK_VALUE_LENGTH + SDK_CUT.length && body.endsWith(SDK_CUT);
+  const scrubbed = sdkCut ? scrubbedBeforeSplit(body.slice(0, SDK_VALUE_LENGTH)) : scrubText(body);
+  if (scrubbed.length <= VALUE_LENGTH && !sdkCut) return wasCut ? scrubbed + CUT : scrubbed;
+  return scrubText(scrubbed.slice(0, VALUE_LENGTH - CUT_MARGIN)) + CUT;
+}
+
+// What the SDK ends a string it cut with
+const SDK_CUT = "...";
+// Longer than any shape the scrubber reads
+const SPLIT_MARGIN = 4096;
+/**
+ * A text the SDK cut, scrubbed up to where it may hold part of a shape or value the cut split: that
+ * part scrubs another way with the text cut shorter, so only what scrubs the same both ways is kept.
+ */
+function scrubbedBeforeSplit(text) {
+  const whole = scrubText(text);
+  const shorter = scrubText(text.slice(0, text.length - SPLIT_MARGIN));
+  let same = 0;
+  while (same < shorter.length && whole[same] === shorter[same]) same += 1;
+  return whole.slice(0, same);
+}
+
 function scrubValue(value, keyRules) {
-  if (typeof value === "string") return scrubText(value);
+  if (typeof value === "string") return scrubString(value);
   if (Array.isArray(value)) return value.map((inner) => scrubValue(inner, keyRules));
   if (value && typeof value === "object") {
     return Object.fromEntries(Object.entries(value).map(([key, inner]) =>

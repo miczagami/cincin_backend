@@ -4,6 +4,7 @@ const config = require("../config");
 const palateProfileService = require("./palateProfileService");
 const commerceService = require("./commerceService");
 const aiClient = require("./aiClient");
+const { reportError } = require("../monitoring");
 const {
   generateCode, calculatePoints, getNoteCountRange, AppError,
 } = require("../utils/helpers");
@@ -997,7 +998,11 @@ async function autoSkipTurn(gameId, hostId, { isGuest = false, guestPlayerId = n
 //  END GAME & RESULTS (Section 4.8, 4.10)
 // ═══════════════════════════════════════════
 
-async function endGame(gameId, reason) {
+/**
+ * End the game with `reason` and resolve to it, with its players and guesses. `userId`, the player
+ * whose action ended it, if any, names them on a fault that is reported.
+ */
+async function endGame(gameId, reason, { userId } = {}) {
   // Only the call that actually completes the game records palate stats
   // (REST and socket paths can both try to end the same game). A game that was played is
   // completed first, so it's known whether this end finished a started game.
@@ -1056,8 +1061,14 @@ async function endGame(gameId, reason) {
 
   if (!game) throw new AppError("Game not found", 404);
 
-  // Update palate profile stats + trend snapshots for registered players
-  if (transitioned) await updatePalateStats(game);
+  // Update palate profile stats + trend snapshots for registered players. The game has ended by
+  // now, and ending it again would find nothing to end, so a fault here is reported, not passed on.
+  if (transitioned) {
+    await updatePalateStats(game).catch((err) => {
+      console.error(`[Game] palate stats for ended game ${gameId} not recorded: ${err.message}`);
+      reportError(err, { userId, tags: { game_end: reason } });
+    });
+  }
 
   return game;
 }

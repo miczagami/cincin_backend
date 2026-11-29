@@ -10,9 +10,12 @@ jest.mock("../src/config/database", () => ({
   guestPlayer: { count: jest.fn() },
 }));
 
+jest.mock("../src/services/palateProfileService", () => ({ recordGameResults: jest.fn() }));
+
 const http = require("http");
 const { io: ioClient } = require("socket.io-client");
 const prisma = require("../src/config/database");
+const palateProfileService = require("../src/services/palateProfileService");
 const { signIn } = require("./signedIn");
 const { startRecordingSentry } = require("./recordingSentry");
 const { captureConsole } = require("./captureConsole");
@@ -190,6 +193,26 @@ test("a fault that clears when the end is tried again is not reported", async ()
 
   expect(ack).toEqual({ success: true, ended: true });
   expect(await sentry.events()).toEqual([]);
+});
+
+test("a fault recording palate stats after the game has ended is reported, and the host is told the game ended", async () => {
+  prisma.game.findUnique.mockResolvedValue({
+    id: "game-1", hostId: USER.id, status: "IN_PROGRESS",
+    bottle: { category: "WINE", tastingNotes: [] }, players: [{ userId: USER.id, guesses: [] }], guestPlayers: [],
+  });
+  prisma.$transaction.mockResolvedValue(1); // the end commits
+  palateProfileService.recordGameResults.mockImplementation(() => Promise.reject(new Error("Palate write timed out")));
+
+  const ack = await emit("game:end", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: true, ended: true });
+  const events = await sentry.events();
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({
+    exception: { values: [{ value: "Palate write timed out" }] },
+    tags: { game_end: "HOST_ENDED" },
+    user: { id: USER.id },
+  });
 });
 
 test("a fault while handling a disconnect is reported", async () => {

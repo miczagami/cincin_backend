@@ -548,15 +548,16 @@ async function revealRoundResults(gameId, roundNumber) {
 
 /**
  * End the game and broadcast results. Resolves to whether the game ended.
- * gameService.endGame tries a failed end once more itself. If it still fails, the fault is
- * reported (naming `userId`, the player whose event ended the game, if any), nobody is told the
+ * gameService.endGame tries a failed end once more itself, and reports a fault after the end has
+ * committed (recording palate stats) without passing it on, as the game has ended. If the end
+ * still fails, the fault is reported (naming `userId`, the player whose event ended the game, if any), nobody is told the
  * game ended, and its room stays, so a later end can complete it.
  */
 async function endGame(gameId, reason, { userId } = {}) {
   const gameService = require("../services/gameService");
 
   try {
-    await gameService.endGame(gameId, reason);
+    await gameService.endGame(gameId, reason, { userId });
   } catch (err) {
     console.error(`[WS] endGame failed, game ${gameId} left in progress: ${err.message}`);
     reportError(err, { userId, tags: { game_end: reason } });

@@ -225,13 +225,13 @@ function valueEnd(text, valueAt, lineEnd) {
 // ("security code 123"), or is a token's ("otp 482913"). So is an IBAN, which starts with letters
 // ("iban DE89 3704"), and a phone number with its area code in brackets ("phone (02) 9876 5432").
 // After a phone word any number goes ("mobile 5G" goes too); after an "iPhone" only a phone number
-// does, one that starts with "+" or "0" or of six digits or more, so an "iPhone 15" stays. The key is
-// read as its last two words run together.
+// does, one that starts with "+" or "0", of six digits or more or already gone by its shape, so an
+// "iPhone 15" stays. The key is read as its last two words run together.
 const NUMBER_ENDING = /(?:number|no|num|nr|token|apikey|otp)$/;
 const endsInOneOf = (words) => new RegExp(`(?:${words.join("|")})$`);
 const PHONE_END = endsInOneOf([...PHONE_WORDS, ...WHOLE_PHONE_KEYS]);
 const NUMBER_END = endsInOneOf(NUMBERED_WORDS);
-const PHONE_NUMBER_AFTER_KEY = /(?:\+\d|\(?0|\d(?:[ -]?\d){5})[^\r\n]*/y;
+const PHONE_NUMBER_AFTER_KEY = /(?:\[phone\]|\+\d|\(?0|\d(?:[ -]?\d){5})[^\r\n]*/y;
 const NUMBER_AFTER_KEY = new RegExp(String.raw`(?:${NUMBER_STARTS})[^\r\n]*`, "y");
 function numberAfter(lastTwoWords) {
   const k = singular(normaliseKey(lastTwoWords));

@@ -612,6 +612,8 @@ test.each([
   ["a code after security code", "security code 123", "security code [Filtered]"],
   ["a code after auth code", "auth code 4821", "auth code [Filtered]"],
   ["a PIN after pin code", "pin code 1234", "pin code [Filtered]"],
+  ["a phone number after iPhone", "iPhone +61 412 345 678 Jane Citizen", "iPhone [Filtered]"],
+  ["a phone number after an iPhone in a sentence", "crash on iPhone 0412 345 678 for Jane Citizen", "crash on iPhone [Filtered]"],
 ])("scrubbing removes %s written straight after its key, and the rest of its line", (_kind, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });

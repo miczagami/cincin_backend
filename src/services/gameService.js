@@ -1012,7 +1012,9 @@ async function endGame(gameId, reason) {
 
   // The flat sponsored bonus is part of the final scores read below. It is for a game that was
   // played, so a game ended from the lobby earns none.
-  if (played) await commerceService.awardSponsoredBonus(gameId);
+  if (played) {
+    await prisma.$transaction(async (tx) => addBonusPoints(tx, await commerceService.recordSponsoredBonuses(tx, gameId)));
+  }
 
   const game = await prisma.game.findUnique({
     where: { id: gameId },
@@ -1048,6 +1050,13 @@ async function endGame(gameId, reason) {
   if (transitioned) await updatePalateStats(game);
 
   return game;
+}
+
+/** Add bonus points, [{ gamePlayerId, points }], to the players' scores. */
+async function addBonusPoints(tx, bonuses) {
+  for (const { gamePlayerId, points } of bonuses) {
+    await tx.gamePlayer.update({ where: { id: gamePlayerId }, data: { totalScore: { increment: points } } });
+  }
 }
 
 async function hostEndGame(gameId, hostId) {

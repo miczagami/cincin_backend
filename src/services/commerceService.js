@@ -292,36 +292,38 @@ function liveSponsoredTastingWhere(now = new Date()) {
 }
 
 /**
- * Award the flat sponsored bonus to the registered players of a game that has just completed,
+ * Record the flat sponsored bonus for the registered players of a game that has just been played,
  * when its bottle has a live sponsored tasting. Each player earns it once per bottle: a player
- * who already has it for this bottle gets nothing more.
+ * who already has it for this bottle gets nothing more. Runs in `tx`, the caller's transaction,
+ * and resolves to the bonuses it recorded, [{ gamePlayerId, points }], for the game to add to
+ * the players' scores.
  */
-async function awardSponsoredBonus(gameId) {
-  const game = await prisma.game.findUnique({ where: { id: gameId }, select: { id: true, bottleId: true } });
-  const tasting = await prisma.sponsoredTasting.findFirst({
+async function recordSponsoredBonuses(tx, gameId) {
+  const game = await tx.game.findUnique({ where: { id: gameId }, select: { id: true, bottleId: true } });
+  const tasting = await tx.sponsoredTasting.findFirst({
     where: { bottleId: game.bottleId, ...liveSponsoredTastingWhere() },
     select: { id: true },
   });
-  if (!tasting) return;
+  if (!tasting) return [];
 
   const points = config.game.sponsoredBonusPoints;
-  const players = await prisma.gamePlayer.findMany({
+  // In user order, so two games ending at once with the same players take their locks in one order
+  const players = await tx.gamePlayer.findMany({
     where: { gameId: game.id },
     select: { id: true, userId: true },
+    orderBy: { userId: "asc" },
   });
 
+  const recorded = [];
   for (const player of players) {
-    await prisma.$transaction(async (tx) => {
-      // The (player, bottle) unique index makes this the one place a bonus is decided
-      const { count } = await tx.sponsoredBonus.createMany({
-        data: [{ userId: player.userId, bottleId: game.bottleId, gameId: game.id, sponsoredTastingId: tasting.id, points }],
-        skipDuplicates: true,
-      });
-      if (count) {
-        await tx.gamePlayer.update({ where: { id: player.id }, data: { totalScore: { increment: points } } });
-      }
+    // The (player, bottle) unique index makes this the one place a bonus is decided
+    const { count } = await tx.sponsoredBonus.createMany({
+      data: [{ userId: player.userId, bottleId: game.bottleId, gameId: game.id, sponsoredTastingId: tasting.id, points }],
+      skipDuplicates: true,
     });
+    if (count) recorded.push({ gamePlayerId: player.id, points });
   }
+  return recorded;
 }
 
 /**
@@ -346,5 +348,5 @@ module.exports = {
   getDiscoveryFeed,
   trackSponsoredGameStart,
   // Sponsored bonus
-  awardSponsoredBonus,
+  recordSponsoredBonuses,
 };

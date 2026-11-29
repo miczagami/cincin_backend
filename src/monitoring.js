@@ -71,9 +71,9 @@ const SENSITIVE_WORDS = [
   // Provider payloads: Onfido applicants, documents and reports; Stripe customers
   "applicant", "document", "report", "breakdown", "properties", "idnumbers", "payload", "customerdetails",
   "billingdetails", "shipping", "paymentmethoddetails",
+  // Tokens, API keys and one-time codes (smsOtp, otp_code)
+  "token", "apikey", "otp",
 ];
-// A token, an API key or a one-time code (smsOtp, otp_code): written in text, its value is one word
-const TOKEN_WORDS = ["token", "apikey", "otp"];
 // People's names: name, nicknames, guestPlayerNames, playerName, guestName, hostName. Not applied
 // under object keys where Sentry itself records names (contexts, sdk, modules), which are runtime,
 // OS and package names. A key of one name says whose it is, so a frame's "filename" and a model's
@@ -102,25 +102,17 @@ const holdsOneOf = (words, whole) => {
   const wholeKeys = new Set(whole);
   return (k) => wholeKeys.has(k) || pattern.test(k);
 };
-// The kinds of sensitive key, in the order a key is tried: a token's value is one word in text, any
-// other's runs to the end of its line. A name key only where names are filtered.
-// A code or key that is also a token's (an otp_code, an apiKey) is a token's.
-const KEY_KINDS = [
-  { matches: holdsOneOf(SENSITIVE_WORDS, WHOLE_KEYS), matchesName: holdsOneOf(NAME_WORDS, WHOLE_NAME_KEYS), oneWord: false },
-  { matches: holdsOneOf(TOKEN_WORDS, []), oneWord: true },
-  { matchesEnd: (k) => CODE_OR_KEY.test(singular(k)), oneWord: false },
-];
+const holdsSensitive = holdsOneOf(SENSITIVE_WORDS, WHOLE_KEYS);
+const holdsName = holdsOneOf(NAME_WORDS, WHOLE_NAME_KEYS);
 /**
- * The kind of a sensitive key, or undefined for any other key. Read by the words it holds (`held`)
- * and by how it ends (`end`), as a whole key is.
+ * Whether a key is sensitive: by the words it holds (`held`; names only with `names`) or by how it
+ * ends (`end`), as a whole key is.
  */
-const kindOf = (key, { names = true, held = true, end = true } = {}) => {
+const isSensitiveKey = (key, { names = true, held = true, end = true } = {}) => {
   const k = normaliseKey(key);
-  if (NOT_KEYS.has(k) || NOT_KEYS.has(singular(k))) return undefined;
-  return KEY_KINDS.find((kind) => (held && (kind.matches?.(k) || (names && kind.matchesName?.(k)))) ||
-    (end && kind.matchesEnd?.(k)));
+  if (NOT_KEYS.has(k) || NOT_KEYS.has(singular(k))) return false;
+  return (held && (holdsSensitive(k) || (names && holdsName(k)))) || (end && CODE_OR_KEY.test(singular(k)));
 };
-const isSensitiveKey = (key, keyRules) => kindOf(key, keyRules) !== undefined;
 
 const TEXT_PATTERNS = [
   // The lookbehind starts a match only where an address can start, so a long run of word
@@ -135,10 +127,6 @@ const TEXT_PATTERNS = [
   [/\b(?:sk|rk|pk)_(?:live|test)_\w+/g, "[stripe key]"],
   [/\bwhsec_\w+/g, "[stripe key]"],
 ];
-
-// What scrubbing leaves in place of a value
-const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const MARKER = `(?:${[FILTERED, ...TEXT_PATTERNS.map(([, replacement]) => replacement)].map(escapeRegExp).join("|")})`;
 
 // Keys inside text: JSON, JS object literals (Prisma echoes its arguments), key=value and
 // command-line options ("--password=..."). A key is a word, which can start with a digit
@@ -215,11 +203,6 @@ function valueEnd(text, valueAt, lineEnd) {
     open = opensNext(next[1]);
   }
 }
-// A token is one word, so a URL's query after it stays. A "Bearer <token>" is the token, and digits
-// in groups apart by a space or "-" ("otp=4242 4242") are one code, as a code can be written, up to
-// the last group that ends a word. Scrubbed again, a marker is that word. A token that opens with a
-// quote, a list, an object or a bracket runs to the end of its line, as any other value does.
-const ONE_WORD = new RegExp(String.raw`${MARKER}|Bearer\s+[^\s,&}\]]+|\d+(?:[ -]\d+)*(?![^\s,&}\]])|[^\s"'[{(,&}\]][^\s,&}\]]*`, "y");
 // With no ":" or "=", a number straight after a phone, account, card or PIN key is its value
 // ("phone 0412", "bank account 12 3456", "pin 1234"), from it to the end of the line, as is one after
 // any sensitive key that ends in "number" or "no" ("Mobile Number 1234"). After a phone word alone
@@ -239,18 +222,12 @@ function numberAfter(lastTwoWords) {
   return NUMBER_END.test(k) ? NUMBER_AFTER_KEY : null;
 }
 
-// How the value after a written key is read, or null when the key isn't sensitive. `quoted`: the
-// value opens with a quote.
-function valueReader({ keys, lastTwoWords }, { noSeparator, quoted }) {
-  const kinds = [...keys.map((key) => kindOf(key, { end: false })), kindOf(lastTwoWords, { held: false })];
-  // Read as the kind that reads the most: a key that is a password as well as a token runs on
-  const kind = KEY_KINDS.find((each) => kinds.includes(each));
-  if (!kind) return null;
-  if (noSeparator) {
-    const reader = numberAfter(lastTwoWords);
-    return reader && [reader];
-  }
-  return kind.oneWord && !quoted ? [ONE_WORD, TO_LINE_END] : [TO_LINE_END];
+// How the value after a written key is read, or null when the key isn't sensitive: to the end of
+// its line, or with no separator, as a number after the key
+function valueReader({ keys, lastTwoWords }, { noSeparator }) {
+  const sensitive = keys.some((key) => isSensitiveKey(key, { end: false })) || isSensitiveKey(lastTwoWords, { held: false });
+  if (!sensitive) return null;
+  return noSeparator ? numberAfter(lastTwoWords) : TO_LINE_END;
 }
 
 // The path a key after a dot is in ("card." of "card.number", "cards[0]." of "cards[0].number"): its
@@ -264,24 +241,20 @@ function parentPath(text, keyAt) {
 }
 
 function scrubText(text) {
-  // Each sensitive key's value is read once, by its kind: as the first of its readers that reads it
+  // Each sensitive key's value is read once
   let out = "";
   let kept = 0;
   KEY_IN_TEXT.lastIndex = 0;
   for (let key = KEY_IN_TEXT.exec(text); key; key = KEY_IN_TEXT.exec(text)) {
     const [match, , quotedKey, quotedIndex, keyInBrackets, bareKey, bareIndex, openingQuote, noSeparator] = key;
     const written = quotedKey ?? keyInBrackets ?? bareKey;
-    const readers = valueReader(keysWritten(written, `${parentPath(text, key.index)}${quotedIndex ?? bareIndex ?? ""}`), {
-      noSeparator: noSeparator !== undefined, quoted: Boolean(openingQuote),
+    const reader = valueReader(keysWritten(written, `${parentPath(text, key.index)}${quotedIndex ?? bareIndex ?? ""}`), {
+      noSeparator: noSeparator !== undefined,
     });
-    if (!readers) continue;
+    if (!reader) continue;
     const valueAt = key.index + match.length + (openingQuote?.length ?? 0);
-    let value = null;
-    for (const reader of readers) {
-      reader.lastIndex = valueAt;
-      value = reader.exec(text);
-      if (value) break;
-    }
+    reader.lastIndex = valueAt;
+    const value = reader.exec(text);
     const end = valueEnd(text, valueAt, valueAt + (value?.[0].length ?? 0));
     if (end === valueAt) continue;
     out += text.slice(kept, valueAt) + FILTERED;

@@ -266,11 +266,6 @@ test.each([
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
-// A token is one word, so a URL's query after it stays
-test("a token written as one word ends there, and the text after it stays", () => {
-  expect(scrubEvent({ message: "GET /games?token=abc123&next=/home failed" }).message).toBe("GET /games?token=[Filtered]&next=/home failed");
-});
-
 // Command-line options and keys that start with a digit, as a failed command or a provider writes them
 test.each([
   ["--password=hunter2", ["hunter2"]],
@@ -598,15 +593,19 @@ test.each([
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
-// A token or a one-time code is one word, so the text after it stays; digits in groups are one word
+// A token or a one-time code runs to the end of its line, as any other value does: it can be
+// written with spaces ("otp: 123 456")
 test.each([
-  ["refresh failed: refresh_token=abc123 for user-7f3a", "refresh failed: refresh_token=[Filtered] for user-7f3a"],
-  ["Sign-in failed (otp=123456 expired)", "Sign-in failed (otp=[Filtered] expired)"],
-  ["Sign-in failed (otp=4242 4242 4242 4242 expired)", "Sign-in failed (otp=[Filtered] expired)"],
-  ["Sign-in failed: otp_code=123-456 for user-7f3a", "Sign-in failed: otp_code=[Filtered] for user-7f3a"],
-  ["refresh failed: token=12 ab", "refresh failed: token=[Filtered] ab"],
-  ["Sign-in failed (otp=12ab34 expired)", "Sign-in failed (otp=[Filtered] expired)"],
-])("a bare token ends at the first space, and the text after it stays: %s", (text, expected) => {
+  ["refresh failed: refresh_token=abc123 for user-7f3a", "refresh failed: refresh_token=[Filtered]"],
+  ["Sign-in failed (otp=123456 expired)", "Sign-in failed (otp=[Filtered]"],
+  ["Sign-in failed: otp_code=123-456 for user-7f3a", "Sign-in failed: otp_code=[Filtered]"],
+  ["token: abc def", "token: [Filtered]"],
+  ["apiKey=abc def", "apiKey=[Filtered]"],
+  ["otp: 123 456; then", "otp: [Filtered]"],
+  ["otp code: 1234 5678;", "otp code: [Filtered]"],
+  ["tokens=abc123, def456", "tokens=[Filtered]"],
+  ["GET /games?token=abc123&next=/home failed", "GET /games?token=[Filtered]"],
+])("a bare token runs to the end of its line: %s", (text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 

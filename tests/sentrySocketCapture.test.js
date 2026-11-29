@@ -112,6 +112,8 @@ test.each([
   ["a payload that isn't an object", ["game-1"]],
   ["no game ID", [{}]],
   ["a game ID that isn't a string", [{ gameId: { x: "a".repeat(1000) } }]],
+  ["a game ID that is only a space", [{ gameId: " " }]],
+  ["a game ID that is only a tab", [{ gameId: "\t" }]],
 ])("an event with %s is refused, and not reported", async (_case, args) => {
   const ack = await socket.timeout(2000).emitWithAck("game:join", ...args);
 

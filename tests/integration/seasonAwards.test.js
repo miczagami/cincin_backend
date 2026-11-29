@@ -201,6 +201,17 @@ test("a tie on average for Sharpest Palate doesn't go to whoever played fewer ga
   expect(ended.body.awards.sharpestPalate).toMatchObject({ userId: anna.id });
 });
 
+test("Sharpest Palate tells averages apart exactly, not by their rounded value", async () => {
+  const club = await clubWithSeason();
+  // 1051 pts over 21 games is an average of 50.05 to two places, which rounds to the same 50.0 as Anna's
+  const zed = await memberWithGames(club, "Zed Taster", [...Array(20).fill(50), 51]);
+  await memberWithGames(club, "Anna Taster", Array(30).fill(50)); // and Anna has more games and points
+
+  const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.body.awards.sharpestPalate).toEqual({ userId: zed.id, displayName: "Zed Taster", value: 50 });
+});
+
 test("the rename migration stores an earlier season's Iron Stomach award as Steady Palate", async () => {
   const winner = { userId: host.id, displayName: "Test Host", value: 210 };
   const mostGames = { userId: host.id, displayName: "Test Host", value: 7 };

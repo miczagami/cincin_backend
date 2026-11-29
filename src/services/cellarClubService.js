@@ -741,9 +741,12 @@ async function calculateAwards(clubId, season, leaderboard) {
     };
   }
 
-  // Sharpest Palate — highest average per game. A tie never goes by how many games anyone played.
+  // Sharpest Palate — highest average per game. Averages are compared exactly (the shown
+  // averageScore is rounded), and a tie never goes by how many games anyone played.
   const byAverage = [...leaderboard].sort(
-    (a, b) => b.averageScore - a.averageScore || a.displayName.localeCompare(b.displayName)
+    (a, b) =>
+      b.totalScore * a.gamesPlayed - a.totalScore * b.gamesPlayed ||
+      a.displayName.localeCompare(b.displayName)
   );
   if (byAverage[0]) {
     awards.sharpestPalate = {

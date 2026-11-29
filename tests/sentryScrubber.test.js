@@ -266,6 +266,8 @@ test.each([
   ["a card number", { cardNumber: "4242 4242 4242 4242" }, "4242"],
   ["an IBAN", { iban: "DE89 3704 0044 0532 0130 00" }, "3704"],
   ["an account number", { accountNumber: "12 3456 7890" }, "3456"],
+  ["an account number under a key of two words", { "account number": "12 3456 7890" }, "3456"],
+  ["a card number under a key of two capitalised words", { "Card Number": "4242 4242" }, "4242"],
 ])("scrubbing removes %s under an object key, as it does in text", (_kind, extra, secret) => {
   expect(JSON.stringify(scrubEvent({ extra }).extra)).not.toContain(secret);
 });

@@ -50,9 +50,10 @@ function sentryOptions(env = process.env) {
 const FILTERED = "[Filtered]";
 
 // Keys whose values are personal data or secrets, under an object key or written in text.
-// Compared lowercase without "_" or "-". A key matches whole, or with a "*", as the start
+// Compared lowercase without "_", "-" or spaces. A key matches whole, or with a "*", as the start
 // ("password*") or the end ("*token") of a longer key. A space marks where words meet: in text
-// they can also be written apart ("account number: ..."), under an object key the space is ignored.
+// they can also be written apart ("account number: ..."), under an object key ("account number",
+// "Card Number") the space is ignored.
 // People's names, dates of birth, addresses and phone numbers: written bare in text, their values
 // can hold spaces.
 const PERSONAL_KEYS = [
@@ -81,7 +82,7 @@ const SENSITIVE_KEYS = [
 // Singular suffixes are listed in full, so a frame's "filename" or a model's "modelName" stays readable.
 const NAME_KEYS = ["name", "*names", "*playername", "*guestname", "*membername"];
 
-const normaliseKey = (key) => key.toLowerCase().replace(/[-_]/g, "");
+const normaliseKey = (key) => key.toLowerCase().replace(/[-_\s]/g, "");
 const keyMatches = (k, spacedRule) => {
   const rule = spacedRule.replace(/ /g, "");
   if (rule.startsWith("*")) return k.endsWith(rule.slice(1));

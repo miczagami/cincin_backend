@@ -1,0 +1,63 @@
+/**
+ * The production start command (the Dockerfile's CMD) preloads error monitoring.
+ * Runs the real command in a child process, with a local stand-in for Sentry's ingest
+ * endpoint and an unreachable database, so any query fails with a 500.
+ */
+const { startIngest, startApi } = require("./startedApi");
+
+const NO_DATABASE = { DATABASE_URL: "postgresql://cincin:cincin@127.0.0.1:1/unreachable?connect_timeout=2" };
+
+const login = (base, body) => fetch(`${base}/api/auth/login`, {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(body),
+});
+const CREDENTIALS = { email: "jane.doe@example.com", password: "hunter2-correct-horse" };
+
+// The SDK sends as soon as it captures; give the request a moment to land
+const settle = () => new Promise((resolve) => setTimeout(resolve, 500));
+
+describe("with SENTRY_DSN set", () => {
+  let ingest;
+  let api;
+  beforeAll(async () => {
+    ingest = await startIngest();
+    api = await startApi({ ...NO_DATABASE, SENTRY_DSN: ingest.dsn, SENTRY_ENVIRONMENT: "production" });
+  }, 20000);
+  afterAll(async () => {
+    await api?.stop();
+    ingest?.close();
+  });
+
+  test("a fault on an API route reaches Sentry, without the request body", async () => {
+    const res = await login(api.base, CREDENTIALS);
+    await settle();
+
+    expect(res.status).toBe(500);
+    const events = ingest.events();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ environment: "production", request: { method: "POST" } });
+    expect(JSON.stringify(events[0])).not.toContain("hunter2-correct-horse");
+    expect(JSON.stringify(events[0])).not.toContain("jane.doe@example.com");
+  }, 15000);
+
+  test("the SDK starts with no warning about how it was loaded", () => {
+    expect(api.output()).not.toContain("[Sentry]");
+  });
+});
+
+describe("with SENTRY_DSN unset", () => {
+  let api;
+  beforeAll(async () => {
+    api = await startApi(NO_DATABASE);
+  }, 20000);
+  afterAll(() => api?.stop());
+
+  test("the API answers a fault the same way, and logs nothing from Sentry", async () => {
+    const res = await login(api.base, CREDENTIALS);
+
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "Internal server error" });
+    expect(api.output()).not.toContain("Sentry");
+  }, 15000);
+});

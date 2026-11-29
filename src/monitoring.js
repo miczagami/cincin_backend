@@ -4,6 +4,8 @@
  * src/instrument.js starts the SDK from these options before the app loads (`node --import`).
  * With SENTRY_DSN unset nothing starts, and every function here is a no-op.
  */
+const Sentry = require("@sentry/node");
+const { errorStatus } = require("./utils/errorStatus");
 
 /**
  * SDK options from env, or null when SENTRY_DSN is unset (dev, tests, CI).
@@ -28,6 +30,11 @@ function sentryOptions(env = process.env) {
       databaseQueryData: false,
       genAI: { inputs: false, outputs: false }, // label photos and players' guesses
     },
+    beforeSend: scrubEvent,
+    integrations: [
+      // The error handler reports faults itself (reportError), with the 4xx rule the API answers by
+      Sentry.expressIntegration({ shouldHandleError: false }),
+    ],
   };
 }
 
@@ -111,4 +118,15 @@ function scrubEvent(event) {
   return scrubValue(event);
 }
 
-module.exports = { sentryOptions, scrubEvent };
+// ─── Reporting ───
+
+/**
+ * Report a fault: an error the API answers with a 5xx. Expected client errors (4xx) are skipped.
+ * The player is named by ID only. A no-op while the SDK isn't started.
+ */
+function reportError(err, { userId, tags } = {}) {
+  if (errorStatus(err) < 500) return;
+  Sentry.captureException(err, { user: userId ? { id: userId } : undefined, tags });
+}
+
+module.exports = { sentryOptions, scrubEvent, reportError };

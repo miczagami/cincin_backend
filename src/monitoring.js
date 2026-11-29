@@ -138,13 +138,17 @@ const TEXT_PATTERNS = [
 // ("2fa_secret"), or up to five words apart, one of them in brackets ("Phone number", "account  no",
 // "user PIN num", "Password (old)", "Guest name already taken"), or in
 // quotes any number of words ("Bank Account Number"), or in brackets ("[password]="), joined with
-// "_" or "-" as it likes, then ":" or "=". It starts only where a run of word characters and "-" starts, after
+// "_" or "-" as it likes, then ":", "=", "=>", "->" or a parting word ("is", "was", "on"). It starts only where a run of word characters and "-" starts, after
 // any "-" that start the run, so a long run is read once, not once from every position in it, and a
 // quoted key is read only from its quote. A number can also follow a phone, card or bank number key
 // straight after a space ("account number 12 3456").
 const KEY_WORD = String.raw`\w[\w-]*`;
 // A word that starts like an IBAN ("DE89") is a value, not a key's word
-const NEXT_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2})[A-Za-z_][\w-]*|\([\w -]{1,32}\))`;
+// A word that parts a key from its value ("pin was 1234", "phone is 0412") is not a key's word either
+const PARTING_WORD = String.raw`(?:[Ii]s|[Ww]as|[Oo]n)(?![\w-])`;
+const NEXT_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2}|${PARTING_WORD})[A-Za-z_][\w-]*|\([\w -]{1,32}\))`;
+// ":", "=", "=>", "->", or a parting word, and any ":" or "=" after it ("is: ...")
+const SEPARATOR = String.raw`(?:\s*(?:=>|->|[:=])|[ \t]+${PARTING_WORD}(?:[ \t]*[:=])?)`;
 // An index or a key in brackets after a key, as a query string or a flattened object writes it
 // ("guestPlayerNames[]=", "names.1:", "name[first]=", "user[phone]="). A key can start after a
 // dot ("card.number", "user.2fa_secret"), the path before it read with it (parentPath), but not at
@@ -162,7 +166,7 @@ const QUOTE = String.raw`\\?["'\`]`;
 const KEY_IN_TEXT = new RegExp(
   String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_WORD})*)(${QUOTED_INDEX})\1|\[-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})\]|` +
   String.raw`(?<![\w-])(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +
-  String.raw`(?:\s*[:=][^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+)(?=${NUMBER_STARTS}))`, "g");
+  String.raw`(?:${SEPARATOR}[^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+)(?=${NUMBER_STARTS}))`, "g");
 /**
  * The keys a key written in text can be: each word alone ("failed name=...", "{"name of guest":
  * ...}", "Customer Phone Number Here"), each two words side by side run together ("Phone number",

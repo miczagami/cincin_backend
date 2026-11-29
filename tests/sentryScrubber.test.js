@@ -483,6 +483,21 @@ test.each([
   expect(message).toContain("[Filtered]");
 });
 
+// After a key, "is", "was", "on", "=>" or "->" parts it from its value as ":" or "=" do
+test.each([
+  ["pin was 1234", "pin was [Filtered]"],
+  ["password was hunter2", "password was [Filtered]"],
+  ["PIN code is 1234", "PIN code is [Filtered]"],
+  ["the token is: abc123", "the token is: [Filtered]"],
+  ["my phone is 0412 345 678", "my phone is [Filtered]"],
+  ["phone number is 0412 345 678", "phone number is [Filtered]"],
+  ["Call guest name on 0412 345 678", "Call guest name on [Filtered]"],
+  ["password -> hunter2", "password -> [Filtered]"],
+  ["password => hunter2", "password => [Filtered]"],
+])("scrubbing removes the value after a key and a word or arrow that parts it: %s", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
 // Words before a ":" are a key when any of them, or all of them run together, is a key, so a
 // label whose first word is one goes ("Password reset: ..."), as a "card holder: ..." would
 test.each([
@@ -845,6 +860,9 @@ test.each([
   ["many words, none of them a key", (n) => "ab cd ef gh ".repeat(n / 12)],
   ["many words in brackets", (n) => "(ab) ".repeat(n / 5)],
   ["many brackets never closed after a word", (n) => "ab (cd ".repeat(n / 7)],
+  ["many parting words", (n) => "x is ".repeat(n / 5)],
+  ["many keys and parting words", (n) => "phone is on ".repeat(n / 12)],
+  ["many arrows", (n) => "a -> ".repeat(n / 5)],
 ])("scrubbing %s takes time in proportion to its length", (_shape, textOf) => {
   // The quickest of two scrubs, so a pause of the event loop elsewhere in the suite counts once
   const timeOf = (text) => Math.min(...[1, 2].map(() => {

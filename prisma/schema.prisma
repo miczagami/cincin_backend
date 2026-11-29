@@ -717,6 +717,9 @@ model SponsoredTasting {
   description      String?
   imageUrl         String?
   badgeText        String    @default("Sponsored")
+  // Retired (#15): the bonus is flat, never double. Kept, false, only for the previous release, which
+  // still reads it during a deploy and after a rollback. Never read or sent; a later release drops it.
+  doublePoints     Boolean   @default(false)
   targetRegions    String[]
   targetDrinkTypes String[]
   startDate        DateTime  @default(now())

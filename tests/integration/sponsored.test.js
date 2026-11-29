@@ -104,6 +104,17 @@ describe("sponsored points in the feed", () => {
   });
 });
 
+describe("the retired doublePoints column", () => {
+  // Migrations run while the previous release still serves (and after a rollback to it), and that
+  // release reads doublePoints, so the column stays for now, false for every tasting
+  test("is still there for the previous release to read, and false for every tasting", async () => {
+    const tasting = await createSponsoredTasting();
+
+    const rows = await prisma.$queryRaw`SELECT "doublePoints" FROM "sponsored_tastings" WHERE "id" = ${tasting.id}`;
+    expect(rows).toEqual([{ doublePoints: false }]);
+  });
+});
+
 /**
  * Play a game with `bottleId` to completion: the host, plus `joiners` (registered players who join
  * by code) or, without joiners, one guest. Returns each player's final score by display name.

@@ -186,7 +186,7 @@ async function getDiscoveryFeed(userId, { limit = 20, offset = 0 } = {}) {
 
   // Insert sponsored content for free users (Section 8.1: ads in discovery feed)
   if (user?.subscriptionTier !== "PRO") {
-    const sponsoredItems = await getSponsoredContent(user, limit);
+    const sponsoredItems = await getSponsoredContent(userId, user, limit);
 
     // Interleave sponsored items (roughly 1 sponsored per 4 organic)
     const merged = [];
@@ -209,20 +209,24 @@ async function getDiscoveryFeed(userId, { limit = 20, offset = 0 } = {}) {
     feed = merged;
   }
 
-  return { items: feed.slice(0, limit), total: feed.length };
+  const items = feed.slice(0, limit);
+
+  // An impression counts only for a sponsored tasting this response returns (#23)
+  await prisma.sponsoredTasting.updateMany({
+    where: { id: { in: items.filter((item) => item.isSponsored).map((item) => item.id) } },
+    data: { impressions: { increment: 1 } },
+  }).catch((err) => {
+    console.error("[Commerce] Sponsored impression tracking failed:", err.message);
+  });
+
+  return { items, total: feed.length };
 }
 
 /**
  * Get targeted sponsored content based on user profile.
  */
-async function getSponsoredContent(user, limit = 5) {
-  const now = new Date();
-
-  const where = {
-    isActive: true,
-    startDate: { lte: now },
-    OR: [{ endDate: null }, { endDate: { gte: now } }],
-  };
+async function getSponsoredContent(userId, user, limit = 5) {
+  const where = liveSponsoredTastingWhere();
 
   // Target by drink preferences if available
   if (user?.drinkPreferences?.length > 0) {
@@ -252,13 +256,11 @@ async function getSponsoredContent(user, limit = 5) {
     },
   });
 
-  // Track impressions
-  for (const item of sponsored) {
-    await prisma.sponsoredTasting.update({
-      where: { id: item.id },
-      data: { impressions: { increment: 1 } },
-    }).catch(() => {}); // non-blocking
-  }
+  // The bonus is once per player per bottle, so a bottle they have earned it for offers none
+  const earned = new Set((await prisma.sponsoredBonus.findMany({
+    where: { userId, bottleId: { in: sponsored.map((item) => item.bottleId) } },
+    select: { bottleId: true },
+  })).map((bonus) => bonus.bottleId));
 
   return sponsored.map((item) => ({
     id: item.id,
@@ -269,9 +271,57 @@ async function getSponsoredContent(user, limit = 5) {
     imageUrl: item.imageUrl || item.bottle?.imageUrl,
     bottle: item.bottle,
     badgeText: item.badgeText,
-    doublePoints: item.doublePoints,
+    bonusPoints: earned.has(item.bottleId) ? 0 : config.game.sponsoredBonusPoints,
     brandName: item.brandName,
   }));
+}
+
+// ═══════════════════════════════════════════
+//  SPONSORED BONUS (frontend#34, J2)
+// ═══════════════════════════════════════════
+
+/** Sponsored tastings that are live: approved, switched on and within their dates. */
+function liveSponsoredTastingWhere(now = new Date()) {
+  return {
+    isActive: true,
+    // Sponsor copy reaches players only once a person has approved it (frontend#34, J8)
+    reviewStatus: "APPROVED",
+    startDate: { lte: now },
+    OR: [{ endDate: null }, { endDate: { gte: now } }],
+  };
+}
+
+/**
+ * Award the flat sponsored bonus to the registered players of a game that has just completed,
+ * when its bottle has a live sponsored tasting. Each player earns it once per bottle: a player
+ * who already has it for this bottle gets nothing more.
+ */
+async function awardSponsoredBonus(gameId) {
+  const game = await prisma.game.findUnique({ where: { id: gameId }, select: { id: true, bottleId: true } });
+  const tasting = await prisma.sponsoredTasting.findFirst({
+    where: { bottleId: game.bottleId, ...liveSponsoredTastingWhere() },
+    select: { id: true },
+  });
+  if (!tasting) return;
+
+  const points = config.game.sponsoredBonusPoints;
+  const players = await prisma.gamePlayer.findMany({
+    where: { gameId: game.id },
+    select: { id: true, userId: true },
+  });
+
+  for (const player of players) {
+    await prisma.$transaction(async (tx) => {
+      // The (player, bottle) unique index makes this the one place a bonus is decided
+      const { count } = await tx.sponsoredBonus.createMany({
+        data: [{ userId: player.userId, bottleId: game.bottleId, gameId: game.id, sponsoredTastingId: tasting.id, points }],
+        skipDuplicates: true,
+      });
+      if (count) {
+        await tx.gamePlayer.update({ where: { id: player.id }, data: { totalScore: { increment: points } } });
+      }
+    });
+  }
 }
 
 /**
@@ -295,4 +345,6 @@ module.exports = {
   // Discovery Feed
   getDiscoveryFeed,
   trackSponsoredGameStart,
+  // Sponsored bonus
+  awardSponsoredBonus,
 };

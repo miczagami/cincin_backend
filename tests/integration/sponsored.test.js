@@ -1,0 +1,209 @@
+/**
+ * Smoke: sponsored tastings in the discovery feed (#15).
+ *
+ * There is no admin API for sponsored tastings yet, so the tests create and approve them in the
+ * database, the way an operator does today.
+ */
+const { startServer, client, createUser, prisma } = require("./helpers");
+
+let server;
+let api;
+
+beforeAll(async () => {
+  server = await startServer();
+  api = client(server.url);
+});
+afterAll(() => server.close());
+
+let bottleCounter = 0;
+async function createBottle() {
+  bottleCounter += 1;
+  return prisma.bottle.create({
+    data: { name: `Sponsored Smoke Shiraz ${Date.now()}-${bottleCounter}`, category: "WINE" },
+  });
+}
+
+/** A sponsored tasting that would be live in the feed, apart from what `fields` changes. */
+async function createSponsoredTasting(fields = {}) {
+  const bottle = await createBottle();
+  return prisma.sponsoredTasting.create({
+    data: {
+      bottleId: bottle.id,
+      brandName: "Example Estate",
+      headline: "Taste the Coastal Shiraz",
+      description: "Can you pick the pepper and plum?",
+      targetRegions: [],
+      targetDrinkTypes: [],
+      isActive: true,
+      reviewStatus: "APPROVED",
+      abacReference: "ABAC-2026-0001",
+      ...fields,
+    },
+  });
+}
+
+async function feedFor(user) {
+  const token = await api.login(user.email);
+  const res = await api.get("/commerce/feed", { token });
+  expect(res.status).toBe(200);
+  return res.body.items;
+}
+
+const sponsoredIds = (items) => items.filter((i) => i.isSponsored).map((i) => i.id);
+
+describe("sponsor copy review", () => {
+  test("a sponsored tasting whose copy is still a draft stays out of the feed", async () => {
+    const draft = await createSponsoredTasting({ reviewStatus: "DRAFT", abacReference: null });
+    const approved = await createSponsoredTasting();
+
+    const ids = sponsoredIds(await feedFor(await createUser()));
+    expect(ids).toContain(approved.id);
+    expect(ids).not.toContain(draft.id);
+  });
+
+  test("approving sponsor copy without an ABAC pre-vetting reference is refused", async () => {
+    const draft = await createSponsoredTasting({ reviewStatus: "DRAFT", abacReference: null });
+
+    for (const abacReference of [null, "", "   "]) {
+      await expect(prisma.sponsoredTasting.update({
+        where: { id: draft.id },
+        data: { reviewStatus: "APPROVED", abacReference },
+      })).rejects.toThrow(/sponsored_tastings_approved_needs_abac_reference/);
+    }
+
+    const ids = sponsoredIds(await feedFor(await createUser()));
+    expect(ids).not.toContain(draft.id);
+  });
+
+  test("a new sponsored tasting starts inactive, so even approved copy waits to be switched on", async () => {
+    const bottle = await createBottle();
+    const created = await prisma.sponsoredTasting.create({
+      data: {
+        bottleId: bottle.id,
+        brandName: "Example Estate",
+        headline: "Taste the Coastal Shiraz",
+        targetRegions: [],
+        targetDrinkTypes: [],
+        reviewStatus: "APPROVED",
+        abacReference: "ABAC-2026-0002",
+      },
+    });
+
+    const ids = sponsoredIds(await feedFor(await createUser()));
+    expect(ids).not.toContain(created.id);
+  });
+});
+
+describe("sponsored points in the feed", () => {
+  test("a sponsored tasting offers a flat bonus, as bonusPoints, and no double points", async () => {
+    const tasting = await createSponsoredTasting();
+
+    const item = (await feedFor(await createUser())).find((i) => i.id === tasting.id);
+    expect(item.bonusPoints).toBe(10);
+    expect(item).not.toHaveProperty("doublePoints");
+  });
+});
+
+/**
+ * Play a game with `bottleId` to completion: the host, plus `joiners` (registered players who join
+ * by code) or, without joiners, one guest. Returns each player's final score by display name.
+ */
+async function playGame(host, bottleId, { joiners = [] } = {}) {
+  const hostToken = await api.login(host.email);
+  const created = await api.post("/games", {
+    bottleId,
+    multiplayerType: joiners.length ? "MULTI_DEVICE" : "PASS_THE_PHONE",
+    guestPlayerNames: joiners.length ? [] : ["Guesty"],
+  }, { token: hostToken });
+  expect(created.status).toBe(201);
+  const gameId = created.body.id;
+
+  for (const joiner of joiners) {
+    const joined = await api.post("/games/join", { gameCode: created.body.gameCode }, { token: await api.login(joiner.email) });
+    expect(joined.status).toBe(200);
+  }
+  expect((await api.post(`/games/${gameId}/start`, undefined, { token: hostToken })).status).toBe(200);
+  expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(200);
+
+  const results = await api.get(`/games/${gameId}/results`, { token: hostToken });
+  expect(results.status).toBe(200);
+  return Object.fromEntries(results.body.leaderboard.map((p) => [p.displayName, p.totalScore]));
+}
+
+describe("sponsored bonus points", () => {
+  test("a player's first completed game with a sponsored bottle earns the flat bonus", async () => {
+    const { bottleId } = await createSponsoredTasting();
+    const host = await createUser({ name: "Bonus Host" });
+
+    const scores = await playGame(host, bottleId);
+    expect(scores["Bonus Host"]).toBe(10);
+  });
+
+  test("a second completed game with the same sponsored bottle earns no second bonus", async () => {
+    const { bottleId } = await createSponsoredTasting();
+    const host = await createUser({ name: "Repeat Host" });
+
+    expect((await playGame(host, bottleId))["Repeat Host"]).toBe(10);
+    expect((await playGame(host, bottleId))["Repeat Host"]).toBe(0);
+  });
+
+  test("two players in one game each earn the bonus once, and a newcomer still earns theirs", async () => {
+    const { bottleId } = await createSponsoredTasting();
+    const host = await createUser({ name: "Pair Host" });
+    const friend = await createUser({ name: "Pair Friend" });
+    const newcomer = await createUser({ name: "Pair Newcomer" });
+
+    expect(await playGame(host, bottleId, { joiners: [friend] })).toEqual({ "Pair Host": 10, "Pair Friend": 10 });
+    expect(await playGame(host, bottleId, { joiners: [friend, newcomer] }))
+      .toEqual({ "Pair Host": 0, "Pair Friend": 0, "Pair Newcomer": 10 });
+  });
+
+  test("a bottle whose sponsored tasting is not live earns no bonus", async () => {
+    const draft = await createSponsoredTasting({ reviewStatus: "DRAFT", abacReference: null });
+    const inactive = await createSponsoredTasting({ isActive: false });
+    const ended = await createSponsoredTasting({ endDate: new Date(Date.now() - 60 * 1000) });
+    const notStarted = await createSponsoredTasting({ startDate: new Date(Date.now() + 60 * 60 * 1000) });
+    const host = await createUser({ name: "Unlive Host" });
+
+    for (const { bottleId } of [draft, inactive, ended, notStarted]) {
+      expect((await playGame(host, bottleId))["Unlive Host"]).toBe(0);
+    }
+  });
+
+  test("the feed offers no bonus on a bottle the player has already earned it for", async () => {
+    const tasting = await createSponsoredTasting();
+    const player = await createUser({ name: "Earned Player" });
+    const other = await createUser();
+    await playGame(player, tasting.bottleId);
+
+    expect((await feedFor(player)).find((i) => i.id === tasting.id).bonusPoints).toBe(0);
+    expect((await feedFor(other)).find((i) => i.id === tasting.id).bonusPoints).toBe(10);
+  });
+});
+
+describe("sponsored impressions", () => {
+  test("a feed counts an impression only for the sponsored tastings in its response", async () => {
+    // Target a region of this test's own, so only these tastings match the player
+    const region = `impressions-${Date.now()}`;
+    const player = await createUser();
+    await prisma.user.update({ where: { id: player.id }, data: { location: region } });
+    const matching = [];
+    for (let i = 0; i < 3; i += 1) matching.push(await createSponsoredTasting({ targetRegions: [region] }));
+    for (let i = 0; i < 4; i += 1) {
+      await prisma.discoveryFeedItem.create({ data: { title: `Trending ${region} ${i}`, priority: 1000 } });
+    }
+
+    // Four organic items, then one sponsored slot: three tastings match, one is returned
+    const token = await api.login(player.email);
+    const res = await api.get("/commerce/feed?limit=5", { token });
+    expect(res.status).toBe(200);
+    const shown = sponsoredIds(res.body.items);
+    expect(shown).toHaveLength(1);
+
+    const impressions = Object.fromEntries((await prisma.sponsoredTasting.findMany({
+      where: { id: { in: matching.map((t) => t.id) } },
+      select: { id: true, impressions: true },
+    })).map((t) => [t.id, t.impressions]));
+    expect(impressions).toEqual(Object.fromEntries(matching.map((t) => [t.id, shown.includes(t.id) ? 1 : 0])));
+  });
+});

@@ -167,6 +167,8 @@ test.each([
   ["a bare BSB holding a space", "payout failed: bsb=062 914", ["914"]],
   ["a bare password holding a space", "login failed: password=hunter2 hunter3", ["hunter3"]],
   ["a bare secret holding a space", "Onfido 401: client_secret=s3cr3t s4lt", ["s4lt"]],
+  ["a bare password holding a semicolon", "login failed: password=hun;ter2x", ["ter2x"]],
+  ["a bare password holding a closing parenthesis", "login failed: password=hun)ter2x", ["ter2x"]],
 ])("scrubbing removes %s from message text", (_shape, text, secrets) => {
   const { message } = scrubEvent({ message: text });
 
@@ -182,8 +184,15 @@ test.each([
   ["a closing brace", "{ name: Jane Doe } in club-77", "{ name: [Filtered]} in club-77"],
   ["a closing parenthesis", "(name=Jane Doe) in club-77", "(name=[Filtered]) in club-77"],
   ["the end of the line", "name=Jane Doe\nUnknown argument `nickname`.", "name=[Filtered]\nUnknown argument `nickname`."],
+  ["a semicolon straight after its first word", "name=Jane;club=club-77", "name=[Filtered];club=club-77"],
 ])("a bare name ends at %s, and the text after it stays", (_delimiter, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
+// A bare password reads its first word whole, then runs on as a name does
+test("a bare password ends at an ampersand, and the text after it stays", () => {
+  expect(scrubEvent({ message: "login failed: password=hun;ter2&next=/home" }).message)
+    .toBe("login failed: password=[Filtered]&next=/home");
 });
 
 // A token is one word, so the text after it stays
@@ -295,6 +304,7 @@ test.each([
   ["many escaped quotes in one quoted name", 'name: "' + '\\"'.repeat(LONG / 2) + '"'],
   ["many bare names, each running to the end of its line", "name=Jane Doe\n".repeat(LONG / 14)],
   ["many bare card numbers, each running to the end of its line", "cardNumber=4242 4242\n".repeat(LONG / 21)],
+  ["many bare passwords, each a word and then more to the end of its line", "password=hun;ter2 x\n".repeat(LONG / 20)],
   ["many addresses joined with no space between them", "a@b.co+".repeat(LONG / 7)],
 ])("scrubbing %s finishes well under a second", (_shape, text) => {
   const started = Date.now();

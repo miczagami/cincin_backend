@@ -126,17 +126,23 @@ const keyInText = (rules, bareValue) => new RegExp(
   String.raw`(["']?)\b(${rules.map(keyInTextPattern).join("|")})\1(\s*[:=](?!\s*(?:Bearer\s+)?${MARKER})\s*)(${VALUE_IN_TEXT}|${bareValue})`,
   "gi"
 );
+// A bare secret is one word
+const WORD = String.raw`[^\s,&}\]]+`;
 // A bare name, card number or password can hold spaces ("name=Jane Doe"), so it runs on to a
 // delimiter that plainly ends a value, or the end of the line: the rest of a sentence may go with
 // it, but never a surname or the rest of a card number
-const SPACED_IN_TEXT = keyInText([...PERSONAL_KEYS, ...NAME_KEYS, ...SPACED_SECRET_KEYS], String.raw`[^&,;})\n]+`);
-// A bare secret is one word
-const KEY_IN_TEXT = keyInText(SENSITIVE_KEYS, String.raw`[^\s,&}\]]+`);
+const SPACED = String.raw`[^&,;})\n]`;
+const SPACED_NAME_IN_TEXT = keyInText([...PERSONAL_KEYS, ...NAME_KEYS], `${SPACED}+`);
+// A password or other secret first reads one whole word, as a one-word secret would, so a ";" or
+// ")" inside it doesn't end it, then runs on to the same delimiters as a name
+const SPACED_SECRET_IN_TEXT = keyInText(SPACED_SECRET_KEYS, `${WORD}${SPACED}*`);
+const KEY_IN_TEXT = keyInText(SENSITIVE_KEYS, WORD);
 
 function scrubText(text) {
   const filterValue = (_m, quote, key, sep) => `${quote}${key}${quote}${sep}${FILTERED}`;
   // Values that can hold spaces first: read as one word, a name would leave its surname behind
-  let out = text.replace(SPACED_IN_TEXT, filterValue).replace(KEY_IN_TEXT, filterValue);
+  let out = text.replace(SPACED_NAME_IN_TEXT, filterValue).replace(SPACED_SECRET_IN_TEXT, filterValue)
+    .replace(KEY_IN_TEXT, filterValue);
   for (const [pattern, replacement] of TEXT_PATTERNS) out = out.replace(pattern, replacement);
   return out;
 }

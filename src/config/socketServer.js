@@ -400,6 +400,11 @@ async function handleHostEnd(socket, gameId) {
   if (!game || game.hostId !== socket.userId) {
     throw new AppError("Only the host can end the game", 403);
   }
+  // As over REST, a game that has ended (or expired, or was cancelled) can't be ended again. Over
+  // sockets the host can also end a game still in its lobby.
+  if (game.status !== "IN_PROGRESS" && game.status !== "LOBBY") {
+    throw new AppError("Game is not in progress", 400);
+  }
 
   if (!(await endGame(gameId, "HOST_ENDED", { userId: socket.userId }))) {
     return { success: false, error: "The game could not be ended. Please try again." };
@@ -547,7 +552,8 @@ async function revealRoundResults(gameId, roundNumber) {
 }
 
 /**
- * End the game and broadcast results. Resolves to whether the game ended.
+ * End the game and broadcast results. Resolves to whether the game has ended. Only the end that
+ * ended it broadcasts, so the room is told once.
  * gameService.endGame tries a failed end once more itself, and reports a fault after the end has
  * committed (recording palate stats) without passing it on, as the game has ended. If the end
  * still fails, the fault is reported (naming `userId`, the player whose event ended the game, if any), nobody is told the
@@ -556,13 +562,16 @@ async function revealRoundResults(gameId, roundNumber) {
 async function endGame(gameId, reason, { userId } = {}) {
   const gameService = require("../services/gameService");
 
+  let endedNow;
   try {
-    await gameService.endGame(gameId, reason, { userId });
+    ({ endedNow } = await gameService.completeGame(gameId, reason, { userId }));
   } catch (err) {
     console.error(`[WS] endGame failed, game ${gameId} left in progress: ${err.message}`);
     reportError(err, { userId, tags: { game_end: reason } });
     return false;
   }
+  // Another end completed the game meanwhile, and told the room
+  if (!endedNow) return true;
 
   const results = await gameService.getResults(gameId, null).catch(() => null);
 

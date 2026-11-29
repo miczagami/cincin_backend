@@ -372,6 +372,28 @@ describe("the host ending a game over sockets while the bonus write fails", () =
   });
 });
 
+describe("the host ending a game over sockets more than once", () => {
+  test("ends sent together end it once: the room is told once, and every end is answered", async () => {
+    const game = await startSocketGame("Triple");
+    try {
+      const friendEnds = recordEnds(game.friendSocket);
+
+      const acks = await Promise.all([1, 2, 3].map(() =>
+        game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId })));
+
+      // Each end either ended the game or found it already ended
+      for (const ack of acks) {
+        expect([{ success: true, ended: true }, { success: false, error: "Game is not in progress" }]).toContainEqual(ack);
+      }
+      await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
+      expect(friendEnds).toHaveLength(1);
+      expect(await game.scores()).toEqual({ "Triple Host": 10, "Triple Friend": 10 });
+    } finally {
+      game.close();
+    }
+  });
+});
+
 describe("the last player opting out over sockets while the bonus write fails", () => {
   test("a write that fails once is tried again, so the game ends with its bonus for everyone", async () => {
     const game = await startSocketGame("Fold");

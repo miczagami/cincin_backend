@@ -1003,6 +1003,14 @@ async function autoSkipTurn(gameId, hostId, { isGuest = false, guestPlayerId = n
  * whose action ended it, if any, names them on a fault that is reported.
  */
 async function endGame(gameId, reason, { userId } = {}) {
+  return (await completeGame(gameId, reason, { userId })).game;
+}
+
+/**
+ * End the game as endGame does. Resolves to { game, endedNow }: endedNow is whether this call ended
+ * it, so of several ends that ran together, only the one that ended the game says so.
+ */
+async function completeGame(gameId, reason, { userId } = {}) {
   // Only the call that actually completes the game records palate stats
   // (REST and socket paths can both try to end the same game). A game that was played is
   // completed first, so it's known whether this end finished a started game.
@@ -1075,7 +1083,7 @@ async function endGame(gameId, reason, { userId } = {}) {
     });
   }
 
-  return game;
+  return { game, endedNow: transitioned > 0 };
 }
 
 /** Add bonus points, [{ gamePlayerId, points }], to the players' scores. */
@@ -1503,6 +1511,7 @@ module.exports = {
   autoSkipTurn,
   hostEndGame,
   endGame,
+  completeGame,
   getResults,
   getResultsByShareToken,
   getGameHistory,

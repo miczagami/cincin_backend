@@ -153,8 +153,19 @@ test("a player who isn't the host ending the game is not reported", async () => 
   expect(await sentry.events()).toEqual([]);
 });
 
+// As over REST: only a game in progress (or, over sockets, one still in its lobby) can be ended
+test.each(["COMPLETED", "EXPIRED", "CANCELLED"])("the host ending a game that is %s is refused, and not reported", async (status) => {
+  prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id, status });
+
+  const ack = await emit("game:end", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: false, error: "Game is not in progress" });
+  expect(prisma.$transaction).not.toHaveBeenCalled();
+  expect(await sentry.events()).toEqual([]);
+});
+
 test("a fault that keeps the game from ending is reported once, tagged with why it ended and the host's ID", async () => {
-  prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id });
+  prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id, status: "IN_PROGRESS" });
   // A new error each try: Sentry drops a second report of the same error, which would hide one
   prisma.$transaction.mockImplementation(() => Promise.reject(new Error("Connection pool timed out")));
 
@@ -215,7 +226,7 @@ test("an end whose tries fail while another end completes the game is answered a
 });
 
 test("a fault that clears when the end is tried again is not reported", async () => {
-  prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id });
+  prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id, status: "IN_PROGRESS" });
   prisma.$transaction.mockRejectedValueOnce(new Error("Connection pool timed out")).mockResolvedValue(0);
 
   const ack = await emit("game:end", { gameId: "game-1" });

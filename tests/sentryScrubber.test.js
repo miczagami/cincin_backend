@@ -184,6 +184,25 @@ test.each([
   expect(message).toContain("[Filtered]");
 });
 
+// Command-line options and keys that start with a digit, as a failed command or a provider writes them
+test.each([
+  ["--password=hunter2", ["hunter2"]],
+  ["-password=hunter2", ["hunter2"]],
+  ["pg_dump --password=hunter2 failed", ["hunter2"]],
+  ["--token=abc123", ["abc123"]],
+  ["--api-key=abc123", ["abc123"]],
+  ["--name=Jane Doe", ["Jane", "Doe"]],
+  ["--card-number=4242 4242", ["4242"]],
+  ["[--pin=1234]", ["1234"]],
+  ["2fa_secret=abc123", ["abc123"]],
+  ["3ds_token=tok_abc", ["tok_abc"]],
+])("scrubbing removes the value in %s", (text, secrets) => {
+  const { message } = scrubEvent({ message: text });
+
+  for (const secret of secrets) expect(message).not.toContain(secret);
+  expect(message).toContain("[Filtered]");
+});
+
 // Phone, account and PIN keys as they are spelled in the wild, in text and under object keys. A key
 // written as two words apart is read as one ("Phone number" is phonenumber).
 const SPELLINGS = [
@@ -207,6 +226,40 @@ const SPELLINGS = [
   ["pin_no", "1234"],
   ["userPin", "1234"],
   ["PIN code", "1234"],
+  ["mobile_no", "+61 412 345 678"],
+  ["mobilenumber", "+61 412 345 678"],
+  ["contactmobile", "+61 412 345 678"],
+  ["homePhone", "+61 412 345 678"],
+  ["workPhone", "+61 412 345 678"],
+  ["guardianMobileNumber", "+61 412 345 678"],
+  ["pinnumber", "1234"],
+  ["pinno", "1234"],
+  ["userpin", "1234"],
+  ["loginPin", "1234"],
+  ["pin", "12 34"],
+  ["userPINCode", "1234"],
+  ["userPINNumber", "1234"],
+  ["account", "12 3456 7890"],
+  ["acct_no", "12 3456 7890"],
+  ["acctNumber", "12 3456 7890"],
+  ["savingsAccountNo", "12 3456 7890"],
+  ["playerName", "Jane Doe"],
+  ["guestName", "Jane Doe"],
+  ["guestPlayerNames", "Jane Doe"],
+  ["hostName", "Jane Doe"],
+  ["host_name", "Jane Doe"],
+  ["accountName", "Jane Doe"],
+  ["clubAccountName", "Jane Doe"],
+  ["hostNames", "Jane Doe"],
+  ["memberNames", "Jane Doe"],
+  ["nicknames", "Jane Doe"],
+  ["nickname", "Jane Doe"],
+  ["guestplayernames", "Jane Doe"],
+  ["passcode", "1234"],
+  ["userPasscode", "two words"],
+  ["otp", "123456"],
+  ["smsOtp", "123456"],
+  ["otp_code", "123456"],
 ];
 const lastPart = (value) => value.split(" ").at(-1);
 
@@ -222,11 +275,84 @@ test.each(SPELLINGS)("scrubbing removes a value under the object key %s", (key, 
   expect(JSON.stringify(scrubEvent({ extra: { [key]: value } }).extra)).not.toContain(lastPart(value));
 });
 
+// Keys that only look like a sensitive one keep their values, in text and under an object key, as
+// the app's own scrubber keeps them
+const KEPT_KEYS = ["mobileApp", "mobile_os", "phoneModel", "cellular", "telemetry", "spin", "spinner", "pinot", "accountType",
+  "fileName", "modelName", "eventName", "hotpot", "bottleNames"];
+
+test.each(KEPT_KEYS)("scrubbing keeps a value under %s, in text and under an object key", (key) => {
+  expect(scrubEvent({ message: `Render (${key}=on, attempt 2)` }).message).toBe(`Render (${key}=on, attempt 2)`);
+  expect(scrubEvent({ extra: { [key]: "on" } }).extra).toEqual({ [key]: "on" });
+});
+
+// Only a long key's end is split into words: the word that end cuts into is not read as a word
+test("a long key that only ends like a phone key keeps its value, wherever its end is cut", () => {
+  for (let apart = 1; apart < 100; apart += 1) {
+    const key = `microphone${"_".repeat(apart)}number`;
+    expect(scrubEvent({ extra: { [key]: "on" } }).extra).toEqual({ [key]: "on" });
+  }
+});
+
+test("keys that only start with mobile keep their values, and each other's", () => {
+  const text = "Startup (mobileApp=v2 mobile_os=iOS cellular=4g)";
+  expect(scrubEvent({ message: text }).message).toBe(text);
+});
+
+// A quoted key can be any number of words, run together as one key
+test.each([
+  ['payout failed: {"Bank Account Number": "12 3456 7890"}', ["3456", "7890"]],
+  ["SMS failed: { 'Mobile Phone Number': '+61 412 345 678' }", ["345 678"]],
+  ['card declined: {"user pin code": "1234"}', ["1234"]],
+  ['age check failed: {"date of birth": "12 April 1990"}', ["April", "1990"]],
+])("scrubbing removes the value under a quoted key of many words in %s", (text, secrets) => {
+  const { message } = scrubEvent({ message: text });
+
+  for (const secret of secrets) expect(message).not.toContain(secret);
+  expect(message).toContain("[Filtered]");
+});
+
+// Two words before a ":" are one key only when, run together, they are a key ("Phone number");
+// else the second word is the key, so a sensitive first word leaves ordinary text as it is
+test.each([
+  "Session expired: please sign in again",
+  "Password reset: link expired",
+  "Password policy: too short",
+  "Email delivery: failed",
+  "Token refresh: 401",
+  "Address lookup: no results",
+  "Card declined: insufficient funds",
+  "card game: poker",
+  "card type: visa",
+  "dob check: passed",
+])("scrubbing keeps %s", (text) => {
+  expect(scrubEvent({ message: text }).message).toBe(text);
+});
+
+// The keys of two words the app's scrubber knows, each read as one key
+test.each([
+  "phone number", "cell number", "cell no", "tel number", "tel no", "card number", "account number", "sort code",
+  "routing number", "birth date", "api key", "pin code", "pin no", "pin number", "mobile no", "mobile number",
+  "account no", "acct no", "otp code", "player name", "guest name", "host name", "account name", "member name",
+  "player names", "guest names",
+])("scrubbing removes the value after the key of two words %s", (key) => {
+  expect(scrubEvent({ message: `lookup failed: ${key}: X7Q9` }).message).toBe(`lookup failed: ${key}: [Filtered]`);
+});
+
+// Read as its second word, a key of two words is a name, so the name's value runs to its delimiter
+test("a key of two words whose second word is a name filters the whole name", () => {
+  expect(scrubEvent({ message: "session name: Jane Citizen, retrying" }).message).toBe("session name: [Filtered], retrying");
+});
+
 // Written with no separator, a number straight after its key is still the number
 test.each([
   ["an account number", "payout failed: account number 12 3456 7890 with no separator", "payout failed: account number [Filtered] with no separator"],
   ["a phone number", "SMS failed: Mobile Number +61 412 345 678 unreachable", "SMS failed: Mobile Number [Filtered] unreachable"],
   ["a number after a key of one word", "payout failed: accountNumber 12 3456 7890 now", "payout failed: accountNumber [Filtered] now"],
+  ["a number after phone", "SMS failed: phone 0412 345 678 unreachable", "SMS failed: phone [Filtered] unreachable"],
+  ["a number after tel", "SMS failed: tel +61 412 345 678 unreachable", "SMS failed: tel [Filtered] unreachable"],
+  ["a number after mobile", "SMS failed: Mobile 0412 345 678 unreachable", "SMS failed: Mobile [Filtered] unreachable"],
+  ["a number after mobile phone", "SMS failed: mobile phone 0412 345 678 unreachable", "SMS failed: mobile phone [Filtered] unreachable"],
+  ["a number after mobile no.", "SMS failed: mobile no. 0412 345 678 unreachable", "SMS failed: mobile no. [Filtered] unreachable"],
 ])("scrubbing removes %s written straight after its key, and keeps the text after it", (_kind, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
@@ -237,6 +363,8 @@ test.each([
   ["pinot", "pinot=Noir"],
   ["a word before a key", "the room 12 is free"],
   ["a user agent's version after a word", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"],
+  ["a phone's model number", "crash on iPhone 15 Pro"],
+  ["a version after a full stop", "upgraded to v. 18 today"],
 ])("scrubbing keeps %s", (_kind, text) => {
   expect(scrubEvent({ message: text }).message).toBe(text);
 });
@@ -282,10 +410,16 @@ test.each([
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
-// A token is one word, so the text after it stays
-test("a bare token ends at the first space, and the text after it stays", () => {
-  expect(scrubEvent({ message: "refresh failed: refresh_token=abc123 for user-7f3a" }).message)
-    .toBe("refresh failed: refresh_token=[Filtered] for user-7f3a");
+// A token or a one-time code is one word, so the text after it stays; digits in groups are one word
+test.each([
+  ["refresh failed: refresh_token=abc123 for user-7f3a", "refresh failed: refresh_token=[Filtered] for user-7f3a"],
+  ["Sign-in failed (otp=123456 expired)", "Sign-in failed (otp=[Filtered] expired)"],
+  ["Sign-in failed (otp=4242 4242 4242 4242 expired)", "Sign-in failed (otp=[Filtered] expired)"],
+  ["Sign-in failed: otp_code=123-456 for user-7f3a", "Sign-in failed: otp_code=[Filtered] for user-7f3a"],
+  ["refresh failed: token=12 ab", "refresh failed: token=[Filtered] ab"],
+  ["Sign-in failed (otp=12ab34 expired)", "Sign-in failed (otp=[Filtered] expired)"],
+])("a bare token ends at the first space, and the text after it stays: %s", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
 test("scrubbing removes names and document numbers held under object keys", () => {
@@ -341,6 +475,9 @@ test.each([
   ["a card number", "cardNumber=[Filtered]"],
   ["a number straight after its key", "account number [Filtered] with no separator"],
   ["a key of two words", "Phone number: [Filtered]"],
+  ["a command-line option", "pg_dump --password=[Filtered]"],
+  ["a key that starts with a digit", "2fa_secret=[Filtered]"],
+  ["a quoted key of many words", '{"Bank Account Number": [Filtered]}'],
 ])("scrubbing again keeps the marker left for %s", (_kind, text) => {
   expect(scrubEvent({ message: text }).message).toBe(text);
 });
@@ -404,6 +541,18 @@ test.each([
   ["many numbers that could follow a key with no separator", "phone 1 ".repeat(LONG / 8)],
   ["a long run of spaces after a word", "phone" + " ".repeat(LONG) + "x"],
   ["many hyphen-joined words before a separator", "a-".repeat(LONG / 2) + "key=1"],
+  ["a long run of dashes", "-".repeat(LONG) + "x"],
+  ["a long run of dashes before a key", "-".repeat(LONG) + "password=hunter2"],
+  ["a long run of digits", "1".repeat(LONG) + " x"],
+  ["a token of digits in many groups, ending in a letter", "otp=" + "1 ".repeat(LONG / 2) + "x"],
+  ["many tokens of digits in groups", "otp=1 2 3 x ".repeat(LONG / 12)],
+  ["many dashed options that aren't sensitive", "--x ".repeat(LONG / 4)],
+  ["many keys that start with a digit", "2x: ".repeat(LONG / 4)],
+  ["a long key that ends in a phone key's words", "a".repeat(LONG) + "_phone_number=1"],
+  ["many keys of words, none of them a phone key", "phone_x: ".repeat(LONG / 9)],
+  ["a quoted key of many words that is never closed", '"' + "Mobile ".repeat(LONG / 7)],
+  ["many quoted keys of many words, none closed", '"a b c d '.repeat(LONG / 9)],
+  ["a quoted key of very many words", '"' + "a ".repeat(LONG / 2) + 'b": 1'],
 ])("scrubbing %s finishes well under a second", (_shape, text) => {
   const started = Date.now();
   scrubEvent({ message: text });

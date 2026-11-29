@@ -837,8 +837,19 @@ async function everyoneOut(gameId) {
  * Advance the game — either to next turn (pass-the-phone) or next round.
  * Pass-the-phone: each player in order takes one turn per round.
  * When all players have had a turn, the round ends and a new round starts.
+ * Resolves to { result, endedNow, reason }: the answer (the next turn or round, or the game when
+ * advancing ended it), and whether this advance ended the game, and by what reason, so its caller
+ * can tell the room. A fault ending it is reported naming the host.
  */
 async function advanceRound(gameId, hostId) {
+  const advanced = await advanceGame(gameId, hostId);
+  if (!advanced.endBy) return { result: advanced, endedNow: false };
+  const { game, endedNow } = await endGameOnce(gameId, advanced.endBy, { userId: hostId });
+  return { result: game, endedNow, reason: advanced.endBy };
+}
+
+/** Advance the game, as advanceRound does, resolving to its answer, or to { endBy } to end it. */
+async function advanceGame(gameId, hostId) {
   const game = await prisma.game.findUnique({
     where: { id: gameId },
     include: {
@@ -861,9 +872,7 @@ async function advanceRound(gameId, hostId) {
     ...game.guestPlayers.map(g => ({ ...g, type: "guest" })),
   ].sort((a, b) => a.playerOrder - b.playerOrder);
 
-  if (await everyoneOut(gameId)) {
-    return (await endGameOnce(gameId, "ALL_OPTED_OUT")).game;
-  }
+  if (await everyoneOut(gameId)) return { endBy: "ALL_OPTED_OUT" };
 
   // Filter to active players only
   const activePlayers = allPlayers.filter(p => p.status === "ACTIVE");
@@ -901,15 +910,14 @@ async function advanceRound(gameId, hostId) {
 }
 
 /**
- * Internal: advance to next round, checking end conditions.
+ * Internal: advance to next round, checking end conditions. Resolves to the next round, or to
+ * { endBy } to end the game.
  */
 async function advanceToNextRound(game, activePlayers) {
   const nextRound = game.currentRound + 1;
 
   // Check max rounds (Section 4.8)
-  if (nextRound > game.maxRounds) {
-    return (await endGameOnce(game.id, "MAX_ROUNDS_REACHED")).game;
-  }
+  if (nextRound > game.maxRounds) return { endBy: "MAX_ROUNDS_REACHED" };
 
   // Check all notes claimed in competitive mode (Section 4.8)
   if (game.mode === "COMPETITIVE") {
@@ -920,9 +928,7 @@ async function advanceToNextRound(game, activePlayers) {
     const claimedGuest = await prisma.guestGuess.count({
       where: { isCorrect: true, round: { gameId: game.id } },
     });
-    if (claimedRegular + claimedGuest >= totalNotes) {
-      return (await endGameOnce(game.id, "ALL_NOTES_CLAIMED")).game;
-    }
+    if (claimedRegular + claimedGuest >= totalNotes) return { endBy: "ALL_NOTES_CLAIMED" };
   }
 
   // Reset to first active player for pass-the-phone
@@ -1012,12 +1018,6 @@ async function autoSkipTurn(gameId, hostId, { isGuest = false, guestPlayerId = n
 // another end of the same game is running waits for that one instead of running alongside it.
 // With more than one instance, ends would need a lock in the database instead.
 const endsRunning = new Map();
-// The games, by ID, whose last end failed, held in this process as above. A game leaves once an
-// end completes it.
-const gamesWhoseEndFailed = new Set();
-
-/** Whether the last end of the game failed, leaving it in progress until another end completes it. */
-const lastEndFailed = (gameId) => gamesWhoseEndFailed.has(gameId);
 
 /**
  * An end that waited on another end of the same game, which failed. That end's caller reports the
@@ -1050,12 +1050,7 @@ async function endGameOnce(gameId, reason, { userId } = {}) {
   const end = runEnd(gameId, reason, { userId });
   endsRunning.set(gameId, end);
   try {
-    const ended = await end;
-    gamesWhoseEndFailed.delete(gameId);
-    return ended;
-  } catch (err) {
-    gamesWhoseEndFailed.add(gameId);
-    throw err;
+    return await end;
   } finally {
     endsRunning.delete(gameId);
   }
@@ -1583,7 +1578,6 @@ module.exports = {
   autoSkipTurn,
   hostEndGame,
   endGameOnce,
-  lastEndFailed,
   getResults,
   getResultsByShareToken,
   getGameHistory,

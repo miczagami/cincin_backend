@@ -2,7 +2,9 @@
  * Smoke: the host disconnects from a multi-device game and doesn't come back in time, so the
  * server ends the game (#15). The reconnect window is shortened from 2 minutes.
  */
-const { startServer, client, createUser, connectSocket, emitAck, nextEvent, prisma } = require("./helpers");
+const {
+  startServer, client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, clearWriteFault, prisma,
+} = require("./helpers");
 
 let server;
 let api;
@@ -14,22 +16,8 @@ beforeAll(async () => {
 afterAll(() => server.close());
 
 // The database refuses to complete `gameId`, as a dropped connection would, until stopFailingEnds
-async function failEnds(gameId) {
-  await prisma.$executeRawUnsafe(`
-    CREATE OR REPLACE FUNCTION test_fail_game_end() RETURNS trigger AS $$
-    BEGIN
-      IF NEW.id = '${gameId}' AND NEW.status = 'COMPLETED' THEN
-        RAISE EXCEPTION 'game end failed';
-      END IF;
-      RETURN NEW;
-    END $$ LANGUAGE plpgsql`);
-  await prisma.$executeRawUnsafe(`CREATE TRIGGER test_fail_game_end BEFORE UPDATE ON games
-    FOR EACH ROW EXECUTE FUNCTION test_fail_game_end()`);
-}
-async function stopFailingEnds() {
-  await prisma.$executeRawUnsafe("DROP TRIGGER IF EXISTS test_fail_game_end ON games");
-  await prisma.$executeRawUnsafe("DROP FUNCTION IF EXISTS test_fail_game_end");
-}
+const failEnds = (gameId) => faultWrites({ write: "UPDATE ON games", where: `NEW.id = '${gameId}' AND NEW.status = 'COMPLETED'` });
+const stopFailingEnds = clearWriteFault;
 
 /** A started multi-device game with the host and a friend in its room over sockets. */
 async function startSocketGame() {
@@ -49,13 +37,6 @@ async function startSocketGame() {
   await emitAck(friendSocket, "game:join", { gameId });
   expect((await api.post(`/games/${gameId}/start`, undefined, { token: hostToken })).status).toBe(200);
   return { gameId, hostToken, hostSocket, friendSocket };
-}
-
-// Every `event` the socket receives from now on
-function record(socket, event) {
-  const received = [];
-  socket.on(event, (data) => received.push(data));
-  return received;
 }
 
 describe("the host gone from a game whose end then fails", () => {
@@ -88,5 +69,61 @@ describe("the host gone from a game whose end then fails", () => {
       await stopFailingEnds();
       sockets.forEach((s) => s.close());
     }
+  });
+});
+
+describe("coming back to a game whose end failed", () => {
+  const sockets = [];
+  afterEach(async () => {
+    await stopFailingEnds();
+    sockets.splice(0).forEach((s) => s.close());
+  });
+
+  // A player opens the game again on a new socket; resolves to the game:end-failed it is told
+  async function comeBack(token, gameId) {
+    const socket = await connectSocket(server.url, token);
+    sockets.push(socket);
+    const told = record(socket, "game:end-failed");
+    await socket.timeout(10000).emitWithAck("game:join", { gameId });
+    return told;
+  }
+
+  // The host's window passes, and the server's end of the game fails on both tries
+  async function hostGoneAndEndFailed() {
+    const game = await startSocketGame();
+    sockets.push(game.friendSocket);
+    await failEnds(game.gameId);
+    const roomToldEndFailed = nextEvent(game.friendSocket, "game:end-failed");
+    game.hostSocket.close();
+    await roomToldEndFailed;
+    return game;
+  }
+
+  test("after the host's own End failed, which was answered, the host is told nothing", async () => {
+    const { gameId, hostToken, hostSocket, friendSocket } = await startSocketGame();
+    sockets.push(hostSocket, friendSocket);
+    await failEnds(gameId);
+    expect(await hostSocket.timeout(10000).emitWithAck("game:end", { gameId })).toEqual({ success: false, error: expect.any(String) });
+
+    expect(await comeBack(hostToken, gameId)).toEqual([]);
+  });
+
+  test("someone who is not in the game is told nothing", async () => {
+    const { gameId } = await hostGoneAndEndFailed();
+    const stranger = await createUser({ name: "Nosy Stranger" });
+
+    expect(await comeBack(await api.login(stranger.email), gameId)).toEqual([]);
+  });
+
+  test("once the game has ended after all, nobody is told, even should it be in progress again", async () => {
+    const { gameId, hostToken } = await hostGoneAndEndFailed();
+    // An end committed though its answer was lost, so the server never saw it complete the game
+    await stopFailingEnds();
+    await prisma.game.update({ where: { id: gameId }, data: { status: "COMPLETED", endedAt: new Date() } });
+
+    expect(await comeBack(hostToken, gameId)).toEqual([]);
+    // Nothing is left to tell: the failed end was forgotten when the game was seen ended
+    await prisma.game.update({ where: { id: gameId }, data: { status: "IN_PROGRESS", endedAt: null } });
+    expect(await comeBack(hostToken, gameId)).toEqual([]);
   });
 });

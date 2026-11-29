@@ -4,7 +4,10 @@
  * There is no admin API for sponsored tastings yet, so the tests create and approve them in the
  * database, the way an operator does today.
  */
-const { startServer, client, createUser, connectSocket, emitAck, nextEvent, prisma } = require("./helpers");
+const {
+  startServer, client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, faultedWriteStarted, clearWriteFault,
+  prisma,
+} = require("./helpers");
 
 let server;
 let api;
@@ -163,40 +166,14 @@ async function playGame(host, bottleId, { joiners = [] } = {}) {
 // The database refuses the next `times` sponsored bonuses written for `bottleId` (every one, without
 // `times`), as a dropped connection would. With `afterSeconds`, each refusal comes that long after
 // the write, as a connection that times out, so ends sent together overlap.
-async function failBonusWrites(bottleId, { times, afterSeconds = 0 } = {}) {
-  await prisma.$executeRawUnsafe("CREATE SEQUENCE IF NOT EXISTS test_bonus_write_failures");
-  const counted = times === undefined ? "" : ` AND nextval('test_bonus_write_failures') <= ${Number(times)}`;
-  await prisma.$executeRawUnsafe(`
-    CREATE OR REPLACE FUNCTION test_fail_bonus_write() RETURNS trigger AS $$
-    BEGIN
-      IF NEW."bottleId" = '${bottleId}'${counted} THEN
-        PERFORM pg_sleep(${Number(afterSeconds)});
-        RAISE EXCEPTION 'bonus write failed';
-      END IF;
-      RETURN NEW;
-    END $$ LANGUAGE plpgsql`);
-  await prisma.$executeRawUnsafe(`CREATE TRIGGER test_fail_bonus_write BEFORE INSERT ON sponsored_bonuses
-    FOR EACH ROW EXECUTE FUNCTION test_fail_bonus_write()`);
-}
+const bonusWritesFor = (bottleId) => ({ write: "INSERT ON sponsored_bonuses", where: `NEW."bottleId" = '${bottleId}'` });
+const failBonusWrites = (bottleId, { times, afterSeconds } = {}) =>
+  faultWrites({ ...bonusWritesFor(bottleId), times, afterSeconds });
 // Each sponsored bonus written for `bottleId` takes `seconds` to write, as on a slow connection, so
 // an end that comes meanwhile overlaps the one writing it
-async function slowBonusWrites(bottleId, seconds) {
-  await prisma.$executeRawUnsafe(`
-    CREATE OR REPLACE FUNCTION test_fail_bonus_write() RETURNS trigger AS $$
-    BEGIN
-      IF NEW."bottleId" = '${bottleId}' THEN
-        PERFORM pg_sleep(${Number(seconds)});
-      END IF;
-      RETURN NEW;
-    END $$ LANGUAGE plpgsql`);
-  await prisma.$executeRawUnsafe(`CREATE TRIGGER test_fail_bonus_write BEFORE INSERT ON sponsored_bonuses
-    FOR EACH ROW EXECUTE FUNCTION test_fail_bonus_write()`);
-}
-async function stopFailingBonusWrites() {
-  await prisma.$executeRawUnsafe("DROP TRIGGER IF EXISTS test_fail_bonus_write ON sponsored_bonuses");
-  await prisma.$executeRawUnsafe("DROP FUNCTION IF EXISTS test_fail_bonus_write");
-  await prisma.$executeRawUnsafe("DROP SEQUENCE IF EXISTS test_bonus_write_failures");
-}
+const slowBonusWrites = (bottleId, seconds) =>
+  faultWrites({ ...bonusWritesFor(bottleId), afterSeconds: seconds, refuse: false });
+const stopFailingBonusWrites = clearWriteFault;
 
 describe("sponsored bonus points", () => {
   test("a player's first completed game with a sponsored bottle earns the flat bonus", async () => {
@@ -292,7 +269,7 @@ describe("sponsored bonus points", () => {
     await failBonusWrites(bottleId);
     try {
       expect((await api.post(`/games/${gameId}/opt-out`, {}, { token: hostToken })).status).toBe(200);
-      expect((await api.post(`/games/${gameId}/opt-out`, { isGuest: true, guestPlayerId: guest.id }, { token: hostToken })).status).toBe(500);
+      expect((await api.post(`/games/${gameId}/opt-out`, { isGuest: true, guestPlayerId: guest.id }, { token: hostToken })).status).toBe(200);
     } finally {
       await stopFailingBonusWrites();
     }
@@ -356,13 +333,6 @@ async function startSocketGame(names) {
   };
 }
 
-// Every game:ended (or other `event`) the socket receives from now on
-function recordEnds(socket, event = "game:ended") {
-  const ends = [];
-  socket.on(event, (data) => ends.push(data));
-  return ends;
-}
-
 describe("the host ending a game over sockets while the bonus write fails", () => {
   test("a write that fails once is tried again, so the game ends with its bonus for everyone", async () => {
     const game = await startSocketGame("Blip");
@@ -386,8 +356,8 @@ describe("the host ending a game over sockets while the bonus write fails", () =
     const game = await startSocketGame("Outage");
     try {
       await failBonusWrites(game.bottleId);
-      const friendEnds = recordEnds(game.friendSocket);
-      const friendEndFails = recordEnds(game.friendSocket, "game:end-failed");
+      const friendEnds = record(game.friendSocket, "game:ended");
+      const friendEndFails = record(game.friendSocket, "game:end-failed");
 
       const ack = await game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
 
@@ -416,7 +386,7 @@ describe("the host ending a game over sockets more than once", () => {
   test("ends sent together end it once: the room is told once, and every end is answered", async () => {
     const game = await startSocketGame("Triple");
     try {
-      const friendEnds = recordEnds(game.friendSocket);
+      const friendEnds = record(game.friendSocket, "game:ended");
 
       const acks = await Promise.all([1, 2, 3].map(() =>
         game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId })));
@@ -442,7 +412,7 @@ describe("ends of one game that come together while the bonus write fails", () =
     try {
       // Enough refusals for two ends' tries, and some of a third's
       await failBonusWrites(game.bottleId, { times: 5, afterSeconds: 0.3 });
-      const friendEnds = recordEnds(game.friendSocket);
+      const friendEnds = record(game.friendSocket, "game:ended");
 
       const acks = await Promise.all([1, 2, 3].map(() =>
         game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId })));
@@ -466,14 +436,13 @@ describe("ends of one game that come together while the bonus write fails", () =
     try {
       await emitAck(game.hostSocket, "game:opt-out", { gameId: game.gameId });
       await failBonusWrites(game.bottleId, { times: 3, afterSeconds: 0.3 });
-      const hostEnds = recordEnds(game.hostSocket);
-      const friendEnds = recordEnds(game.friendSocket);
-      const hostEndFails = [];
-      game.hostSocket.on("game:end-failed", (data) => hostEndFails.push(data));
+      const hostEnds = record(game.hostSocket, "game:ended");
+      const friendEnds = record(game.friendSocket, "game:ended");
+      const hostEndFails = record(game.hostSocket, "game:end-failed");
 
       // The friend opts out last, which ends the game, and the host presses End while it runs
       const optOutAcked = game.friendSocket.timeout(10000).emitWithAck("game:opt-out", { gameId: game.gameId });
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await faultedWriteStarted();
       const endAck = await game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
 
       expect(await optOutAcked).toMatchObject({ success: true, message: "Score locked" });
@@ -497,16 +466,15 @@ describe("ends of one game that come together while the bonus write fails", () =
 
 describe("the host ending a game over the API while another end is running", () => {
   const endOverApi = (game) => api.post(`/games/${game.gameId}/end`, undefined, { token: game.hostToken });
-  const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   test("a second End sent while the first is ending the game is answered with the ended game, and the room is told once", async () => {
     const game = await startSocketGame("Double");
     try {
       await slowBonusWrites(game.bottleId, 0.3);
-      const friendEnds = recordEnds(game.friendSocket);
+      const friendEnds = record(game.friendSocket, "game:ended");
 
       const first = endOverApi(game);
-      await later(100);
+      await faultedWriteStarted();
       const second = await endOverApi(game);
 
       expect((await first).status).toBe(200);
@@ -524,10 +492,10 @@ describe("the host ending a game over the API while another end is running", () 
     const game = await startSocketGame("Mixed");
     try {
       await slowBonusWrites(game.bottleId, 0.3);
-      const friendEnds = recordEnds(game.friendSocket);
+      const friendEnds = record(game.friendSocket, "game:ended");
 
       const socketEnd = game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
-      await later(100);
+      await faultedWriteStarted();
       const apiEnd = await endOverApi(game);
 
       expect(await socketEnd).toEqual({ success: true, ended: true });
@@ -546,7 +514,7 @@ describe("the host ending a game over the API while another end is running", () 
       await failBonusWrites(game.bottleId, { times: 2, afterSeconds: 0.3 });
 
       const socketEnd = game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
-      await later(100);
+      await faultedWriteStarted();
       const apiEnd = await endOverApi(game);
 
       expect(await socketEnd).toEqual({ success: false, error: expect.any(String) });
@@ -564,7 +532,7 @@ describe("the host ending a game over the API while another end is running", () 
     const game = await startSocketGame("Late");
     try {
       expect((await endOverApi(game)).status).toBe(200);
-      const friendEnds = recordEnds(game.friendSocket);
+      const friendEnds = record(game.friendSocket, "game:ended");
 
       const again = await endOverApi(game);
 
@@ -581,8 +549,8 @@ describe("the last player opting out over the API", () => {
   test("ends the game and tells the room once", async () => {
     const game = await startSocketGame("Exit");
     try {
-      const hostEnds = recordEnds(game.hostSocket);
-      const friendEnds = recordEnds(game.friendSocket);
+      const hostEnds = record(game.hostSocket, "game:ended");
+      const friendEnds = record(game.friendSocket, "game:ended");
       expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.hostToken })).status).toBe(200);
 
       expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.friendToken })).status).toBe(200);
@@ -598,15 +566,51 @@ describe("the last player opting out over the API", () => {
     }
   });
 
+  test("while the end keeps failing is answered with the locked score, and the room is told the end failed", async () => {
+    const game = await startSocketGame("Snag");
+    try {
+      expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.hostToken })).status).toBe(200);
+      await failBonusWrites(game.bottleId);
+      const hostEnds = record(game.hostSocket, "game:ended");
+      const hostEndFails = record(game.hostSocket, "game:end-failed");
+
+      const optOut = await api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.friendToken });
+
+      // The opt-out was saved, whatever became of the end
+      expect(optOut).toEqual({ status: 200, body: { message: "Score locked", finalScore: 0 } });
+      await emitAck(game.hostSocket, "game:ping", { gameId: game.gameId });
+      // So the app can offer the host End Game, as when the last opt-out comes over a socket
+      expect(hostEndFails).toEqual([{ gameId: game.gameId, error: expect.any(String) }]);
+      expect(hostEnds).toEqual([]);
+      expect(await game.status()).toBe("IN_PROGRESS");
+
+      // A player who comes back is told too
+      const back = await connectSocket(server.url, game.friendToken);
+      try {
+        const told = record(back, "game:end-failed");
+        await back.timeout(10000).emitWithAck("game:join", { gameId: game.gameId });
+        expect(told).toEqual([{ gameId: game.gameId, error: expect.any(String) }]);
+      } finally {
+        back.close();
+      }
+
+      await stopFailingBonusWrites();
+      expect((await api.post(`/games/${game.gameId}/end`, undefined, { token: game.hostToken })).status).toBe(200);
+    } finally {
+      await stopFailingBonusWrites();
+      game.close();
+    }
+  });
+
   test("while the host's End is ending the game tells the room nothing more", async () => {
     const game = await startSocketGame("Overlap");
     try {
       expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.hostToken })).status).toBe(200);
       await slowBonusWrites(game.bottleId, 0.3);
-      const friendEnds = recordEnds(game.friendSocket);
+      const friendEnds = record(game.friendSocket, "game:ended");
 
       const hostEnd = game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await faultedWriteStarted();
       expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.friendToken })).status).toBe(200);
 
       expect(await hostEnd).toEqual({ success: true, ended: true });
@@ -614,6 +618,52 @@ describe("the last player opting out over the API", () => {
       expect(friendEnds).toEqual([expect.objectContaining({ reason: "HOST_ENDED" })]);
     } finally {
       await stopFailingBonusWrites();
+      game.close();
+    }
+  });
+});
+
+describe("the host advancing a game over the API", () => {
+  const advance = (game) => api.post(`/games/${game.gameId}/advance`, undefined, { token: game.hostToken });
+
+  test("that everyone opted out of while its end failed ends it, and tells the room once", async () => {
+    const game = await startSocketGame("Nudge");
+    try {
+      await failBonusWrites(game.bottleId);
+      for (const token of [game.hostToken, game.friendToken]) {
+        expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token })).status).toBe(200);
+      }
+      await stopFailingBonusWrites();
+      const friendEnds = record(game.friendSocket, "game:ended");
+
+      const advanced = await advance(game);
+
+      expect(advanced.status).toBe(200);
+      expect(advanced.body).toMatchObject({ id: game.gameId, status: "COMPLETED", endReason: "ALL_OPTED_OUT" });
+      await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
+      expect(friendEnds).toEqual([expect.objectContaining({ gameId: game.gameId, reason: "ALL_OPTED_OUT" })]);
+    } finally {
+      await stopFailingBonusWrites();
+      game.close();
+    }
+  });
+
+  test.each([
+    ["past its last round", { maxRounds: 1 }, "MAX_ROUNDS_REACHED"],
+    // The sponsored bottle has no tasting notes, so in a competitive game they are all claimed
+    ["with every note claimed in a competitive game", { mode: "COMPETITIVE" }, "ALL_NOTES_CLAIMED"],
+  ])("%s ends it, and tells the room once", async (_when, data, reason) => {
+    const game = await startSocketGame("Final");
+    try {
+      await prisma.game.update({ where: { id: game.gameId }, data });
+      const friendEnds = record(game.friendSocket, "game:ended");
+
+      const advanced = await advance(game);
+
+      expect(advanced.body).toMatchObject({ id: game.gameId, status: "COMPLETED", endReason: reason });
+      await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
+      expect(friendEnds).toEqual([expect.objectContaining({ gameId: game.gameId, reason })]);
+    } finally {
       game.close();
     }
   });
@@ -642,7 +692,7 @@ describe("the last player opting out over sockets while the bonus write fails", 
     const game = await startSocketGame("Stall");
     try {
       await failBonusWrites(game.bottleId);
-      const hostEnds = recordEnds(game.hostSocket);
+      const hostEnds = record(game.hostSocket, "game:ended");
       await emitAck(game.hostSocket, "game:opt-out", { gameId: game.gameId });
       const hostSeesEndFail = nextEvent(game.hostSocket, "game:end-failed");
 

@@ -458,6 +458,31 @@ test.each([
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
+// A key of up to five words before its separator, one of them in brackets, is sensitive when any
+// word is, or any two words side by side run together
+test.each([
+  ["Your password is: hunter2", ["hunter2"]],
+  ["password was: hunter2", ["hunter2"]],
+  ["Card holder: Jane Citizen", ["Jane"]],
+  ["Invalid phone format: 0412 345 678", ["345"]],
+  ["Username taken: janecitizen", ["janecitizen"]],
+  ["Password attempt: hunter2", ["hunter2"]],
+  ["Token value: abc123", ["abc123"]],
+  ["Password for jane@x.com: hunter2", ["hunter2", "jane"]],
+  ["Password (old): hunter2", ["hunter2"]],
+  ["Name of guest: Jane", ["Jane"]],
+  ["Error in name field: Jane", ["Jane"]],
+  ["Guest name already taken: Jane", ["Jane"]],
+  ["The first user name given here: Jane", ["Jane"]],
+  ["Password for the old user: hunter2", ["hunter2"]],
+  ["The sort code we got: 12 34 56", ["34 56"]],
+])("scrubbing removes the value after a key of many words: %s", (text, secrets) => {
+  const { message } = scrubEvent({ message: text });
+
+  for (const secret of secrets) expect(message).not.toContain(secret);
+  expect(message).toContain("[Filtered]");
+});
+
 // Words before a ":" are a key when any of them, or all of them run together, is a key, so a
 // label whose first word is one goes ("Password reset: ..."), as a "card holder: ..." would
 test.each([
@@ -817,6 +842,9 @@ test.each([
   ["a long dotted path", (n) => "a.".repeat(n / 2) + "name=x"],
   ["many keys in dotted paths", (n) => "card.number=1 ".repeat(n / 14)],
   ["many keys after a dot, none sensitive", (n) => "a.b=1 ".repeat(n / 6)],
+  ["many words, none of them a key", (n) => "ab cd ef gh ".repeat(n / 12)],
+  ["many words in brackets", (n) => "(ab) ".repeat(n / 5)],
+  ["many brackets never closed after a word", (n) => "ab (cd ".repeat(n / 7)],
 ])("scrubbing %s takes time in proportion to its length", (_shape, textOf) => {
   // The quickest of two scrubs, so a pause of the event loop elsewhere in the suite counts once
   const timeOf = (text) => Math.min(...[1, 2].map(() => {

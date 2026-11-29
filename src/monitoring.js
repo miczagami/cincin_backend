@@ -135,7 +135,8 @@ const TEXT_PATTERNS = [
 
 // Keys inside text: JSON, JS object literals (Prisma echoes its arguments), key=value and
 // command-line options ("--password=..."). A key is a word, which can start with a digit
-// ("2fa_secret"), or two or three words apart ("Phone number", "account  no", "user PIN num"), or in
+// ("2fa_secret"), or up to five words apart, one of them in brackets ("Phone number", "account  no",
+// "user PIN num", "Password (old)", "Guest name already taken"), or in
 // quotes any number of words ("Bank Account Number"), or in brackets ("[password]="), joined with
 // "_" or "-" as it likes, then ":" or "=". It starts only where a run of word characters and "-" starts, after
 // any "-" that start the run, so a long run is read once, not once from every position in it, and a
@@ -143,7 +144,7 @@ const TEXT_PATTERNS = [
 // straight after a space ("account number 12 3456").
 const KEY_WORD = String.raw`\w[\w-]*`;
 // A word that starts like an IBAN ("DE89") is a value, not a key's word
-const NEXT_WORD = String.raw`[ \t]+(?![A-Za-z]{2}\d{2})[A-Za-z_][\w-]*`;
+const NEXT_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2})[A-Za-z_][\w-]*|\([\w -]{1,32}\))`;
 // An index or a key in brackets after a key, as a query string or a flattened object writes it
 // ("guestPlayerNames[]=", "names.1:", "name[first]=", "user[phone]="). A key can start after a
 // dot ("card.number", "user.2fa_secret"), the path before it read with it (parentPath), but not at
@@ -159,13 +160,14 @@ const QUOTE = String.raw`\\?["'\`]`;
 // The value's opening quote is not read with the key, so a quoted key straight after a key that
 // isn't sensitive ('Unknown arg: "name": ...') is read from its own quote
 const KEY_IN_TEXT = new RegExp(
-  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_WORD})*)(${QUOTED_INDEX})\1|\[-*(${KEY_WORD}(?:${NEXT_WORD}){0,2})\]|` +
-  String.raw`(?<![\w-])(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,2})(${INDEX}))` +
+  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_WORD})*)(${QUOTED_INDEX})\1|\[-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})\]|` +
+  String.raw`(?<![\w-])(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +
   String.raw`(?:\s*[:=][^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+)(?=${NUMBER_STARTS}))`, "g");
 /**
- * The keys a key written in text can be: its words run together ("Phone number", "PIN num",
- * "Customer Phone Number Here"), each word alone ("failed name=...", "{"name of guest": ...}"), its
- * last word from one of its last few "-" on ("x-name" is a name), and the keys in brackets after it
+ * The keys a key written in text can be: each word alone ("failed name=...", "{"name of guest":
+ * ...}", "Customer Phone Number Here"), each two words side by side run together ("Phone number",
+ * "sort code", "cell no"), its last word from one of its last few "-" on ("x-name" is a name), and
+ * the keys in brackets after it
  * ("user[phone]"). A fixed few for each word, so a long run of "-" joined words is read a fixed
  * number of times. A label whose first word is a key goes too ("Password reset: link expired"), as
  * would a "card holder: Jane Citizen". `lastTwoWords`: the key whose end tells a code or a key, and
@@ -177,9 +179,10 @@ function keysWritten(written, index) {
   const inBrackets = index.match(/[A-Za-z_][\w-]*/g) ?? [];
   const parts = words.at(-1).split("-");
   const lastParts = parts.map((_, i) => (i === 0 || i >= parts.length - 3 ? parts.slice(i).join("-") : "")).filter(Boolean);
-  // A word that only looks like a key is no part of one run together with others ("v2 mobile_os=")
-  const joined = words.map((word) => (NOT_KEYS.has(normaliseKey(word)) ? "|" : word)).join("");
-  return { keys: [...new Set([joined, ...words, ...lastParts, ...inBrackets])], lastTwoWords: words.slice(-2).join("") };
+  // A word that only looks like a key is no part of one run together with another ("v2 mobile_os=")
+  const own = words.map((word) => (NOT_KEYS.has(normaliseKey(word)) ? "|" : word));
+  const pairs = own.slice(1).map((word, i) => own[i] + word);
+  return { keys: [...new Set([...words, ...pairs, ...lastParts, ...inBrackets])], lastTwoWords: words.slice(-2).join("") };
 }
 
 // Where a value written in text ends can't be told from the text (a name can hold brackets, commas

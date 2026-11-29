@@ -181,6 +181,26 @@ test("only the season's approved, finished games count towards Steady Palate", a
   expect(ended.body.awards.steadyPalate).toMatchObject({ userId: steady.id });
 });
 
+test("a tie on average for Sharpest Palate goes by name, not by who played more", async () => {
+  const club = await clubWithSeason();
+  await memberWithGames(club, "Zed Taster", [40, 60, 40, 60]); // the same average of 50, from more games and points
+  const anna = await memberWithGames(club, "Anna Taster", [50, 50]);
+
+  const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.body.awards.sharpestPalate).toEqual({ userId: anna.id, displayName: "Anna Taster", value: 50 });
+});
+
+test("a tie on average for Sharpest Palate doesn't go to whoever played fewer games either", async () => {
+  const club = await clubWithSeason();
+  await memberWithGames(club, "Zed Taster", [50, 50]);
+  const anna = await memberWithGames(club, "Anna Taster", [40, 60, 40, 60]);
+
+  const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.body.awards.sharpestPalate).toMatchObject({ userId: anna.id });
+});
+
 test("the rename migration stores an earlier season's Iron Stomach award as Steady Palate", async () => {
   const winner = { userId: host.id, displayName: "Test Host", value: 210 };
   const mostGames = { userId: host.id, displayName: "Test Host", value: 7 };

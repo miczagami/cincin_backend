@@ -32,6 +32,13 @@ async function endSeasonWithAwards({ seasonId }, awards) {
   await prisma.season.update({ where: { id: seasonId }, data: { status: "ENDED", endDate: new Date(), awards } });
 }
 
+/** The awards season history sends for a new club's season that ended with these awards stored. */
+async function historyAwards(awards) {
+  const club = await clubWithSeason();
+  await endSeasonWithAwards(club, awards);
+  return (await api.get(`/clubs/${club.clubId}/seasons`, { token: hostToken })).body[0].awards;
+}
+
 /** Club games the player played, one per score: approved and finished this season unless `game` says otherwise. */
 async function playGames({ clubId }, player, scores, game = {}) {
   const games = [];
@@ -205,44 +212,30 @@ test("the rename migration stores an earlier season's Iron Stomach award as Stea
 
 test("a season that ended with an Iron Stomach award after the rename migration ran still reads as Steady Palate", async () => {
   // While a deploy is under way, the old API can still end a season after the migration has run
-  const club = await clubWithSeason();
   const winner = { userId: host.id, displayName: "Test Host", value: 210 };
-  await endSeasonWithAwards(club, { champion: winner, ironStomach: { userId: host.id, displayName: "Test Host", value: 7 } });
 
-  const history = await api.get(`/clubs/${club.clubId}/seasons`, { token: hostToken });
+  const awards = await historyAwards({ champion: winner, ironStomach: { userId: host.id, displayName: "Test Host", value: 7 } });
 
-  expect(history.body[0].awards).toEqual({ champion: winner, steadyPalate: { userId: host.id, displayName: "Test Host" } });
+  expect(awards).toEqual({ champion: winner, steadyPalate: { userId: host.id, displayName: "Test Host" } });
 });
 
 test("season history leaves awards without an Iron Stomach award as they are", async () => {
-  const club = await clubWithSeason();
   const winner = { userId: host.id, displayName: "Test Host", value: 210 };
-  await endSeasonWithAwards(club, { champion: winner });
 
-  const history = await api.get(`/clubs/${club.clubId}/seasons`, { token: hostToken });
-
-  expect(history.body[0].awards).toEqual({ champion: winner });
+  expect(await historyAwards({ champion: winner })).toEqual({ champion: winner });
 });
 
 test("season history drops an Iron Stomach key that holds no award", async () => {
   const winner = { userId: host.id, displayName: "Test Host", value: 210 };
   const seasons = [];
-  for (const ironStomach of [null, "most games", ["Test Host"]]) {
-    const club = await clubWithSeason();
-    await endSeasonWithAwards(club, { champion: winner, ironStomach });
-    seasons.push((await api.get(`/clubs/${club.clubId}/seasons`, { token: hostToken })).body[0].awards);
-  }
+  for (const ironStomach of [null, "most games", ["Test Host"]]) seasons.push(await historyAwards({ champion: winner, ironStomach }));
 
   expect(seasons).toEqual([{ champion: winner }, { champion: winner }, { champion: winner }]);
 });
 
 test("season history passes on an awards column that isn't an object as it is", async () => {
   const sent = [];
-  for (const awards of [["ironStomach"], "most games", 7]) {
-    const club = await clubWithSeason();
-    await endSeasonWithAwards(club, awards);
-    sent.push((await api.get(`/clubs/${club.clubId}/seasons`, { token: hostToken })).body[0].awards);
-  }
+  for (const awards of [["ironStomach"], "most games", 7]) sent.push(await historyAwards(awards));
 
   expect(sent).toEqual([["ironStomach"], "most games", 7]);
 });

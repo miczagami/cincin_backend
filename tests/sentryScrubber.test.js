@@ -130,6 +130,7 @@ test.each([
   ["an invalid date Prisma echoes", 'dateOfBirth: new Date("Invalid Date")', ["Invalid Date"]],
   ["a name under a plain name key", 'data: { name: "Alice Smith" }', ["Alice Smith"]],
   ["guest names in a list", 'guestPlayerNames: ["Bob Jones", "Carol"]', ["Bob Jones", "Carol"]],
+  ["a single guest or player name", 'guestName: "Dave Grey", player_name=Erin', ["Dave Grey", "Erin"]],
   ["a bearer token after a colon", "Authorization: Bearer abcdef123456", ["abcdef123456"]],
   ["a bearer token after an equals sign", "authorization=Bearer abcdef123456", ["abcdef123456"]],
   ["Onfido document numbers", '{"document_numbers":[{"type":"passport","value":"PA1234567"}]}', ["PA1234567"]],
@@ -138,6 +139,38 @@ test.each([
 
   for (const secret of secrets) expect(message).not.toContain(secret);
   expect(message).toContain("[Filtered]");
+});
+
+test("scrubbing removes names and document numbers held under object keys", () => {
+  const { extra } = scrubEvent({
+    extra: {
+      onfido: { document_numbers: [{ type: "passport", value: "PA1234567" }] },
+      game: { guestPlayerNames: ["Bob Jones"], name: "Alice Smith", playerName: "Carol", guestName: "Dave" },
+    },
+  });
+
+  const json = JSON.stringify(extra);
+  for (const secret of ["PA1234567", "Bob Jones", "Alice Smith", "Carol", "Dave"]) expect(json).not.toContain(secret);
+});
+
+test.each([
+  ["an address object in a provider's error body", 'Onfido 422: {"applicant":{"address":{"street":"12 Vine St","postcode":"2000"}}}', ["Vine St", "2000"]],
+  ["a date filter Prisma echoes", 'where: { dateOfBirth: { lt: new Date("1990-01-01T00:00:00.000Z") } }', ["1990-01-01"]],
+])("scrubbing removes the inner values of %s", (_shape, text, secrets) => {
+  const { message } = scrubEvent({ message: text });
+
+  for (const secret of secrets) expect(message).not.toContain(secret);
+});
+
+test("scrubbing keeps the names Sentry itself records about the runtime and SDK", () => {
+  const event = scrubEvent({
+    contexts: { runtime: { name: "node" }, os: { name: "Linux" } },
+    sdk: { name: "sentry.javascript.node", packages: [{ name: "npm:@sentry/node" }] },
+  });
+
+  expect(event.contexts).toEqual({ runtime: { name: "node" }, os: { name: "Linux" } });
+  expect(event.sdk.name).toBe("sentry.javascript.node");
+  expect(event.sdk.packages[0].name).toBe("npm:@sentry/node");
 });
 
 test("scrubbing drops console breadcrumbs, which can carry log lines about players", () => {

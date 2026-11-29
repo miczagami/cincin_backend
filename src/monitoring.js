@@ -52,20 +52,28 @@ const SENSITIVE_KEYS = new Set([
   "stripesignature", "xsha2signature", "apikey", "secret",
   // Provider payloads: Onfido applicants, documents and reports; Stripe customers and raw errors
   "applicant", "applicants", "document", "documents", "report", "reports", "breakdown", "properties",
-  "idnumbers", "raw", "payload", "customeremail", "customername", "customerdetails", "billingdetails",
+  "idnumbers", "documentnumbers", "raw", "payload", "customeremail", "customername", "customerdetails", "billingdetails",
   "shipping", "shippingdetails", "receiptemail", "paymentmethoddetails", "card",
 ]);
 const SENSITIVE_KEY_SUFFIXES = ["token", "password", "secret"];
+// People's names: name, playerName, guestName, guestPlayerNames. Not applied where Sentry itself
+// records names (contexts, sdk, modules), which are runtime, OS and package names.
+// Suffixes are listed in full, so a frame's "filename" or a model's "modelName" stays readable.
+const NAME_KEYS = new Set(["name", "names"]);
+const NAME_KEY_SUFFIXES = ["playername", "playernames", "guestname", "guestnames", "membername", "membernames"];
 const normaliseKey = (key) => key.toLowerCase().replace(/[-_]/g, "");
-const isSensitiveKey = (key) => {
+const isSensitiveKey = (key, { names = true } = {}) => {
   const k = normaliseKey(key);
-  return SENSITIVE_KEYS.has(k) || SENSITIVE_KEY_SUFFIXES.some((suffix) => k.endsWith(suffix));
+  return SENSITIVE_KEYS.has(k)
+    || SENSITIVE_KEY_SUFFIXES.some((suffix) => k.endsWith(suffix))
+    || (names && (NAME_KEYS.has(k) || NAME_KEY_SUFFIXES.some((suffix) => k.endsWith(suffix))));
 };
 
 // The same keys written inside text: JSON, JS object literals (Prisma echoes its arguments) and key=value.
-// A value is a quoted string, a Date as Prisma prints it, a list, a "Bearer <token>", or a bare word.
+// A value is a quoted string, a Date as Prisma prints it, an object (one level of nesting inside),
+// a list, a "Bearer <token>", or a bare word.
 const KEY_IN_TEXT = new RegExp(
-  String.raw`(["']?)\b(email|password\w*|name|\w*names|display_?name|first_?name|last_?name|full_?name|user_?name|dob|date_?of_?birth|birth_?date|phone|address|authorization|document_?numbers|id_?numbers|\w*token|\w*secret)\1(\s*[:=]\s*)("[^"]*"|'[^']*'|(?:new\s+)?Date\([^)]*\)|\[[^\]]*\]|Bearer\s+[^\s,&}\]]+|[^\s,&}\]]+)`,
+  String.raw`(["']?)\b(email|password\w*|name|\w*names|\w*(?:player|guest|member)_?name|display_?name|first_?name|last_?name|full_?name|user_?name|dob|date_?of_?birth|birth_?date|phone|address|authorization|document_?numbers|id_?numbers|\w*token|\w*secret)\1(\s*[:=]\s*)("[^"]*"|'[^']*'|(?:new\s+)?Date\([^)]*\)|\{(?:[^{}]|\{[^{}]*\})*\}|\[[^\]]*\]|Bearer\s+[^\s,&}\]]+|[^\s,&}\]]+)`,
   "gi"
 );
 const TEXT_PATTERNS = [
@@ -81,15 +89,18 @@ function scrubText(text) {
   return out;
 }
 
-function scrubValue(value) {
+function scrubValue(value, keyRules) {
   if (typeof value === "string") return scrubText(value);
-  if (Array.isArray(value)) return value.map(scrubValue);
+  if (Array.isArray(value)) return value.map((inner) => scrubValue(inner, keyRules));
   if (value && typeof value === "object") {
     return Object.fromEntries(Object.entries(value).map(([key, inner]) =>
-      [key, isSensitiveKey(key) ? FILTERED : scrubValue(inner)]));
+      [key, isSensitiveKey(key, keyRules) ? FILTERED : scrubValue(inner, keyRules)]));
   }
   return value;
 }
+
+// Where Sentry records its own names (runtime, OS, SDK and package names)
+const SENTRY_OWN_PARTS = ["contexts", "sdk", "modules"];
 
 const withoutQuery = (url) => (typeof url === "string" ? url.split(/[?#]/)[0] : url);
 const KEPT_REQUEST_HEADERS = new Set(["user-agent", "content-type", "content-length"]);
@@ -117,7 +128,13 @@ function scrubEvent(event) {
       .map((crumb) => (crumb.data?.url ? { ...crumb, data: { ...crumb.data, url: withoutQuery(crumb.data.url) } } : crumb));
   }
 
-  return scrubValue(event);
+  const scrubbed = scrubValue(
+    Object.fromEntries(Object.entries(event).filter(([part]) => !SENTRY_OWN_PARTS.includes(part))),
+  );
+  for (const part of SENTRY_OWN_PARTS) {
+    if (part in event) scrubbed[part] = scrubValue(event[part], { names: false });
+  }
+  return scrubbed;
 }
 
 // ─── Reporting ───

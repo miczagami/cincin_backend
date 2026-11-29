@@ -1164,16 +1164,35 @@ async function hostEndGame(gameId, hostId) {
   if (game.hostId !== hostId) throw new AppError("Only the host can end the game", 403);
   if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
 
-  const { game: ended, endedNow, waited } = await endGameOnce(gameId, "HOST_ENDED", { userId: hostId });
+  // A failed end reaches the error handler, which reports it tagged as the socket's ends are
+  const { game: ended, endedNow, waited } = await endGameOnce(gameId, "HOST_ENDED", { userId: hostId })
+    .catch((err) => { throw Object.assign(err, { reportTags: { game_end: "HOST_ENDED" } }); });
   if (!endedNow && !waited) throw new AppError("Game is not in progress", 400);
   return { game: ended, endedNow };
 }
 
 /**
- * Get full game results (Section 4.10).
+ * Get full game results (Section 4.10), for `userId`, a player or the host.
  * Includes tasting note reveal, per-player breakdown, and comparison overlay.
  */
 async function getResults(gameId, userId) {
+  const game = await findResultsGame(gameId);
+
+  // Allow access for players, guests (via host), and via share token
+  const isPlayer = game.players.some(p => p.userId === userId);
+  const isHost = game.hostId === userId;
+  if (!isPlayer && !isHost) throw new AppError("You are not in this game", 403);
+
+  return resultsOf(game);
+}
+
+/** A game's results, as everyone in it is shown them, with no viewer to check: for its room. */
+async function getGameResults(gameId) {
+  return resultsOf(await findResultsGame(gameId));
+}
+
+/** The game, as its results are built from: its bottle, and its players and guests with their guesses. */
+async function findResultsGame(gameId) {
   const game = await prisma.game.findUnique({
     where: { id: gameId },
     include: {
@@ -1209,12 +1228,11 @@ async function getResults(gameId, userId) {
   });
 
   if (!game) throw new AppError("Game not found", 404);
+  return game;
+}
 
-  // Allow access for players, guests (via host), and via share token
-  const isPlayer = game.players.some(p => p.userId === userId);
-  const isHost = game.hostId === userId;
-  if (!isPlayer && !isHost) throw new AppError("You are not in this game", 403);
-
+/** A game's results, from findResultsGame's game. The same for everyone shown them. */
+function resultsOf(game) {
   // Build note reveal
   const allGuesses = [
     ...game.players.flatMap(p => p.guesses),
@@ -1579,6 +1597,7 @@ module.exports = {
   hostEndGame,
   endGameOnce,
   getResults,
+  getGameResults,
   getResultsByShareToken,
   getGameHistory,
   queueOfflineGame,

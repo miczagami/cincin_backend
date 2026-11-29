@@ -616,7 +616,8 @@ async function announceEnded(gameId, reason) {
   gamesToldEndFailed.delete(gameId);
   if (!io) return;
   const gameService = require("../services/gameService");
-  const results = await gameService.getResults(gameId, null).catch(() => null);
+  // The results are part of the news, not the news: a fault reading them still tells the room
+  const results = await gameService.getGameResults(gameId).catch(() => null);
   io.to(`game:${gameId}`).emit("game:ended", { gameId, reason, results });
   gameRooms.delete(gameId);
 }

@@ -113,3 +113,19 @@ test("an end that fails after the last player opts out is reported once, and the
     user: { id: HOST.id },
   });
 });
+
+// As an end over a socket or the last opt-out is reported, so a failed end is found by its tag
+test("a host's End that fails is reported with the end's reason and the host's ID", async () => {
+  prisma.game.findUnique.mockResolvedValue(GAME); // still in progress after the end failed
+  prisma.$transaction.mockRejectedValue(new Error("Connection lost"));
+
+  expect((await post("/games/game-1/end")).status).toBe(500);
+
+  const events = await sentry.events();
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({
+    exception: { values: [{ value: "Connection lost" }] },
+    tags: { game_end: "HOST_ENDED" },
+    user: { id: HOST.id },
+  });
+});

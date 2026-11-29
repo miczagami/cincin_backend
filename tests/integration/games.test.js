@@ -159,3 +159,43 @@ describe("multi-device game over sockets", () => {
     expect(rounds.map((r) => r.roundNumber)).toEqual([1, 2]);
   });
 });
+
+// game:ended carries the game's results, so the app can show them without asking
+describe("the room told a game has ended", () => {
+  const sockets = [];
+  afterAll(() => sockets.forEach((s) => s.close()));
+
+  // A started multi-device game with the host and player2 in its room over sockets
+  async function startedSocketGame() {
+    const p2Token = await api.login("player2@test.com");
+    const created = await api.post("/games", { bottleId: BOTTLE_ID, multiplayerType: "MULTI_DEVICE" }, { token: hostToken });
+    const gameId = created.body.id;
+    expect((await api.post("/games/join", { gameCode: created.body.gameCode }, { token: p2Token })).status).toBe(200);
+    const host = await connectSocket(server.url, hostToken);
+    const p2 = await connectSocket(server.url, p2Token);
+    sockets.push(host, p2);
+    await emitAck(host, "game:join", { gameId });
+    await emitAck(p2, "game:join", { gameId });
+    const round1 = nextEvent(p2, "game:round-start", (d) => d.roundNumber === 1);
+    await emitAck(host, "game:start", { gameId });
+    await round1;
+    return { gameId, host, p2 };
+  }
+
+  test.each([
+    ["the host's End over the API", ({ gameId }) => api.post(`/games/${gameId}/end`, undefined, { token: hostToken })],
+    ["the host's End over a socket", ({ gameId, host }) => emitAck(host, "game:end", { gameId })],
+  ])("after %s, is told the results with the leaderboard", async (_end, end) => {
+    const game = await startedSocketGame();
+    const ended = nextEvent(game.p2, "game:ended");
+
+    await end(game);
+
+    const { results } = await ended;
+    expect(results).toMatchObject({
+      game: { id: game.gameId, status: "COMPLETED", endReason: "HOST_ENDED" },
+      leaderboard: [{ rank: 1 }, { rank: 2 }],
+    });
+    expect(results.leaderboard.map((p) => p.displayName).sort()).toEqual(["Player Two", "Test Host"]);
+  });
+});

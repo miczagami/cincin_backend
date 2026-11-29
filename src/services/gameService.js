@@ -1004,8 +1004,10 @@ async function endGame(gameId, reason) {
   // The flat sponsored bonus is part of the final scores read below. It is for a game that was
   // played, so a game ended from the lobby earns none. It is written in the same transaction as
   // the end, so a failed bonus write leaves the game unended, to be ended again in full.
+  // A failed transaction leaves the game as it was, so it is tried once more at once, as a dropped
+  // connection usually clears. A second failure is passed on.
   const completed = { status: "COMPLETED", endedAt: new Date(), endReason: reason };
-  const transitioned = await prisma.$transaction(async (tx) => {
+  const endInOneTransaction = () => prisma.$transaction(async (tx) => {
     const { count: played } = await tx.game.updateMany({
       where: { id: gameId, status: "IN_PROGRESS" },
       data: completed,
@@ -1018,6 +1020,10 @@ async function endGame(gameId, reason) {
       where: { id: gameId, status: { not: "COMPLETED" } },
       data: completed,
     })).count;
+  });
+  const transitioned = await endInOneTransaction().catch((err) => {
+    console.warn(`[Game] ending game ${gameId} failed, trying again: ${err.message}`);
+    return endInOneTransaction();
   });
 
   const game = await prisma.game.findUnique({

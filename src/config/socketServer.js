@@ -548,25 +548,19 @@ async function revealRoundResults(gameId, roundNumber) {
 
 /**
  * End the game and broadcast results. Resolves to whether the game ended.
- * A fault leaves the game unended (gameService.endGame is one transaction), so it is tried once
- * more at once, as a dropped connection usually clears. If it fails again, the fault is reported
- * (naming `userId`, the player whose event ended the game, if any), nobody is told the game
- * ended, and its room stays, so a later end can complete it.
+ * gameService.endGame tries a failed end once more itself. If it still fails, the fault is
+ * reported (naming `userId`, the player whose event ended the game, if any), nobody is told the
+ * game ended, and its room stays, so a later end can complete it.
  */
 async function endGame(gameId, reason, { userId } = {}) {
   const gameService = require("../services/gameService");
 
   try {
     await gameService.endGame(gameId, reason);
-  } catch (firstErr) {
-    console.warn(`[WS] endGame failed, trying again: ${firstErr.message}`);
-    try {
-      await gameService.endGame(gameId, reason);
-    } catch (err) {
-      console.error(`[WS] endGame failed again, game ${gameId} left in progress: ${err.message}`);
-      reportError(err, { userId, tags: { game_end: reason } });
-      return false;
-    }
+  } catch (err) {
+    console.error(`[WS] endGame failed, game ${gameId} left in progress: ${err.message}`);
+    reportError(err, { userId, tags: { game_end: reason } });
+    return false;
   }
 
   const results = await gameService.getResults(gameId, null).catch(() => null);

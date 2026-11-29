@@ -229,7 +229,23 @@ describe("sponsored bonus points", () => {
     expect(await playGame(host, bottleId, { joiners: [friend] })).toEqual({ "Lobby Host": 10, "Lobby Friend": 10 });
   });
 
-  test("a game whose bonus write fails is left in progress, so ending it again records the bonus and palate stats", async () => {
+  test("a host ending a game over the API while the bonus write fails once is tried again, so it ends with its bonus", async () => {
+    const { bottleId } = await createSponsoredTasting();
+    const host = await createUser({ name: "Blip API Host" });
+    const { gameId, hostToken } = await createGameInLobby(host, bottleId);
+    await startGame(gameId, hostToken);
+
+    await failBonusWrites(bottleId, { times: 1 });
+    try {
+      expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(200);
+    } finally {
+      await stopFailingBonusWrites();
+    }
+
+    expect((await scoresIn(gameId, hostToken))["Blip API Host"]).toBe(10);
+  });
+
+  test("a game whose bonus write fails on both tries is left in progress, so ending it again records the bonus and palate stats", async () => {
     const { bottleId } = await createSponsoredTasting();
     const host = await createUser({ name: "Retry Host" });
     const { gameId, hostToken } = await createGameInLobby(host, bottleId);
@@ -237,7 +253,7 @@ describe("sponsored bonus points", () => {
     const guess = await api.post(`/games/${gameId}/guess`, { guessText: "vanilla" }, { token: hostToken });
     expect(guess.status).toBe(200);
 
-    await failBonusWrites(bottleId, { times: 1 });
+    await failBonusWrites(bottleId, { times: 2 });
     try {
       expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(500);
     } finally {

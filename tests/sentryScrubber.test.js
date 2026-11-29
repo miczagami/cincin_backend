@@ -470,6 +470,10 @@ test.each([
   ['card declined: {"Your PIN Please": "1234"}', ["1234"]],
   ['payout failed: {"Account Of The Customer": "12 3456 7890"}', ["3456"]],
   ['lookup failed: {"name of guest": "Jane Citizen"}', ["Jane", "Citizen"]],
+  // A quoted key ends at its closing quote, so a word that parts a bare key from its value is a word of it
+  ['{"Error on password": "hunter2"}', ["hunter2"]],
+  ['{"Details on card": "4242 4242 4242 4242"}', ["4242"]],
+  ['{"Contact is name": "Jane Citizen"}', ["Jane", "Citizen"]],
 ])("scrubbing removes the value under a quoted key of many words in %s", (text, secrets) => {
   const { message } = scrubEvent({ message: text });
 
@@ -882,6 +886,7 @@ test.each([
   ["a quoted key of many words that is never closed", (n) => '"' + "Mobile ".repeat(n / 7)],
   ["many quoted keys of many words, none closed", (n) => '"a b c d '.repeat(n / 9)],
   ["a quoted key of very many words", (n) => '"' + "a ".repeat(n / 2) + 'b": 1'],
+  ["a quoted key of very many parting words, never closed", (n) => '"' + "x is on was ".repeat(n / 12)],
   ["many keys with brackets and indexes after them, none of them sensitive", (n) => "x[a][b].1: ".repeat(n / 11)],
   ["a key with a long run of brackets after it", (n) => "phone" + "[]".repeat(n / 2) + "x"],
   ["a quoted key with a long run of indexes after it, never closed", (n) => '"phone' + ".1".repeat(n / 2)],

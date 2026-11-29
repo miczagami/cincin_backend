@@ -180,3 +180,30 @@ describe("sponsored bonus points", () => {
     expect((await feedFor(other)).find((i) => i.id === tasting.id).bonusPoints).toBe(10);
   });
 });
+
+describe("sponsored impressions", () => {
+  test("a feed counts an impression only for the sponsored tastings in its response", async () => {
+    // Target a region of this test's own, so only these tastings match the player
+    const region = `impressions-${Date.now()}`;
+    const player = await createUser();
+    await prisma.user.update({ where: { id: player.id }, data: { location: region } });
+    const matching = [];
+    for (let i = 0; i < 3; i += 1) matching.push(await createSponsoredTasting({ targetRegions: [region] }));
+    for (let i = 0; i < 4; i += 1) {
+      await prisma.discoveryFeedItem.create({ data: { title: `Trending ${region} ${i}`, priority: 1000 } });
+    }
+
+    // Four organic items, then one sponsored slot: three tastings match, one is returned
+    const token = await api.login(player.email);
+    const res = await api.get("/commerce/feed?limit=5", { token });
+    expect(res.status).toBe(200);
+    const shown = sponsoredIds(res.body.items);
+    expect(shown).toHaveLength(1);
+
+    const impressions = Object.fromEntries((await prisma.sponsoredTasting.findMany({
+      where: { id: { in: matching.map((t) => t.id) } },
+      select: { id: true, impressions: true },
+    })).map((t) => [t.id, t.impressions]));
+    expect(impressions).toEqual(Object.fromEntries(matching.map((t) => [t.id, shown.includes(t.id) ? 1 : 0])));
+  });
+});

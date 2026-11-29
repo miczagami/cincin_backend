@@ -209,7 +209,17 @@ async function getDiscoveryFeed(userId, { limit = 20, offset = 0 } = {}) {
     feed = merged;
   }
 
-  return { items: feed.slice(0, limit), total: feed.length };
+  const items = feed.slice(0, limit);
+
+  // An impression counts only for a sponsored tasting this response returns (#23)
+  await prisma.sponsoredTasting.updateMany({
+    where: { id: { in: items.filter((item) => item.isSponsored).map((item) => item.id) } },
+    data: { impressions: { increment: 1 } },
+  }).catch((err) => {
+    console.error("[Commerce] Sponsored impression tracking failed:", err.message);
+  });
+
+  return { items, total: feed.length };
 }
 
 /**
@@ -251,14 +261,6 @@ async function getSponsoredContent(userId, user, limit = 5) {
     where: { userId, bottleId: { in: sponsored.map((item) => item.bottleId) } },
     select: { bottleId: true },
   })).map((bonus) => bonus.bottleId));
-
-  // Track impressions
-  for (const item of sponsored) {
-    await prisma.sponsoredTasting.update({
-      where: { id: item.id },
-      data: { impressions: { increment: 1 } },
-    }).catch(() => {}); // non-blocking
-  }
 
   return sponsored.map((item) => ({
     id: item.id,

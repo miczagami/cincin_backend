@@ -10,10 +10,9 @@ jest.mock("../src/config/database", () => ({
 }));
 
 const http = require("http");
-const jwt = require("jsonwebtoken");
 const { io: ioClient } = require("socket.io-client");
 const prisma = require("../src/config/database");
-const config = require("../src/config");
+const { signIn } = require("./signedIn");
 const { startRecordingSentry } = require("./recordingSentry");
 const { captureConsole } = require("./captureConsole");
 
@@ -40,9 +39,8 @@ let consoleOut;
 let socket;
 beforeEach(async () => {
   consoleOut = captureConsole();
-  prisma.session.findUnique.mockResolvedValue({ userId: USER.id, expiresAt: new Date(Date.now() + 60000), user: USER });
   prisma.gamePlayer.findMany.mockResolvedValue([]);
-  const token = jwt.sign({ userId: USER.id, sid: "session-1", type: "access" }, config.jwt.secret);
+  const token = signIn(prisma, USER);
   socket = ioClient(url, { auth: { token }, transports: ["websocket"], reconnection: false });
   await new Promise((resolve, reject) => { socket.once("connect", resolve); socket.once("connect_error", reject); });
   await sentry.clear();

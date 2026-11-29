@@ -7,9 +7,8 @@ jest.mock("../src/config/database", () => ({
   session: { findUnique: jest.fn() },
 }));
 
-const jwt = require("jsonwebtoken");
 const prisma = require("../src/config/database");
-const config = require("../src/config");
+const { signIn } = require("./signedIn");
 const { startRecordingSentry } = require("./recordingSentry");
 const { captureConsole } = require("./captureConsole");
 
@@ -40,12 +39,6 @@ afterEach(() => {
   consoleOut.restore();
   jest.resetAllMocks();
 });
-
-// A live session for USER, so requireAuth lets the request through
-const signIn = () => prisma.session.findUnique.mockResolvedValue({
-  userId: USER.id, expiresAt: new Date(Date.now() + 60000), user: USER,
-});
-const accessToken = () => jwt.sign({ userId: USER.id, sid: "session-1", type: "access" }, config.jwt.secret);
 
 const login = (body) => fetch(`${server.base}/api/auth/login`, {
   method: "POST",
@@ -89,10 +82,10 @@ test("a very long error message is cut short before it is scrubbed and sent", as
 });
 
 test("the reported API error names the signed-in player by ID only", async () => {
-  signIn();
+  const token = signIn(prisma, USER);
   prisma.user.findUnique.mockRejectedValue(new Error("Connection pool timed out"));
 
-  const res = await fetch(`${server.base}/api/users/me`, { headers: { authorization: `Bearer ${accessToken()}` } });
+  const res = await fetch(`${server.base}/api/users/me`, { headers: { authorization: `Bearer ${token}` } });
 
   expect(res.status).toBe(500);
   const [event] = await sentry.events();
@@ -113,11 +106,11 @@ test.each([
 });
 
 test("a validation failure passed to the error handler (400) is not reported", async () => {
-  signIn();
+  const token = signIn(prisma, USER);
 
   const res = await fetch(`${server.base}/api/clubs`, {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${accessToken()}` },
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
     body: JSON.stringify({ name: "x" }),
   });
 

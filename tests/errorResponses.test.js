@@ -8,9 +8,8 @@ jest.mock("../src/config/database", () => ({
   session: { findUnique: jest.fn() },
 }));
 
-const jwt = require("jsonwebtoken");
 const prisma = require("../src/config/database");
-const config = require("../src/config");
+const { signIn } = require("./signedIn");
 const { captureConsole } = require("./captureConsole");
 
 const app = require("../src/app");
@@ -46,8 +45,7 @@ test("a record that isn't there (Prisma P2025) is a 404", async () => {
 });
 
 test("a validation failure is a 400 with the failing fields", async () => {
-  prisma.session.findUnique.mockResolvedValue({ userId: USER.id, expiresAt: new Date(Date.now() + 60000), user: USER });
-  const token = jwt.sign({ userId: USER.id, sid: "session-1", type: "access" }, config.jwt.secret);
+  const token = signIn(prisma, USER);
 
   const res = await fetch(`${server.base}/api/clubs`, {
     method: "POST",

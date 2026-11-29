@@ -1164,7 +1164,9 @@ async function hostEndGame(gameId, hostId) {
   if (game.hostId !== hostId) throw new AppError("Only the host can end the game", 403);
   if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
 
-  const { game: ended, endedNow, waited } = await endGameOnce(gameId, "HOST_ENDED", { userId: hostId });
+  // A failed end reaches the error handler, which reports it tagged as the socket's ends are
+  const { game: ended, endedNow, waited } = await endGameOnce(gameId, "HOST_ENDED", { userId: hostId })
+    .catch((err) => { throw Object.assign(err, { reportTags: { game_end: "HOST_ENDED" } }); });
   if (!endedNow && !waited) throw new AppError("Game is not in progress", 400);
   return { game: ended, endedNow };
 }

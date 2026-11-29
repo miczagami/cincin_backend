@@ -320,11 +320,14 @@ function scrubEvent(event) {
 
 /**
  * Report a fault: an error the API answers with a 5xx. Expected client errors (4xx) are skipped.
- * The player is named by ID only. A no-op while the SDK isn't started.
+ * The player is named by ID only. Tagged with `tags`, and with the error's own `reportTags`, set
+ * where it was raised for a caller that can't tell what failed (the error handler). A no-op while
+ * the SDK isn't started.
  */
 function reportError(err, { userId, tags } = {}) {
   if (errorStatus(err) < 500) return;
-  Sentry.captureException(err, { user: userId ? { id: userId } : undefined, tags });
+  const allTags = err.reportTags || tags ? { ...err.reportTags, ...tags } : undefined;
+  Sentry.captureException(err, { user: userId ? { id: userId } : undefined, tags: allTags });
 }
 
 // ─── Cron monitors ───

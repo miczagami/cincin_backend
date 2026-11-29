@@ -143,19 +143,23 @@ const TEXT_PATTERNS = [
 // quoted key is read only from its quote. A number can also follow a phone, card or bank number key
 // straight after a space ("account number 12 3456").
 const KEY_WORD = String.raw`\w[\w-]*`;
-// A word that starts like an IBAN ("DE89") is a value, not a key's word
-// A word that parts a key from its value ("pin was 1234", "phone is 0412") is not a key's word either
+// A word that parts a key from its value ("pin was 1234", "phone is 0412") is not a key's word, nor
+// is a word that starts like an IBAN ("DE89"), a value
 const PARTING_WORD = String.raw`(?:[Ii]s|[Ww]as|[Oo]n)(?![\w-])`;
 const NEXT_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2}|${PARTING_WORD})[A-Za-z_][\w-]*|\([\w -]{1,32}\))`;
 // ":", "=", "=>", "->", or a parting word, and any ":" or "=" after it ("is: ...")
-const SEPARATOR = String.raw`(?:\s*(?:=>|->|[:=])|[ \t]+${PARTING_WORD}(?:[ \t]*[:=])?)`;
+// ":" and "=" URL-encoded too ("name%3DJane")
+const SEPARATOR = String.raw`(?:\s*(?:=>|->|[:=]|%3[AaDd])|[ \t]+${PARTING_WORD}(?:[ \t]*[:=])?)`;
 // An index or a key in brackets after a key, as a query string or a flattened object writes it
 // ("guestPlayerNames[]=", "names.1:", "name[first]=", "user[phone]="). A key can start after a
 // dot ("card.number", "user.2fa_secret"), the path before it read with it (parentPath), but not at
 // an index's digits alone, so a long run of indexes is read once.
-const INDEX = String.raw`(?:\[[\w-]*\]|\.\d+)*`;
+// What brackets hold can be spaced or quoted ("names[ 1 ]", "user['first name']"), and brackets can
+// be URL-encoded ("guestPlayerNames%5B0%5D"), what they hold too, but for another bracket
+const IN_BRACKETS = String.raw`\[[^\][\r\n]{0,64}\]|%5[Bb](?:[^\r\n%[\]]|%2[\dA-Fa-f]){0,64}%5[Dd]`;
+const INDEX = String.raw`(?:${IN_BRACKETS}|\.\d+)*`;
 // In quotes, a dotted path is one key ('"card.number"')
-const QUOTED_INDEX = String.raw`(?:\[[\w-]*\]|\.[\w-]+)*`;
+const QUOTED_INDEX = String.raw`(?:${IN_BRACKETS}|\.[\w-]+)*`;
 // How a number after a key with no separator starts (numberAfter), or a phone number or IBAN
 // already gone by its shape
 const NUMBER_STARTS = String.raw`[+(]?\d|[A-Za-z]{2}\d{2}|\[(?:phone|iban)\]`;
@@ -165,7 +169,7 @@ const QUOTE = String.raw`\\?["'\`]`;
 // isn't sensitive ('Unknown arg: "name": ...') is read from its own quote
 const KEY_IN_TEXT = new RegExp(
   String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_WORD})*)(${QUOTED_INDEX})\1|\[-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})\]|` +
-  String.raw`(?<![\w-])(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +
+  String.raw`(?<![\w%-])(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +
   String.raw`(?:${SEPARATOR}[^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+)(?=${NUMBER_STARTS}))`, "g");
 /**
  * The keys a key written in text can be: each word alone ("failed name=...", "{"name of guest":
@@ -180,7 +184,7 @@ const KEY_IN_TEXT = new RegExp(
  */
 function keysWritten(written, index) {
   const words = written.split(/[ \t]+/);
-  const inBrackets = index.match(/[A-Za-z_][\w-]*/g) ?? [];
+  const inBrackets = index.replace(/%5[BbDd]|%2[\dA-Fa-f]/g, " ").match(/[A-Za-z_][\w-]*/g) ?? [];
   const parts = words.at(-1).split("-");
   const lastParts = parts.map((_, i) => (i === 0 || i >= parts.length - 3 ? parts.slice(i).join("-") : "")).filter(Boolean);
   // A word that only looks like a key is no part of one run together with another ("v2 mobile_os=")

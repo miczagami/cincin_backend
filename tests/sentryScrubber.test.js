@@ -267,6 +267,14 @@ test.each([
   ["name[first]=Jane&name[last]=Citizen", "name[first]=[Filtered]"],
   ["phone[0]=+61 412 345 678", "phone[0]=[Filtered]"],
   ["user[phone]=+61 412 345 678", "user[phone]=[Filtered]"],
+  ["names[ 1 ]=Bob Smith", "names[ 1 ]=[Filtered]"],
+  ["user['first name']=Jane", "user['first name']=[Filtered]"],
+  ["guestPlayerNames%5B%5D=Jane%20Citizen", "guestPlayerNames%5B%5D=[Filtered]"],
+  ["guestPlayerNames%5b0%5d=Jane%20Citizen", "guestPlayerNames%5b0%5d=[Filtered]"],
+  ["user%5Bphone%5D=0412345678", "user%5Bphone%5D=[Filtered]"],
+  ["name%3DJane%20Citizen", "name%3D[Filtered]"],
+  ["password%3dhunter2", "password%3d[Filtered]"],
+  ["displayName%3A%20Jane", "displayName%3A[Filtered]"],
 ])("scrubbing removes the value after an indexed key in %s", (text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
@@ -863,6 +871,10 @@ test.each([
   ["many parting words", (n) => "x is ".repeat(n / 5)],
   ["many keys and parting words", (n) => "phone is on ".repeat(n / 12)],
   ["many arrows", (n) => "a -> ".repeat(n / 5)],
+  ["a key with a long run of encoded brackets after it", (n) => "phone" + "%5B%5D".repeat(n / 6) + "x"],
+  ["a quoted key with a long run of encoded indexes, never closed", (n) => '"phone' + "%5B0%5D".repeat(n / 7)],
+  ["many brackets never closed", (n) => "a[ b ".repeat(n / 5)],
+  ["many encoded brackets never closed", (n) => "a%5Bb%20".repeat(n / 8)],
 ])("scrubbing %s takes time in proportion to its length", (_shape, textOf) => {
   // The quickest of two scrubs, so a pause of the event loop elsewhere in the suite counts once
   const timeOf = (text) => Math.min(...[1, 2].map(() => {

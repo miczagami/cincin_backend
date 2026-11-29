@@ -4,7 +4,7 @@
  */
 const Sentry = require("@sentry/node");
 const { sentryOptions } = require("../src/monitoring");
-const { envelopeItems } = require("./envelopes");
+const { envelopeItems, waitForItems } = require("./envelopes");
 
 const TEST_DSN = "https://publickey@o0.ingest.de.sentry.io/0";
 
@@ -24,6 +24,8 @@ function startRecordingSentry(env = {}) {
   return {
     events: () => items("event"),
     checkIns: () => items("check_in"),
+    // For a capture that happens after the action the test awaits (a disconnect handler)
+    waitForEvents: (count, timeoutMs) => waitForItems(() => items("event"), count, timeoutMs),
     // Flush first, so an envelope still on its way from an earlier test doesn't land after the clear
     clear: async () => { await Sentry.flush(2000); envelopes.length = 0; },
     stop: () => Sentry.close(2000),

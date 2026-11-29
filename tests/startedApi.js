@@ -6,7 +6,7 @@ const { spawn } = require("child_process");
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
-const { envelopeItems } = require("./envelopes");
+const { envelopeItems, waitForItems } = require("./envelopes");
 
 const ROOT = path.join(__dirname, "..");
 const [command, ...args] = JSON.parse(fs.readFileSync(path.join(ROOT, "Dockerfile"), "utf8").match(/^CMD (\[.*\])$/m)[1]);
@@ -30,7 +30,13 @@ async function startIngest() {
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const events = () => envelopeItems(envelopes, "event");
-  return { dsn: `http://publickey@127.0.0.1:${server.address().port}/1`, events, close: () => server.close() };
+  return {
+    dsn: `http://publickey@127.0.0.1:${server.address().port}/1`,
+    events,
+    // The SDK sends soon after it captures, not before the API answers: wait for the events to land
+    waitForEvents: (count, timeoutMs) => waitForItems(events, count, timeoutMs),
+    close: () => server.close(),
+  };
 }
 
 // `preload: false` runs only the entry file, as a start command that drops the preloads would

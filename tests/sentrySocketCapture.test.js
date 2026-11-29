@@ -118,9 +118,8 @@ test("a fault while handling a disconnect is reported", async () => {
   prisma.gamePlayer.findMany.mockRejectedValue(new Error("Connection pool timed out"));
 
   socket.disconnect();
-  await new Promise((resolve) => setTimeout(resolve, 200));
 
-  const events = await sentry.events();
+  const events = await sentry.waitForEvents(1);
   expect(events).toHaveLength(1);
   expect(events[0]).toMatchObject({ tags: { ws_event: "disconnect" }, user: { id: USER.id } });
 });

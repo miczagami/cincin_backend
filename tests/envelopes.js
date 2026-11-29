@@ -11,4 +11,17 @@ function envelopeItems(envelopes, type) {
   });
 }
 
-module.exports = { envelopeItems };
+/**
+ * Poll `read` (sync or async, resolving to a list) until it holds `count` items, and resolve to
+ * them; after `timeoutMs`, resolve to what it holds then, for the test's assertion to report.
+ */
+async function waitForItems(read, count, timeoutMs = 5000) {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const found = await read();
+    if (found.length >= count || Date.now() > until) return found;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+module.exports = { envelopeItems, waitForItems };

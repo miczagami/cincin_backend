@@ -5,7 +5,7 @@
  * database, the way an operator does today.
  */
 const {
-  startServer, client, createUser, connectSocket, emitAck, nextEvent, faultWrites, clearWriteFault, prisma,
+  startServer, client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, clearWriteFault, prisma,
 } = require("./helpers");
 
 let server;
@@ -332,13 +332,6 @@ async function startSocketGame(names) {
   };
 }
 
-// Every game:ended (or other `event`) the socket receives from now on
-function recordEnds(socket, event = "game:ended") {
-  const ends = [];
-  socket.on(event, (data) => ends.push(data));
-  return ends;
-}
-
 describe("the host ending a game over sockets while the bonus write fails", () => {
   test("a write that fails once is tried again, so the game ends with its bonus for everyone", async () => {
     const game = await startSocketGame("Blip");
@@ -362,8 +355,8 @@ describe("the host ending a game over sockets while the bonus write fails", () =
     const game = await startSocketGame("Outage");
     try {
       await failBonusWrites(game.bottleId);
-      const friendEnds = recordEnds(game.friendSocket);
-      const friendEndFails = recordEnds(game.friendSocket, "game:end-failed");
+      const friendEnds = record(game.friendSocket, "game:ended");
+      const friendEndFails = record(game.friendSocket, "game:end-failed");
 
       const ack = await game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
 
@@ -392,7 +385,7 @@ describe("the host ending a game over sockets more than once", () => {
   test("ends sent together end it once: the room is told once, and every end is answered", async () => {
     const game = await startSocketGame("Triple");
     try {
-      const friendEnds = recordEnds(game.friendSocket);
+      const friendEnds = record(game.friendSocket, "game:ended");
 
       const acks = await Promise.all([1, 2, 3].map(() =>
         game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId })));
@@ -418,7 +411,7 @@ describe("ends of one game that come together while the bonus write fails", () =
     try {
       // Enough refusals for two ends' tries, and some of a third's
       await failBonusWrites(game.bottleId, { times: 5, afterSeconds: 0.3 });
-      const friendEnds = recordEnds(game.friendSocket);
+      const friendEnds = record(game.friendSocket, "game:ended");
 
       const acks = await Promise.all([1, 2, 3].map(() =>
         game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId })));
@@ -442,10 +435,9 @@ describe("ends of one game that come together while the bonus write fails", () =
     try {
       await emitAck(game.hostSocket, "game:opt-out", { gameId: game.gameId });
       await failBonusWrites(game.bottleId, { times: 3, afterSeconds: 0.3 });
-      const hostEnds = recordEnds(game.hostSocket);
-      const friendEnds = recordEnds(game.friendSocket);
-      const hostEndFails = [];
-      game.hostSocket.on("game:end-failed", (data) => hostEndFails.push(data));
+      const hostEnds = record(game.hostSocket, "game:ended");
+      const friendEnds = record(game.friendSocket, "game:ended");
+      const hostEndFails = record(game.hostSocket, "game:end-failed");
 
       // The friend opts out last, which ends the game, and the host presses End while it runs
       const optOutAcked = game.friendSocket.timeout(10000).emitWithAck("game:opt-out", { gameId: game.gameId });
@@ -479,7 +471,7 @@ describe("the host ending a game over the API while another end is running", () 
     const game = await startSocketGame("Double");
     try {
       await slowBonusWrites(game.bottleId, 0.3);
-      const friendEnds = recordEnds(game.friendSocket);
+      const friendEnds = record(game.friendSocket, "game:ended");
 
       const first = endOverApi(game);
       await later(100);
@@ -500,7 +492,7 @@ describe("the host ending a game over the API while another end is running", () 
     const game = await startSocketGame("Mixed");
     try {
       await slowBonusWrites(game.bottleId, 0.3);
-      const friendEnds = recordEnds(game.friendSocket);
+      const friendEnds = record(game.friendSocket, "game:ended");
 
       const socketEnd = game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
       await later(100);
@@ -540,7 +532,7 @@ describe("the host ending a game over the API while another end is running", () 
     const game = await startSocketGame("Late");
     try {
       expect((await endOverApi(game)).status).toBe(200);
-      const friendEnds = recordEnds(game.friendSocket);
+      const friendEnds = record(game.friendSocket, "game:ended");
 
       const again = await endOverApi(game);
 
@@ -557,8 +549,8 @@ describe("the last player opting out over the API", () => {
   test("ends the game and tells the room once", async () => {
     const game = await startSocketGame("Exit");
     try {
-      const hostEnds = recordEnds(game.hostSocket);
-      const friendEnds = recordEnds(game.friendSocket);
+      const hostEnds = record(game.hostSocket, "game:ended");
+      const friendEnds = record(game.friendSocket, "game:ended");
       expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.hostToken })).status).toBe(200);
 
       expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.friendToken })).status).toBe(200);
@@ -579,7 +571,7 @@ describe("the last player opting out over the API", () => {
     try {
       expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.hostToken })).status).toBe(200);
       await slowBonusWrites(game.bottleId, 0.3);
-      const friendEnds = recordEnds(game.friendSocket);
+      const friendEnds = record(game.friendSocket, "game:ended");
 
       const hostEnd = game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -618,7 +610,7 @@ describe("the last player opting out over sockets while the bonus write fails", 
     const game = await startSocketGame("Stall");
     try {
       await failBonusWrites(game.bottleId);
-      const hostEnds = recordEnds(game.hostSocket);
+      const hostEnds = record(game.hostSocket, "game:ended");
       await emitAck(game.hostSocket, "game:opt-out", { gameId: game.gameId });
       const hostSeesEndFail = nextEvent(game.hostSocket, "game:end-failed");
 

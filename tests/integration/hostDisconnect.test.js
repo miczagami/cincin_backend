@@ -3,7 +3,7 @@
  * server ends the game (#15). The reconnect window is shortened from 2 minutes.
  */
 const {
-  startServer, client, createUser, connectSocket, emitAck, nextEvent, faultWrites, clearWriteFault, prisma,
+  startServer, client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, clearWriteFault, prisma,
 } = require("./helpers");
 
 let server;
@@ -37,13 +37,6 @@ async function startSocketGame() {
   await emitAck(friendSocket, "game:join", { gameId });
   expect((await api.post(`/games/${gameId}/start`, undefined, { token: hostToken })).status).toBe(200);
   return { gameId, hostToken, hostSocket, friendSocket };
-}
-
-// Every `event` the socket receives from now on
-function record(socket, event) {
-  const received = [];
-  socket.on(event, (data) => received.push(data));
-  return received;
 }
 
 describe("the host gone from a game whose end then fails", () => {

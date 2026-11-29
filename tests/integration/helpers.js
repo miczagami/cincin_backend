@@ -125,6 +125,13 @@ function nextEvent(socket, event, predicate = () => true, timeoutMs = 10000) {
   });
 }
 
+/** Every `event` the socket receives from now on, in the order it gets them. */
+function record(socket, event) {
+  const received = [];
+  socket.on(event, (data) => received.push(data));
+  return received;
+}
+
 /**
  * Make the database slow to write, or refuse writes, as a slow or dropped connection would, until
  * clearWriteFault(). Each `write` (as a trigger names it, e.g. "INSERT ON sponsored_bonuses") of a
@@ -163,5 +170,5 @@ async function clearWriteFault() {
 }
 
 module.exports = {
-  startServer, client, createUser, newGameCode, connectSocket, emitAck, nextEvent, faultWrites, clearWriteFault, prisma, PASSWORD,
+  startServer, client, createUser, newGameCode, connectSocket, emitAck, nextEvent, record, faultWrites, clearWriteFault, prisma, PASSWORD,
 };

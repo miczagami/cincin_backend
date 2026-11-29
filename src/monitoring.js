@@ -179,6 +179,9 @@ const TEXT_PATTERNS = [
   // A private key or certificate, over lines, to its END line, or to the next BEGIN or the end of the
   // text if it has none: the loop stops before either, so each block is read once
   [/-----BEGIN [A-Z0-9 ]{1,40}-----(?:(?!-----(?:BEGIN|END) )[\s\S])*(?:-----END [A-Z0-9 ]{1,40}-----)?/g, "[private key]"],
+  // A token in a link's path, after its reset, verification, invite, token or magic part, before any
+  // shape its characters could hold
+  [/(\/(?:reset-password|verify|invite|token|magic)[\w-]*\/)[\w-]{20,}/gi, "$1[token]"],
   // The user and password in a URL ("postgresql://cincin:s3cret@db"), before the host
   [/(?<=:\/\/)[^\s/@:]*:[^\s/@]+(?=@)/g, FILTERED],
   // The lookbehind starts a match only where an address can start, so a long run of word
@@ -240,8 +243,6 @@ const TEXT_PATTERNS = [
   // What a tag holds in XML or HTML, when its name is a sensitive key ("<password>hunter2</password>")
   [/<([A-Za-z][\w:.-]{0,63})((?:[ \t][^<>\r\n]{0,256})?>)([^<\r\n]+)/g,
     (tag, name, rest) => (isSensitiveKey(name) ? `<${name}${rest}${FILTERED}` : tag)],
-  // A token in a link's path, after its reset, verification, invite, token or magic part
-  [/(\/(?:reset-password|verify|invite|token|magic)[\w-]*\/)[\w-]{20,}/gi, "$1[token]"],
   // Who is signed in ("signed in as Jane Citizen"), to the end of the line
   [/\b([Ss]igned (?:in |up )?as[ \t]+)\S[^\r\n]*/g, `$1${FILTERED}`],
   // A code written straight on to its key ("OTP482913", "pin1234"), or before the words that say what

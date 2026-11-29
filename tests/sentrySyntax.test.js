@@ -70,6 +70,7 @@ test.each([
   ["an invite link", "GET /invite/abcDEFghiJKLmnoPQRstuVWX", ["abcDEFghi"]],
   ["a magic link", "GET /magic/abcDEFghiJKLmnoPQRstuVWX", ["abcDEFghi"]],
   ["a token in a path", "GET /token/abcDEFghiJKLmnoPQRstuVWX", ["abcDEFghi"]],
+  ["a token holding a phone number's digits in a path", "GET /invite/abcDEF0123456789abcdef01", ["abcDEF", "abcdef01"]],
 ])("scrubbing removes the token in %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });

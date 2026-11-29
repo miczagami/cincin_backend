@@ -70,15 +70,17 @@ const byWords = (forms, spellings = []) => ({
 
 // Phone numbers, card and bank account numbers and PINs: written bare in text, they can hold spaces
 // ("phone=+61 400 123 456", "cardNumber=4242 4242 4242 4242", "iban=DE89 3704 0044"), and end as a
-// name does. A PIN is listed in full, so a "spin" or a "pinot" stays.
+// name does. A PIN and an account are told by their words, so a "spin", a "pinot" and an
+// "accountType" stay.
 const PHONE_KEYS = [
   byWords(["phone", "phone no", "phone number", "telephone", "telephone number", "tel", "tel no", "tel number"],
     ["contactnumber", "mobilephone", "cellphone", "homephone", "contactphone"]),
   byWords(["mobile", "mobile no", "mobile number"], ["contactmobile"]),
 ];
 const CARD_AND_BANK_KEYS = [
-  "card", "cardnumber", "cvc", "cvv", "iban", "bsb", "bankaccount", "*accountnumber", "accountno", "acct",
-  "acctno", "acctnumber", "routingnumber", "sortcode", "pin", "pinnumber", "pinno", "pincode", "userpin",
+  "card", "cardnumber", "cvc", "cvv", "iban", "bsb", "bankaccount", "*accountnumber", "routingnumber", "sortcode",
+  byWords(["account", "account no", "account number", "acct", "acct no", "acct number"]),
+  byWords(["pin", "pin code", "pin no", "pin number"], ["userpin"]),
 ];
 // Passwords and secrets: they can hold spaces ("password=two words"), and any character a word can
 const PASSWORD_KEYS = ["password*", "*password", "pwd", "passwd", "*secret"];
@@ -101,10 +103,13 @@ const normaliseKey = (key) => key.toLowerCase().replace(/[-_\s]/g, "");
 // Only a key's last words are matched to a form, so only its end is split into words, and a long
 // key costs no more than a short one. Longer than any form; the word it cuts into is left out.
 const KEY_END = 48;
-/** A key's words: apart at "-", "_", spaces and a capital after a small letter or digit ("homePhone"). */
+/**
+ * A key's words: apart at "-", "_", spaces and a capital after a small letter or digit ("homePhone"),
+ * and an acronym apart from a capitalised word after it ("userPINCode" is user pin code).
+ */
 function keyWords(key) {
   const end = key.slice(-KEY_END);
-  const words = end.replace(/([a-z\d])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z\d]+/).filter(Boolean);
+  const words = end.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").toLowerCase().split(/[^a-z\d]+/).filter(Boolean);
   return end.length < key.length ? words.slice(1) : words;
 }
 // How a rule with a "*" matches a key, worked out once for each rule

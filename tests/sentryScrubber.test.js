@@ -159,6 +159,7 @@ test.each([
 test.each([
   ["an ID", "game cmx2a0pze01wexgl8tvbncas3 ended"],
   ["a time in milliseconds", "at 1764400000000 ms"],
+  ["a long number holding a 0", "order 17640012345678 shipped"],
   ["a date", "on 2026-11-29 at 09:30"],
   ["a short number after 0", "retry 0 of 3, step 0123"],
 ])("scrubbing keeps %s that only holds digits", (_kind, text) => {
@@ -288,6 +289,7 @@ test.each([
   ["name%3DJane%20Citizen", "name%3D[Filtered]"],
   ["password%3dhunter2", "password%3d[Filtered]"],
   ["displayName%3A%20Jane", "displayName%3A[Filtered]"],
+  ["user%5Bcell%5D=abc", "user%5Bcell%5D=[Filtered]"],
 ])("scrubbing removes the value after an indexed key in %s", (text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
@@ -621,6 +623,7 @@ test.each([
   ["a word before a key", "the room 12 is free"],
   ["a user agent's version after a word", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"],
   ["a phone's model number", "crash on iPhone 15 Pro"],
+  ["a phone's model number, and the line after it", "crash on iPhone 15 Pro\nretrying in 5s"],
   ["a count after a word that only holds pin", "ping 3 times"],
   ["a status code", "Request failed with status code 500"],
   ["an error code", "Prisma error code 2002 raised"],

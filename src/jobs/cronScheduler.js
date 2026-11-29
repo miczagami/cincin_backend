@@ -329,14 +329,18 @@ async function sendSeasonEndingReminders() {
 
     if (!reminderType) continue;
 
-    const daysText = reminderType === "1_day" ? "tomorrow" : "in 7 days";
+    // The ABAC copy audit (C4): say when the standings lock, and never urge members to play before then
+    const clubName = season.club.name;
+    const { title, body } = reminderType === "1_day"
+      ? { title: `${clubName} season wraps up tomorrow`, body: "Standings lock tomorrow. See where you finish." }
+      : { title: `${clubName} season wraps up in a week`, body: `One week left in ${clubName}'s season. Check the standings.` };
 
     for (const member of season.club.members) {
       try {
         await notificationService.createNotification(member.userId, {
           type: "season_ending",
-          title: `${season.club.name} season ending ${daysText}`,
-          body: `The current season ends ${daysText}. Play your final games!`,
+          title,
+          body,
           data: {
             clubId: season.clubId,
             seasonId: season.id,
@@ -353,4 +357,4 @@ async function sendSeasonEndingReminders() {
   return count;
 }
 
-module.exports = { initCronJobs };
+module.exports = { initCronJobs, sendSeasonEndingReminders };

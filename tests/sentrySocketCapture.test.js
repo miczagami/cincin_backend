@@ -44,7 +44,7 @@ beforeEach(async () => {
   const token = jwt.sign({ userId: USER.id, sid: "session-1", type: "access" }, config.jwt.secret);
   socket = ioClient(url, { auth: { token }, transports: ["websocket"], reconnection: false });
   await new Promise((resolve, reject) => { socket.once("connect", resolve); socket.once("connect_error", reject); });
-  sentry.clear();
+  await sentry.clear();
 });
 afterEach(() => {
   socket.disconnect();

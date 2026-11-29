@@ -1,4 +1,4 @@
-const config = require("../config");
+const { monitorCronJob, reportError } = require("../monitoring");
 
 // ═══════════════════════════════════════════════════════════════
 //  CRON SCHEDULER — Phase 4
@@ -11,82 +11,99 @@ const config = require("../config");
 //    4. Send weekly Cellar Club standings digest (Mondays)
 //    5. Send season-ending-soon reminders (daily)
 //
-//  Uses node-cron for scheduling. Each job is wrapped in a
-//  try/catch so failures don't crash the process.
+//  Uses node-cron for scheduling. Each run checks in to a Sentry
+//  cron monitor; a failure is logged and reported, and doesn't
+//  crash the process.
 // ═══════════════════════════════════════════════════════════════
 
-let cron;
-
-/**
- * Initialise all cron jobs.
- * Called from server.js on startup.
- */
-function initCronJobs() {
-  try {
-    cron = require("node-cron");
-  } catch (err) {
-    console.warn("[Cron] node-cron not installed — scheduled jobs disabled");
-    return;
-  }
-
-  console.log("[Cron] Initialising scheduled jobs...");
-
-  // 1. Check expired seasons — hourly
-  cron.schedule("0 * * * *", async () => {
-    console.log("[Cron] Checking for expired seasons...");
-    try {
+// Each job's name is its Sentry cron monitor's slug. Each run checks in (in progress, then ok
+// or error) with the job's schedule, so Sentry alerts on a missed, late or failed run.
+const JOBS = [
+  {
+    // 1. Check expired seasons — hourly
+    name: "expire-seasons",
+    schedule: "0 * * * *",
+    starting: "Checking for expired seasons...",
+    label: "Expired season check",
+    run: async () => {
       const cellarClubService = require("../services/cellarClubService");
       const count = await cellarClubService.checkExpiredSeasons();
       if (count > 0) console.log(`[Cron] Auto-ended ${count} season(s)`);
-    } catch (err) {
-      console.error("[Cron] Expired season check failed:", err.message);
-    }
-  });
-
-  // 2. Monthly Palate Wrapped — 1st of every month at 06:00
-  cron.schedule("0 6 1 * *", async () => {
-    console.log("[Cron] Generating Monthly Palate Wrapped summaries...");
-    try {
+    },
+  },
+  {
+    // 2. Monthly Palate Wrapped — 1st of every month at 06:00
+    name: "monthly-wrapped",
+    schedule: "0 6 1 * *",
+    starting: "Generating Monthly Palate Wrapped summaries...",
+    label: "Monthly Wrapped generation",
+    run: async () => {
       const count = await generateMonthlyWrappedSummaries();
       console.log(`[Cron] Generated ${count} Palate Wrapped card(s)`);
-    } catch (err) {
-      console.error("[Cron] Monthly Wrapped generation failed:", err.message);
-    }
-  });
-
-  // 3. Quarterly Summary — 1st of Jan/Apr/Jul/Oct at 07:00
-  cron.schedule("0 7 1 1,4,7,10 *", async () => {
-    console.log("[Cron] Generating Quarterly Summaries...");
-    try {
+    },
+  },
+  {
+    // 3. Quarterly Summary — 1st of Jan/Apr/Jul/Oct at 07:00
+    name: "quarterly-summary",
+    schedule: "0 7 1 1,4,7,10 *",
+    starting: "Generating Quarterly Summaries...",
+    label: "Quarterly summary generation",
+    run: async () => {
       const count = await generateQuarterlySummaries();
       console.log(`[Cron] Generated ${count} quarterly summary/summaries`);
-    } catch (err) {
-      console.error("[Cron] Quarterly summary generation failed:", err.message);
-    }
-  });
-
-  // 4. Weekly Cellar Club standings — Mondays at 09:00
-  cron.schedule("0 9 * * 1", async () => {
-    console.log("[Cron] Sending weekly Cellar Club standings...");
-    try {
+    },
+  },
+  {
+    // 4. Weekly Cellar Club standings — Mondays at 09:00
+    name: "weekly-standings",
+    schedule: "0 9 * * 1",
+    starting: "Sending weekly Cellar Club standings...",
+    label: "Weekly standings",
+    run: async () => {
       const count = await sendWeeklyStandingsDigest();
       console.log(`[Cron] Sent ${count} weekly standings digest(s)`);
-    } catch (err) {
-      console.error("[Cron] Weekly standings failed:", err.message);
-    }
-  });
-
-  // 5. Season ending soon reminders — daily at 10:00
-  cron.schedule("0 10 * * *", async () => {
-    console.log("[Cron] Checking for season-ending-soon reminders...");
-    try {
+    },
+  },
+  {
+    // 5. Season ending soon reminders — daily at 10:00
+    name: "season-reminders",
+    schedule: "0 10 * * *",
+    starting: "Checking for season-ending-soon reminders...",
+    label: "Season ending reminders",
+    run: async () => {
       const count = await sendSeasonEndingReminders();
       console.log(`[Cron] Sent ${count} season-ending reminder(s)`);
-    } catch (err) {
-      console.error("[Cron] Season ending reminders failed:", err.message);
-    }
-  });
+    },
+  },
+];
 
+// A failed run is logged and reported, never thrown: node-cron would leave it unhandled
+async function runJob(job) {
+  console.log(`[Cron] ${job.starting}`);
+  try {
+    await monitorCronJob(job.name, job.schedule, job.run);
+  } catch (err) {
+    console.error(`[Cron] ${job.label} failed:`, err.message);
+    reportError(err, { tags: { cron: job.name } });
+  }
+}
+
+/**
+ * Initialise all cron jobs.
+ * Called from server.js on startup. `cron` defaults to node-cron.
+ */
+function initCronJobs({ cron } = {}) {
+  if (!cron) {
+    try {
+      cron = require("node-cron");
+    } catch (err) {
+      console.warn("[Cron] node-cron not installed — scheduled jobs disabled");
+      return;
+    }
+  }
+
+  console.log("[Cron] Initialising scheduled jobs...");
+  for (const job of JOBS) cron.schedule(job.schedule, () => runJob(job), { name: job.name });
   console.log("[Cron] All scheduled jobs initialised");
 }
 
@@ -144,6 +161,7 @@ async function generateMonthlyWrappedSummaries() {
       count++;
     } catch (err) {
       console.error(`[Cron] Wrapped generation failed for user ${user.id}:`, err.message);
+      reportError(err, { userId: user.id, tags: { cron: "monthly-wrapped" } });
     }
   }
 
@@ -222,6 +240,7 @@ async function generateQuarterlySummaries() {
       count++;
     } catch (err) {
       console.error(`[Cron] Quarterly summary failed for user ${user.id}:`, err.message);
+      reportError(err, { userId: user.id, tags: { cron: "quarterly-summary" } });
     }
   }
 
@@ -278,6 +297,7 @@ async function sendWeeklyStandingsDigest() {
       }
     } catch (err) {
       console.error(`[Cron] Weekly standings failed for season ${season.id}:`, err.message);
+      reportError(err, { tags: { cron: "weekly-standings" } });
     }
   }
 

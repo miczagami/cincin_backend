@@ -131,4 +131,22 @@ function reportError(err, { userId, tags } = {}) {
   Sentry.captureException(err, { user: userId ? { id: userId } : undefined, tags });
 }
 
-module.exports = { sentryOptions, scrubEvent, reportError };
+// ─── Cron monitors ───
+
+// node-cron runs on the process clock, so the monitor's schedule is read in the same zone
+const processTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/**
+ * Run one scheduled job under its Sentry cron monitor `slug`: checks in "in_progress",
+ * then "ok", or "error" if `run` rejects (the rejection is passed on). The schedule
+ * creates or updates the monitor, so Sentry alerts on a run that is missed or late.
+ * Without the SDK, it just runs the job.
+ */
+function monitorCronJob(slug, schedule, run) {
+  return Sentry.withMonitor(slug, run, {
+    schedule: { type: "crontab", value: schedule },
+    timezone: processTimeZone(),
+  });
+}
+
+module.exports = { sentryOptions, scrubEvent, reportError, monitorCronJob };

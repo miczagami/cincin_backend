@@ -40,9 +40,9 @@ afterAll(async () => {
   await sentry.stop();
 });
 let consoleOut;
-beforeEach(() => {
+beforeEach(async () => {
   consoleOut = captureConsole();
-  sentry.clear();
+  await sentry.clear();
 });
 afterEach(() => {
   consoleOut.restore();

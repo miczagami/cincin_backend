@@ -29,7 +29,8 @@ function startRecordingSentry(env = {}) {
   return {
     events: () => items("event"),
     checkIns: () => items("check_in"),
-    clear: () => { envelopes.length = 0; },
+    // Flush first, so an envelope still on its way from an earlier test doesn't land after the clear
+    clear: async () => { await Sentry.flush(2000); envelopes.length = 0; },
     stop: () => Sentry.close(2000),
   };
 }

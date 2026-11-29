@@ -124,6 +124,22 @@ test.each([
   for (const secret of secrets) expect(json).not.toContain(secret);
 });
 
+// Personal data written inside an error message, in the shapes Prisma echoes its arguments and logs use
+test.each([
+  ["a date of birth Prisma echoes as a Date", 'data: {\n  dateOfBirth: new Date("1990-02-03T00:00:00.000Z"),\n}', ["1990-02-03"]],
+  ["an invalid date Prisma echoes", 'dateOfBirth: new Date("Invalid Date")', ["Invalid Date"]],
+  ["a name under a plain name key", 'data: { name: "Alice Smith" }', ["Alice Smith"]],
+  ["guest names in a list", 'guestPlayerNames: ["Bob Jones", "Carol"]', ["Bob Jones", "Carol"]],
+  ["a bearer token after a colon", "Authorization: Bearer abcdef123456", ["abcdef123456"]],
+  ["a bearer token after an equals sign", "authorization=Bearer abcdef123456", ["abcdef123456"]],
+  ["Onfido document numbers", '{"document_numbers":[{"type":"passport","value":"PA1234567"}]}', ["PA1234567"]],
+])("scrubbing removes %s from message text", (_shape, text, secrets) => {
+  const { message } = scrubEvent({ message: text });
+
+  for (const secret of secrets) expect(message).not.toContain(secret);
+  expect(message).toContain("[Filtered]");
+});
+
 test("scrubbing drops console breadcrumbs, which can carry log lines about players", () => {
   const { breadcrumbs } = scrubEvent(sampleEvent());
 

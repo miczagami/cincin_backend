@@ -62,9 +62,10 @@ const isSensitiveKey = (key) => {
   return SENSITIVE_KEYS.has(k) || SENSITIVE_KEY_SUFFIXES.some((suffix) => k.endsWith(suffix));
 };
 
-// The same keys written inside text: JSON, JS object literals (Prisma echoes its arguments) and key=value
+// The same keys written inside text: JSON, JS object literals (Prisma echoes its arguments) and key=value.
+// A value is a quoted string, a Date as Prisma prints it, a list, a "Bearer <token>", or a bare word.
 const KEY_IN_TEXT = new RegExp(
-  String.raw`(["']?)\b(email|password\w*|display_?name|first_?name|last_?name|full_?name|user_?name|dob|date_?of_?birth|birth_?date|phone|address|\w*token|\w*secret)\1(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,&}\]]+)`,
+  String.raw`(["']?)\b(email|password\w*|name|\w*names|display_?name|first_?name|last_?name|full_?name|user_?name|dob|date_?of_?birth|birth_?date|phone|address|authorization|document_?numbers|id_?numbers|\w*token|\w*secret)\1(\s*[:=]\s*)("[^"]*"|'[^']*'|(?:new\s+)?Date\([^)]*\)|\[[^\]]*\]|Bearer\s+[^\s,&}\]]+|[^\s,&}\]]+)`,
   "gi"
 );
 const TEXT_PATTERNS = [

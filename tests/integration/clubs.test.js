@@ -55,6 +55,10 @@ test("create → join by invite code → tag game → approve → leaderboard", 
   const joined = await api.post("/clubs/join", { inviteCode }, { token: memberToken });
   expect(joined.body).toMatchObject({ clubId });
   expect((await api.get(`/clubs/${clubId}`, { token: memberToken })).status).toBe(200);
+  // A member's club list carries each club's invite code, so the app can tell whether an invite link
+  // names a club the player is already in without loading every club's detail
+  const memberClubs = (await api.get("/clubs", { token: memberToken })).body;
+  expect(memberClubs.find((c) => c.id === clubId)).toMatchObject({ inviteCode });
 
   // A completed game tagged to the club waits for admin approval
   const gameId = await completedGame();

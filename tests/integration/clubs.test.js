@@ -1,7 +1,7 @@
 /**
  * Smoke: Cellar Clubs — list/detail, create, join by invite code, game approval feeding the leaderboard.
  */
-const { startServer, client, createUser } = require("./helpers");
+const { startServer, client, createUser, prisma } = require("./helpers");
 
 const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz";
 
@@ -89,6 +89,18 @@ test("season history gives each season's length, so a new season can copy an end
 
   expect(history.status).toBe(200);
   expect(history.body[0]).toMatchObject({ seasonType: "FIXED_LENGTH", lengthDays: 30 });
+});
+
+// The app numbers seasons by creation order, as the backend does when it names one "Season N"
+test("season history gives when each season was created", async () => {
+  const created = await api.post("/clubs", { name: `Created Club ${Date.now()}`, seasonType: "ROLLING" }, { token: hostToken });
+  expect(created.status).toBe(201);
+  const stored = await prisma.season.findFirst({ where: { clubId: created.body.id } });
+
+  const history = await api.get(`/clubs/${created.body.id}/seasons`, { token: hostToken });
+
+  expect(history.status).toBe(200);
+  expect(history.body).toEqual([expect.objectContaining({ id: stored.id, createdAt: stored.createdAt.toISOString() })]);
 });
 
 test("a club admin can't end another club's season through their own club's path", async () => {

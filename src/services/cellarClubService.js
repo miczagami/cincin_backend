@@ -955,6 +955,7 @@ async function getSeasonHistory(clubId, userId) {
     lengthDays: s.lengthDays, // so a new season can copy an ended one's settings
     startDate: s.startDate,
     endDate: s.endDate,
+    createdAt: s.createdAt, // the app numbers seasons in the order they were created
     status: s.status,
     awards: renameIronStomach(s.awards),
     finalStandings: s.finalStandings,

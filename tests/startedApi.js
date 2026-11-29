@@ -6,6 +6,7 @@ const { spawn } = require("child_process");
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
+const { envelopeItems, waitForItems } = require("./envelopes");
 
 const ROOT = path.join(__dirname, "..");
 const [command, ...args] = JSON.parse(fs.readFileSync(path.join(ROOT, "Dockerfile"), "utf8").match(/^CMD (\[.*\])$/m)[1]);
@@ -19,22 +20,29 @@ function freePort() {
   });
 }
 
-// Records every envelope the SDK sends, as Sentry's ingest endpoint would receive it
-async function startIngest() {
+// Records every envelope the SDK sends, as Sentry's ingest endpoint would receive it. An envelope
+// counts once the ingest has acknowledged it to the SDK; with `acknowledgeAfterMs`, that takes as
+// long, and one whose sender has gone by then (the API exited without waiting) doesn't count.
+async function startIngest({ acknowledgeAfterMs = 0 } = {}) {
   const envelopes = [];
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (chunk) => { body += chunk; });
-    req.on("end", () => { envelopes.push(body); res.end("{}"); });
+    req.on("end", () => setTimeout(() => {
+      if (req.socket.destroyed) return;
+      envelopes.push(body);
+      res.end("{}");
+    }, acknowledgeAfterMs));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const events = () => envelopes.flatMap((envelope) => {
-    const lines = envelope.split("\n").filter(Boolean).map((line) => JSON.parse(line));
-    const found = [];
-    for (let i = 1; i < lines.length; i += 2) if (lines[i].type === "event") found.push(lines[i + 1]);
-    return found;
-  });
-  return { dsn: `http://publickey@127.0.0.1:${server.address().port}/1`, events, close: () => server.close() };
+  const events = () => envelopeItems(envelopes, "event");
+  return {
+    dsn: `http://publickey@127.0.0.1:${server.address().port}/1`,
+    events,
+    // The SDK sends soon after it captures, not before the API answers: wait for the events to land
+    waitForEvents: (count, timeoutMs) => waitForItems(events, count, timeoutMs),
+    close: () => server.close(),
+  };
 }
 
 // `preload: false` runs only the entry file, as a start command that drops the preloads would

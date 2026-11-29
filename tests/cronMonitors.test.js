@@ -26,7 +26,7 @@ function fakeCron() {
   };
 }
 
-// The production schedules (research/production-config-checklist.md §11), container clock (UTC)
+// The production schedules (research/production-config-checklist.md §11)
 const SCHEDULE = [
   { name: "expire-seasons", expression: "0 * * * *" },
   { name: "monthly-wrapped", expression: "0 6 1 * *" },
@@ -63,10 +63,11 @@ test("a run that succeeds checks in as in progress, then ok, with its schedule",
     { monitor_slug: "expire-seasons", status: "in_progress" },
     { monitor_slug: "expire-seasons", status: "ok" },
   ]);
-  // The schedule upserts the monitor, so Sentry knows when a run is due and alerts on a missed one
+  // The schedule upserts the monitor, so Sentry knows when a run is due and alerts on a missed one.
+  // node-cron runs on the process clock (UTC in production), so the schedule is read in its zone.
   expect(checkIns[0].monitor_config).toMatchObject({
     schedule: { type: "crontab", value: "0 * * * *" },
-    timezone: "UTC",
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   });
 });
 

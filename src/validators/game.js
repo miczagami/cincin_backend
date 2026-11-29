@@ -105,10 +105,11 @@ const offlineSyncRules = [
     .isLength({ min: 1, max: 200 }),
 ];
 
-// GET /games/history: optional filter to games in one status (a repeated ?status= is refused too)
+// GET /games/history: optional filter to games in one status. An empty ?status= is no filter, as
+// before the filter existed; a repeated one is refused.
 const gameHistoryRules = [
   query("status")
-    .optional()
+    .optional({ values: "falsy" })
     .not().isArray()
     .withMessage("Give at most one status")
     .isIn(Object.values(GameStatus))

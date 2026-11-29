@@ -85,6 +85,15 @@ describe("GET /games/history without status", () => {
     expect(page.body.map((g) => g.gameId)).toEqual([gameIds[3], gameIds[2]]);
   });
 
+  test("an empty status counts as no status", async () => {
+    const { token, gameIds } = await playerWithGames(["COMPLETED", "LOBBY"]);
+
+    const res = await api.get("/games/history?status=", { token });
+
+    expect(res.status).toBe(200);
+    expect(res.body.map((g) => g.gameId)).toEqual([gameIds[1], gameIds[0]]);
+  });
+
   test("is still refused for a free player", async () => {
     const player = await createUser({ tier: "FREE" });
     const token = await api.login(player.email);

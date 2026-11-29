@@ -85,6 +85,17 @@ test("the reported API error carries no request body, credentials or email", asy
   expect(json).not.toContain("not-a-real-token");
 });
 
+test("a very long error message is cut short before it is scrubbed and sent", async () => {
+  // Prisma echoes a player's input in its errors, as long as the player made it
+  prisma.user.findUnique.mockRejectedValue(new Error(`Invalid invocation: ${"a".repeat(200_000)}`));
+
+  await login({ email: "jane.doe@example.com", password: "hunter2-correct-horse" });
+
+  const [event] = await sentry.events();
+  expect(event.exception.values[0].value).toMatch(/^Invalid invocation: a+/);
+  expect(event.exception.values[0].value.length).toBeLessThan(10_000);
+});
+
 test("the reported API error names the signed-in player by ID only", async () => {
   signIn();
   prisma.user.findUnique.mockRejectedValue(new Error("Connection pool timed out"));

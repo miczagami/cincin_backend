@@ -21,15 +21,13 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
-// The SDK sends as soon as it captures; give a request a moment to land
-const settle = () => new Promise((resolve) => setTimeout(resolve, 500));
-
 test("a validation failure passed to the error handler (400) is not reported", async () => {
   const user = await createUser();
   const token = await http.login(user.email);
 
   const res = await http.post("/clubs", { name: "x" }, { token });
-  await settle();
+  // SIGTERM makes the API send everything it captured before it exits, so "nothing sent" is final
+  await api.stop();
 
   expect(res.status).toBe(400);
   expect(ingest.events()).toEqual([]);

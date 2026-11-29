@@ -14,9 +14,6 @@ const login = (base, body) => fetch(`${base}/api/auth/login`, {
 });
 const CREDENTIALS = { email: "jane.doe@example.com", password: "hunter2-correct-horse" };
 
-// The SDK sends as soon as it captures; give the request a moment to land
-const settle = () => new Promise((resolve) => setTimeout(resolve, 500));
-
 describe("with SENTRY_DSN set", () => {
   let ingest;
   let api;
@@ -31,10 +28,9 @@ describe("with SENTRY_DSN set", () => {
 
   test("a fault on an API route reaches Sentry, without the request body", async () => {
     const res = await login(api.base, CREDENTIALS);
-    await settle();
 
     expect(res.status).toBe(500);
-    const events = ingest.events();
+    const events = await ingest.waitForEvents(1);
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ environment: "production", request: { method: "POST" } });
     expect(JSON.stringify(events[0])).not.toContain("hunter2-correct-horse");
@@ -44,10 +40,27 @@ describe("with SENTRY_DSN set", () => {
   test("the SDK starts with no warning about how it was loaded", () => {
     expect(api.output()).not.toContain("[Sentry]");
   });
+});
 
-  test("SIGTERM still shuts the API down cleanly, after flushing", async () => {
+describe("SIGTERM straight after a fault", () => {
+  let ingest;
+  let api;
+  beforeAll(async () => {
+    // A slow ingest: the event is still on its way when SIGTERM arrives
+    ingest = await startIngest({ acknowledgeAfterMs: 500 });
+    api = await startApi({ ...NO_DATABASE, SENTRY_DSN: ingest.dsn });
+  }, 20000);
+  afterAll(async () => {
+    await api?.stop();
+    ingest?.close();
+  });
+
+  test("sends the fault's event before the API exits, and exits cleanly", async () => {
+    expect((await login(api.base, CREDENTIALS)).status).toBe(500);
+
     expect(await api.stop()).toBe(0);
     expect(api.output()).toContain("[Server] HTTP server closed");
+    expect(ingest.events()).toHaveLength(1);
   }, 15000);
 });
 

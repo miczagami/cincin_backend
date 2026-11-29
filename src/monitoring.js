@@ -176,6 +176,25 @@ function keysWritten(written, index) {
 // and quotes, a list can hold more than its first value), so a sensitive key's value is filtered to
 // the end of its line.
 const TO_LINE_END = /[^\r\n]+/y;
+// A value runs on to the lines after it when it is empty on its line, or ends in a comma or opens a
+// bracket (a list or an object written over lines). After a line that ends in a comma or opens a
+// bracket, the next line goes with it; after any other, the next line goes when it starts with a
+// space, a tab or a "-", as a list's lines do. Each line is read once.
+const NEXT_LINE = /(?:\r\n?|\n)([^\r\n]*)/y;
+const opensNext = (line) => /[,[{(]$/.test(line.trimEnd());
+function valueEnd(text, valueAt, lineEnd) {
+  const value = text.slice(valueAt, lineEnd);
+  let open = opensNext(value);
+  if (!open && value.trim() !== "") return lineEnd;
+  let end = lineEnd;
+  for (;;) {
+    NEXT_LINE.lastIndex = end;
+    const next = NEXT_LINE.exec(text);
+    if (!next || !(open || /^[ \t-]/.test(next[1]))) return end;
+    end = NEXT_LINE.lastIndex;
+    open = opensNext(next[1]);
+  }
+}
 // A token is one word, so a URL's query after it stays. A "Bearer <token>" is the token, and digits
 // in groups apart by a space or "-" ("otp=4242 4242") are one code, as a code can be written, up to
 // the last group that ends a word. Scrubbed again, a marker is that word. A token that opens with a
@@ -223,9 +242,10 @@ function scrubText(text) {
       value = reader.exec(text);
       if (value) break;
     }
-    if (!value) continue;
+    const end = valueEnd(text, valueAt, valueAt + (value?.[0].length ?? 0));
+    if (end === valueAt) continue;
     out += text.slice(kept, valueAt) + FILTERED;
-    kept = valueAt + value[0].length;
+    kept = end;
     KEY_IN_TEXT.lastIndex = kept;
   }
   out += text.slice(kept);

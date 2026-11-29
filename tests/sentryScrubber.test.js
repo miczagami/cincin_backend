@@ -206,6 +206,26 @@ test.each([
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
+// A value that runs on to the lines after it goes with them: after a value that ends in a comma or
+// opens a bracket, the next line, and any line after that starts with a space or a "-" as a list's do
+test.each([
+  ["a comma list on lines", "names=Jane Citizen, \nBob Smith,\nCarol White\nretrying", "names=[Filtered]\nretrying"],
+  ["a list of lines that start with a dash", "names:\n- Jane Citizen\n- Bob Smith\nretrying", "names:[Filtered]\nretrying"],
+  ["a list of lines under a key with nothing after it", "names:\n  - Jane Citizen\n  - Bob Smith\nretrying", "names:[Filtered]\nretrying"],
+  ["a list of indented lines", 'guestPlayerNames: [\n  "Jane Citizen",\n  "Bob Smith"\n]\nretrying', "guestPlayerNames: [Filtered]\n]\nretrying"],
+  ["an object of indented lines", "address: {\n\tstreet: 12 Vine St\n\tcity: Sydney\n}", "address: [Filtered]\n}"],
+  ["lines apart by a carriage return", "names=Jane Citizen,\r\n  Bob Smith\r\nretrying", "names=[Filtered]\r\nretrying"],
+])("a value that runs on to the lines after it goes with them: %s", (_shape, text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
+test.each([
+  ["a value that doesn't run on", "name=Jane Citizen\n    at lookup (/app/src/x.js:1:2)", "name=[Filtered]\n    at lookup (/app/src/x.js:1:2)"],
+  ["a blank line after a list", "names=Jane,\n\nretrying", "names=[Filtered]\nretrying"],
+])("the lines after %s stay", (_shape, text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
 test.each([
   ["a newline", "name=Jane Doe\nretrying in 5s", "name=[Filtered]\nretrying in 5s"],
   ["a carriage return", "name=Jane Doe\r\nretrying in 5s", "name=[Filtered]\r\nretrying in 5s"],
@@ -648,6 +668,10 @@ test.each([
   ["many keys with brackets and indexes after them, none of them sensitive", "x[a][b].1: ".repeat(LONG / 11)],
   ["a key with a long run of brackets after it", "phone" + "[]".repeat(LONG / 2) + "x"],
   ["a quoted key with a long run of indexes after it, never closed", '"phone' + ".1".repeat(LONG / 2)],
+  ["a list running on over many lines", "names:\n" + "  - Jane\n".repeat(LONG / 9)],
+  ["many keys, each with a list on the line after it", "names:\n  - Jane\n".repeat(LONG / 16)],
+  ["many values ending in a comma, each line a key", "names=a,\n".repeat(LONG / 9)],
+  ["a value ending in a comma, then a long line of spaces", "names=a," + " ".repeat(LONG) + "\nx"],
 ])("scrubbing %s finishes well under a second", (_shape, text) => {
   const started = Date.now();
   scrubEvent({ message: text });

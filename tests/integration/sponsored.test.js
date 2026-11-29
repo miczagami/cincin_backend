@@ -352,6 +352,51 @@ describe("the host ending a game over sockets while the bonus write fails", () =
   });
 });
 
+describe("the last player opting out over sockets while the bonus write fails", () => {
+  test("a write that fails once is tried again, so the game ends with its bonus for everyone", async () => {
+    const game = await startSocketGame("Fold");
+    try {
+      await failBonusWrites(game.bottleId, { times: 1 });
+      const hostSeesEnd = nextEvent(game.hostSocket, "game:ended");
+      await emitAck(game.hostSocket, "game:opt-out", { gameId: game.gameId });
+
+      await emitAck(game.friendSocket, "game:opt-out", { gameId: game.gameId });
+
+      expect(await hostSeesEnd).toMatchObject({ gameId: game.gameId, reason: "ALL_OPTED_OUT" });
+      expect(await game.status()).toBe("COMPLETED");
+      expect(await game.scores()).toEqual({ "Fold Host": 10, "Fold Friend": 10 });
+    } finally {
+      await stopFailingBonusWrites();
+      game.close();
+    }
+  });
+
+  test("a write that keeps failing records the opt-out, and leaves the game in progress for a later end", async () => {
+    const game = await startSocketGame("Stall");
+    try {
+      await failBonusWrites(game.bottleId);
+      const hostEnds = recordEnds(game.hostSocket);
+      await emitAck(game.hostSocket, "game:opt-out", { gameId: game.gameId });
+
+      const ack = await game.friendSocket.timeout(10000).emitWithAck("game:opt-out", { gameId: game.gameId });
+
+      expect(ack).toMatchObject({ success: true, message: "Score locked" });
+      await emitAck(game.hostSocket, "game:ping", { gameId: game.gameId });
+      expect(hostEnds).toEqual([]);
+      expect(await game.status()).toBe("IN_PROGRESS");
+
+      await stopFailingBonusWrites();
+      const friendSeesEnd = nextEvent(game.friendSocket, "game:ended");
+      await emitAck(game.hostSocket, "game:end", { gameId: game.gameId });
+      await friendSeesEnd;
+      expect(await game.scores()).toEqual({ "Stall Host": 10, "Stall Friend": 10 });
+    } finally {
+      await stopFailingBonusWrites();
+      game.close();
+    }
+  });
+});
+
 describe("sponsored impressions", () => {
   test("a feed counts an impression only for the sponsored tastings in its response", async () => {
     // Target a region of this test's own, so only these tastings match the player

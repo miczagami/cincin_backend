@@ -780,7 +780,7 @@ Does the guess match any note? Consider:
 //  OPT OUT (Section 4.5)
 // ═══════════════════════════════════════════
 
-async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null } = {}) {
+async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null, endWhenAllOut = true } = {}) {
   let player;
 
   if (isGuest && guestPlayerId) {
@@ -805,7 +805,8 @@ async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null } 
     });
   }
 
-  // Check if ALL players have opted out → end game (Section 4.8)
+  // Check if ALL players have opted out → end game (Section 4.8). A caller that ends the game
+  // itself (the socket server, which tries a failed end again) passes endWhenAllOut: false.
   const activeRegistered = await prisma.gamePlayer.count({
     where: { gameId, status: "ACTIVE" },
   });
@@ -813,7 +814,7 @@ async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null } 
     where: { gameId, status: "ACTIVE" },
   });
 
-  if (activeRegistered + activeGuests === 0) {
+  if (endWhenAllOut && activeRegistered + activeGuests === 0) {
     await endGame(gameId, "ALL_OPTED_OUT");
   }
 

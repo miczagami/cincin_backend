@@ -358,9 +358,11 @@ async function handleGuess(socket, gameId, guessText) {
  */
 async function handleOptOut(socket, gameId) {
   const gameService = require("../services/gameService");
+  // The game is ended here, once everyone is out, so a failed end is tried again
   const result = await gameService.optOut(gameId, socket.userId, {
     isGuest: false,
     guestPlayerId: null,
+    endWhenAllOut: false,
   });
 
   // Increment submission count (opt-out counts as a submission for the round)
@@ -378,7 +380,7 @@ async function handleOptOut(socket, gameId) {
   // Check if all active players submitted or opted out
   const activePlayers = game.players.filter((p) => p.status === "ACTIVE");
   if (activePlayers.length === 0) {
-    await endGame(gameId, "ALL_OPTED_OUT");
+    await endGame(gameId, "ALL_OPTED_OUT", { userId: socket.userId });
   } else if (game.roundSubmissions >= activePlayers.length + 1) {
     // +1 because the opt-out player was active when we queried but just opted out
     await revealRoundResults(gameId, game.currentRound);

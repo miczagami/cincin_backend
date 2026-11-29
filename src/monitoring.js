@@ -50,26 +50,28 @@ function sentryOptions(env = process.env) {
 const FILTERED = "[Filtered]";
 
 // Keys whose values are personal data or secrets, under an object key or written in text.
-// Compared lowercase without "_", "-" or spaces. A key matches whole, or with a "*", as the start
-// ("password*") or the end ("*token") of a longer key. A space marks where words meet: in text
-// they can also be written apart ("account number: ..."), under an object key ("account number",
-// "Card Number") the space is ignored.
-// People's names, dates of birth, addresses and phone numbers: written bare in text, their values
-// can hold spaces.
+// Compared lowercase without "_", "-" or spaces, so "account number", "Card Number" and
+// "account_number" are each one key. A key matches whole, or with a "*", as the start ("password*"),
+// the end ("*token") or any part ("*phone*") of a longer key.
+// People's names, dates of birth and addresses: written bare in text, their values can hold spaces.
 const PERSONAL_KEYS = [
   "displayname", "firstname", "lastname", "fullname", "username", "customername",
-  "dob", "dateofbirth", "birthdate", "address", "addresses", "phone", "mobile", "tel",
+  "dob", "dateofbirth", "birthdate", "address", "addresses",
 ];
-// Card and bank account numbers: written bare in text, they can hold spaces too
-// ("cardNumber=4242 4242 4242 4242", "iban=DE89 3704 0044"), and end as a name does
+// Phone numbers, card and bank account numbers and PINs: written bare in text, they can hold spaces
+// ("phone=+61 400 123 456", "cardNumber=4242 4242 4242 4242", "iban=DE89 3704 0044"), and end as a
+// name does. Any key with phone or mobile in it is a phone number (a "phoneModel" goes too). A PIN
+// is listed in full, so a "spin" or a "pinot" stays.
+const PHONE_KEYS = ["*phone*", "*mobile*", "tel", "contactnumber"];
 const CARD_AND_BANK_KEYS = [
-  "card", "cardnumber", "cvc", "cvv", "iban", "bsb", "bankaccount", "*account number", "routingnumber", "sortcode", "pin",
+  "card", "cardnumber", "cvc", "cvv", "iban", "bsb", "bankaccount", "*accountnumber", "accountno", "acct",
+  "acctno", "acctnumber", "routingnumber", "sortcode", "pin", "pinnumber", "pinno", "pincode", "userpin",
 ];
 // Passwords and secrets: they can hold spaces ("password=two words"), and any character a word can
 const PASSWORD_KEYS = ["password*", "*password", "pwd", "passwd", "*secret"];
 // A token stays one word.
 const SENSITIVE_KEYS = [
-  ...PERSONAL_KEYS, ...CARD_AND_BANK_KEYS, ...PASSWORD_KEYS, "email",
+  ...PERSONAL_KEYS, ...PHONE_KEYS, ...CARD_AND_BANK_KEYS, ...PASSWORD_KEYS, "email",
   "authorization", "cookie", "cookies", "setcookie", "signature",
   "stripesignature", "xsha2signature", "apikey", "*token",
   // Provider payloads: Onfido applicants, documents and reports; Stripe customers and raw errors
@@ -83,23 +85,16 @@ const SENSITIVE_KEYS = [
 const NAME_KEYS = ["name", "*names", "*playername", "*guestname", "*membername"];
 
 const normaliseKey = (key) => key.toLowerCase().replace(/[-_\s]/g, "");
-const keyMatches = (k, spacedRule) => {
-  const rule = spacedRule.replace(/ /g, "");
+const keyMatches = (k, rule) => {
+  if (rule.startsWith("*") && rule.endsWith("*")) return k.includes(rule.slice(1, -1));
   if (rule.startsWith("*")) return k.endsWith(rule.slice(1));
   if (rule.endsWith("*")) return k.startsWith(rule.slice(0, -1));
   return k === rule;
 };
+const matchesAny = (k, rules) => rules.some((rule) => keyMatches(k, rule));
 const isSensitiveKey = (key, { names = true } = {}) => {
   const k = normaliseKey(key);
-  return SENSITIVE_KEYS.some((rule) => keyMatches(k, rule)) || (names && NAME_KEYS.some((rule) => keyMatches(k, rule)));
-};
-
-// The same keys as they are written in text: any letter may be followed by "_" or "-", words may
-// also be apart, and a "*" is any run of word characters
-const keyInTextPattern = (rule) => {
-  const spelled = rule.replace(/^\*|\*$/g, "").split(" ")
-    .map((word) => word.split("").join("[-_]?")).join("[-_ ]?");
-  return `${rule.startsWith("*") ? String.raw`\w*` : ""}${spelled}${rule.endsWith("*") ? String.raw`\w*` : ""}`;
+  return matchesAny(k, SENSITIVE_KEYS) || (names && matchesAny(k, NAME_KEYS));
 };
 
 const TEXT_PATTERNS = [
@@ -121,35 +116,90 @@ const TEXT_PATTERNS = [
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const MARKER = `(?:${[FILTERED, ...TEXT_PATTERNS.map(([, replacement]) => replacement)].map(escapeRegExp).join("|")})`;
 
-// Those keys inside text: JSON, JS object literals (Prisma echoes its arguments) and key=value.
+// Keys inside text: JSON, JS object literals (Prisma echoes its arguments) and key=value. A key is a
+// word, or two words apart ("Phone number", "account  no"), joined with "_" or "-" as it likes, then
+// ":" or "=". It starts only where a run of word characters and "-" starts, so a long run is read
+// once, not once from every position in it. A number can also follow a phone, card or bank number
+// key straight after a space ("account number 12 3456").
+const KEY_IN_TEXT = new RegExp(String.raw`(["']?)(?<![\w-])([A-Za-z_][\w-]*)(?:[ \t]+([A-Za-z_][\w-]*))?\1` +
+  String.raw`(?:\s*[:=](?!\s*(?:Bearer\s+)?${MARKER})\s*|([ \t]+)(?=\+?\d))`, "g");
+// The keys a written key can be: the two words as one, or the last word alone ("failed name=..."),
+// and that word from one of its last few "-" on ("x-api-key" is apikey too). A fixed few, so a
+// long run of "-" joined words is read a fixed number of times.
+function keysWritten(first, second) {
+  const last = second ?? first;
+  const parts = last.split("-");
+  const keys = second ? [first + second] : [];
+  for (let i = 0; i < parts.length; i += 1) {
+    if (i === 0 || i >= parts.length - 3) keys.push(parts.slice(i).join("-"));
+  }
+  return keys.map(normaliseKey);
+}
+
 // A value is a quoted string (to its closing quote: an escaped one doesn't close it), a Date as
 // Prisma prints it, an object (one level of nesting inside), a list, a "Bearer <token>", or a bare
 // value. A Date or list that is never closed runs to the end of the text: were its ")" or "]"
 // required, each key before it would read on to the end and fail, which is quadratic.
 const VALUE_IN_TEXT = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:new\s+)?Date\([^)]*\)?|\{(?:[^{}]|\{[^{}]*\})*\}|\[[^\]]*\]?|Bearer\s+[^\s,&}\]]+`;
-const keyInText = (rules, bareValue) => new RegExp(
-  String.raw`(["']?)\b(${rules.map(keyInTextPattern).join("|")})\1(\s*[:=](?!\s*(?:Bearer\s+)?${MARKER})\s*)(${VALUE_IN_TEXT}|${bareValue})`,
-  "gi"
-);
+const valueAfterKey = (bareValue) => new RegExp(`(?:${VALUE_IN_TEXT}|${bareValue})`, "iy");
 // A bare secret is one word
 const WORD = String.raw`[^\s,&}\]]+`;
-// A bare name, card number or password can hold spaces ("name=Jane Doe"), so it runs on to a
+// A bare name, phone or card number can hold spaces ("name=Jane Doe"), so it runs on to a
 // delimiter that plainly ends a value, or the end of the line: the rest of a sentence may go with
 // it, but never a surname or the rest of a card number
 const SPACED = String.raw`[^&,;})\n]`;
-const SPACED_NAME_IN_TEXT = keyInText([...PERSONAL_KEYS, ...NAME_KEYS, ...CARD_AND_BANK_KEYS], `${SPACED}+`);
 // A password or other secret first reads one whole word, as a one-word secret would, so a ";" or
 // ")" inside it doesn't end it, then runs on to the same delimiters as a name. A ")" that ends the
 // word ends the password ("login(password=hunter2) failed"), so the text after it stays.
 const PASSWORD_WORD = String.raw`[^\s,&}\]]*[^\s,&}\])]`;
-const PASSWORD_IN_TEXT = keyInText(PASSWORD_KEYS, `${PASSWORD_WORD}${SPACED}*`);
-const KEY_IN_TEXT = keyInText(SENSITIVE_KEYS, WORD);
+// How each kind of key's value is read, in the order a key is tried
+const VALUE_KINDS = [
+  { keys: PASSWORD_KEYS, value: valueAfterKey(`${PASSWORD_WORD}${SPACED}*`) },
+  { keys: [...PERSONAL_KEYS, ...NAME_KEYS, ...PHONE_KEYS, ...CARD_AND_BANK_KEYS], value: valueAfterKey(`${SPACED}+`) },
+  { keys: SENSITIVE_KEYS, value: valueAfterKey(WORD) },
+];
+// With no ":" or "=", only a key that ends in "number" or "no" ("account number 12") takes a
+// value, so a user agent's "iPhone OS 18_0" stays. The value is digits apart by a space or "-",
+// with a "+" first for a phone number.
+const NUMBER_KEY = /(?:number|no)$/;
+const NUMBER_AFTER_KEY = /\+?\d(?:[ -]?\d)*/y;
+
+// Each kind's keys: a key whole is looked up, and only the few rules with a "*" are tried in turn,
+// so text with many keys in it is read quickly
+const KIND_RULES = VALUE_KINDS.map(({ keys }) => ({
+  whole: new Set(keys.filter((rule) => !rule.includes("*"))),
+  parts: keys.filter((rule) => rule.includes("*")),
+}));
+const kindOf = (k) => VALUE_KINDS.find((_kind, i) =>
+  KIND_RULES[i].whole.has(k) || KIND_RULES[i].parts.some((rule) => keyMatches(k, rule)));
+
+// How the value after a written key is read, or null when the key isn't sensitive
+function valueReader(keys, noSeparator) {
+  const kind = keys.map(kindOf).find(Boolean);
+  if (!kind) return null;
+  if (!noSeparator) return kind.value;
+  return NUMBER_KEY.test(keys[0]) ? NUMBER_AFTER_KEY : null;
+}
 
 function scrubText(text) {
-  const filterValue = (_m, quote, key, sep) => `${quote}${key}${quote}${sep}${FILTERED}`;
-  // Values that can hold spaces first: read as one word, a name would leave its surname behind
-  let out = text.replace(SPACED_NAME_IN_TEXT, filterValue).replace(PASSWORD_IN_TEXT, filterValue)
-    .replace(KEY_IN_TEXT, filterValue);
+  // Each sensitive key's value is read once, by its kind: read as one word, a name would leave its
+  // surname behind
+  let out = "";
+  let kept = 0;
+  KEY_IN_TEXT.lastIndex = 0;
+  for (let key = KEY_IN_TEXT.exec(text); key; key = KEY_IN_TEXT.exec(text)) {
+    const [written, , first, second, noSeparator] = key;
+    const reader = valueReader(keysWritten(first, second), noSeparator !== undefined);
+    if (!reader) continue;
+    const valueAt = key.index + written.length;
+    reader.lastIndex = valueAt;
+    const value = reader.exec(text);
+    if (!value) continue;
+    out += text.slice(kept, valueAt) + FILTERED;
+    kept = valueAt + value[0].length;
+    KEY_IN_TEXT.lastIndex = kept;
+  }
+  out += text.slice(kept);
   for (const [pattern, replacement] of TEXT_PATTERNS) out = out.replace(pattern, replacement);
   return out;
 }

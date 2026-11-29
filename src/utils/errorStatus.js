@@ -1,12 +1,51 @@
 /**
- * The HTTP status the API answers an error with. Shared by the REST error handler and
- * error monitoring, so a 4xx answer is never reported as a fault, and a 5xx always is.
+ * How the API answers an error: its HTTP status and JSON body. Shared by the REST error handler
+ * and error monitoring, so a 4xx answer is never reported as a fault, and a 5xx always is.
  */
+
+// Each kind of error the API knows, in the order they are tried. The last one matches everything.
+const ERROR_KINDS = [
+  {
+    is: (err) => err?.code === "P2002", // Prisma: unique constraint
+    status: () => 409,
+    body: (err) => ({ error: "Duplicate entry", field: err.meta?.target?.[0] }),
+  },
+  {
+    is: (err) => err?.code === "P2025", // Prisma: record not found
+    status: () => 404,
+    body: () => ({ error: "Record not found" }),
+  },
+  {
+    is: (err) => err?.type === "validation", // express-validator, via the validate middleware
+    status: () => 400,
+    body: (err) => ({ error: "Validation failed", details: err.errors }),
+  },
+  {
+    is: (err) => Boolean(err?.statusCode), // AppError, body-parser and other http errors
+    status: (err) => err.statusCode,
+    body: (err) => ({ error: err.message, ...(err.details && { details: err.details }) }),
+  },
+  {
+    is: () => true, // anything unexpected
+    status: () => 500,
+    body: (err, { production }) => ({ error: production ? "Internal server error" : err.message }),
+  },
+];
+
+const kindOf = (err) => ERROR_KINDS.find((kind) => kind.is(err));
+
+/** The HTTP status the API answers `err` with. */
 function errorStatus(err) {
-  if (err?.code === "P2002") return 409; // Prisma: unique constraint
-  if (err?.code === "P2025") return 404; // Prisma: record not found
-  if (err?.type === "validation") return 400; // express-validator, via the validate middleware
-  return err?.statusCode || 500; // AppError, body-parser and other http errors
+  return kindOf(err).status(err);
 }
 
-module.exports = { errorStatus };
+/**
+ * The status and JSON body the API answers `err` with. In production an unexpected error's
+ * message is not sent.
+ */
+function errorResponse(err, { production }) {
+  const kind = kindOf(err);
+  return { status: kind.status(err), body: kind.body(err, { production }) };
+}
+
+module.exports = { errorStatus, errorResponse };

@@ -688,21 +688,21 @@ async function findSteadiestPlayer(clubId, season, leaderboard) {
     scoresByPlayer.set(player.userId, [...(scoresByPlayer.get(player.userId) || []), player.totalScore]);
   }
 
-  // Scores are whole numbers, so compare in integers: the variance is spread / n², where
-  // spread = n·Σx² − (Σx)², and the average is Σx / n. Floats would tell equal spreads apart.
+  // Scores are whole numbers, so compare in integers: the variance is nSquaredVariance / n², where
+  // nSquaredVariance = n·Σx² − (Σx)², and the average is Σx / n. Floats would tell equal variances apart.
   const candidates = leaderboard
     .map((entry) => {
       const scores = scoresByPlayer.get(entry.userId) || [];
       const n = scores.length;
       const sum = scores.reduce((total, x) => total + x, 0);
-      const spread = n * scores.reduce((total, x) => total + x * x, 0) - sum * sum;
-      return { entry, n, sum, spread };
+      const nSquaredVariance = n * scores.reduce((total, x) => total + x * x, 0) - sum * sum;
+      return { entry, n, sum, nSquaredVariance };
     })
     .filter((c) => c.n >= STEADY_PALATE_MIN_GAMES);
   if (candidates.length === 0) return null;
 
   const steadier = (a, b) =>
-    a.spread * b.n * b.n - b.spread * a.n * a.n || // lower variance
+    a.nSquaredVariance * b.n * b.n - b.nSquaredVariance * a.n * a.n || // lower variance
     b.sum * a.n - a.sum * b.n || // higher average
     a.entry.displayName.localeCompare(b.entry.displayName) ||
     a.entry.userId.localeCompare(b.entry.userId);
@@ -711,7 +711,7 @@ async function findSteadiestPlayer(clubId, season, leaderboard) {
   return {
     userId: steadiest.entry.userId,
     displayName: steadiest.entry.displayName,
-    value: Math.round((Math.sqrt(steadiest.spread) / steadiest.n) * 10) / 10, // the standard deviation of their scores
+    value: Math.round((Math.sqrt(steadiest.nSquaredVariance) / steadiest.n) * 10) / 10, // the standard deviation of their scores
   };
 }
 

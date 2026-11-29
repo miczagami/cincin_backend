@@ -607,7 +607,7 @@ async function endGame(gameId, reason, { userId, answered = false } = {}) {
     return false;
   }
   // Another end completed the game meanwhile, and told the room
-  if (endedNow) await announceEnded(gameId, reason);
+  if (endedNow) await announceEnded(gameId, reason, { userId });
   return true;
 }
 
@@ -615,15 +615,20 @@ async function endGame(gameId, reason, { userId, answered = false } = {}) {
  * Tell the game's room it has ended, by `reason`: game:ended { gameId, reason, results }. Only the
  * end that ended the game calls this, over REST or a socket, so the room is told once. The results
  * go only to the game's players and host, as GET /results shows them only to those: a socket in the
- * room whose user is neither (no longer in the game) is told with results null.
+ * room whose user is neither (no longer in the game) is told with results null. `userId`: the user
+ * whose action ended the game, named in the report of a fault.
  */
-async function announceEnded(gameId, reason) {
+async function announceEnded(gameId, reason, { userId } = {}) {
   gamesToldEndFailed.delete(gameId);
   if (!io) return;
   const gameService = require("../services/gameService");
-  // The results are part of the news, not the news: a fault reading them still tells the room
-  const results = await gameService.getGameResults(gameId).catch(() => null);
-  const inGame = await usersInGame(gameId).catch(() => new Set());
+  // The results are part of the news, not the news: a fault reading them, or who is in the game,
+  // still tells the room, with no results to anyone, and is reported
+  const [results, inGame] = await Promise.all([gameService.getGameResults(gameId), usersInGame(gameId)]).catch((err) => {
+    console.error(`[WS] results of ended game ${gameId} not read: ${err.message}`);
+    reportError(err, { userId, tags: { game_end: reason } });
+    return [null, new Set()];
+  });
   for (const socket of await io.in(`game:${gameId}`).fetchSockets()) {
     socket.emit("game:ended", { gameId, reason, results: inGame.has(socket.data.userId) ? results : null });
   }

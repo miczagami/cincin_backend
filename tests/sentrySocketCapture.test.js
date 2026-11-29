@@ -55,6 +55,9 @@ afterEach(() => {
   jest.resetAllMocks();
 });
 
+// The host as a player, as the game's results read them
+const PLAYER = { userId: USER.id, user: { id: USER.id, displayName: USER.displayName, avatarUrl: null }, totalScore: 4, guesses: [] };
+
 const emit = (event, data) => socket.timeout(2000).emitWithAck(event, data);
 
 // Put the player's socket in the game's room, and record every game:ended it gets from now on. The
@@ -258,7 +261,7 @@ test("a fault that clears when the end is tried again is not reported, and the r
 test("an end whose first try commits but loses its answer tells the room once, and records palate stats once", async () => {
   const game = {
     id: "game-1", hostId: USER.id, status: "IN_PROGRESS",
-    bottle: { category: "WINE", tastingNotes: [] }, players: [{ userId: USER.id, guesses: [] }], guestPlayers: [],
+    bottle: { category: "WINE", tastingNotes: [] }, players: [PLAYER], guestPlayers: [],
   };
   let committed = null;
   prisma.game.findUnique.mockImplementation(async () => (committed ? { ...game, ...committed } : game));
@@ -298,10 +301,36 @@ test("an end that finds the game just ended by another, in the same millisecond,
   expect(ends).toEqual([]);
 });
 
+// The results name every player, so a room that can't be checked against the game is told none
+test("a fault reading the game as its room is told it ended sends no socket the results, and is reported tagged with the end", async () => {
+  const game = {
+    id: "game-1", hostId: USER.id, status: "IN_PROGRESS",
+    bottle: { category: "WINE", tastingNotes: [] }, players: [PLAYER], guestPlayers: [],
+  };
+  prisma.game.findUnique
+    .mockResolvedValueOnce(game) // the host's end checks the game
+    .mockResolvedValueOnce({ ...game, status: "COMPLETED" }) // the end reads the game it ended
+    .mockImplementation(() => Promise.reject(new Error("Connection refused"))); // and then the database goes
+  prisma.$transaction.mockResolvedValue(1); // the end commits
+  const ends = joinRoomAndRecordEnds("game-1");
+
+  const ack = await emit("game:end", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: true, ended: true });
+  expect(ends).toEqual([{ gameId: "game-1", reason: "HOST_ENDED", results: null }]);
+  const events = await sentry.events();
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({
+    exception: { values: [{ value: "Connection refused" }] },
+    tags: { game_end: "HOST_ENDED" },
+    user: { id: USER.id },
+  });
+});
+
 test("a fault recording palate stats after the game has ended is reported, and the host is told the game ended", async () => {
   prisma.game.findUnique.mockResolvedValue({
     id: "game-1", hostId: USER.id, status: "IN_PROGRESS",
-    bottle: { category: "WINE", tastingNotes: [] }, players: [{ userId: USER.id, guesses: [] }], guestPlayers: [],
+    bottle: { category: "WINE", tastingNotes: [] }, players: [PLAYER], guestPlayers: [],
   });
   prisma.$transaction.mockResolvedValue(1); // the end commits
   palateProfileService.recordGameResults.mockImplementation(() => Promise.reject(new Error("Palate write timed out")));

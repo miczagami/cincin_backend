@@ -80,6 +80,7 @@ model User {
   passwordResets        PasswordReset[]
   sessions              Session[]
   pushTokens            PushToken[]         // Phase 4: push notification tokens
+  sponsoredBonuses      SponsoredBonus[]    // the flat bonus, once per sponsored bottle
   engagementSummaries   EngagementSummary[] // Phase 4: monthly/quarterly summaries
   affiliateClicks       AffiliateClick[]    // Phase 4: click tracking
 
@@ -160,6 +161,7 @@ model Bottle {
   scans             BottleScan[]
   affiliateLinks    AffiliateLink[]
   sponsoredTastings SponsoredTasting[] // Phase 4
+  sponsoredBonuses  SponsoredBonus[]
 
   @@index([name])
   @@index([barcode])
@@ -328,6 +330,7 @@ model Game {
   updatedAt        DateTime     @updatedAt
 
   host            User           @relation("GameHost", fields: [hostId], references: [id])
+  sponsoredBonuses SponsoredBonus[]
   bottle          Bottle         @relation(fields: [bottleId], references: [id])
   cellarClub      CellarClub?    @relation(fields: [cellarClubId], references: [id])
   players         GamePlayer[]
@@ -725,11 +728,34 @@ model SponsoredTasting {
   gameStarts       Int       @default(0)
   createdAt        DateTime  @default(now())
 
-  bottle Bottle @relation(fields: [bottleId], references: [id], onDelete: Cascade)
+  bottle           Bottle           @relation(fields: [bottleId], references: [id], onDelete: Cascade)
+  sponsoredBonuses SponsoredBonus[]
 
   @@index([isActive, startDate, endDate])
   @@index([bottleId])
   @@map("sponsored_tastings")
+}
+
+// The flat sponsored bonus a player earned for a sponsored bottle, on their first completed game
+// with it. One per player per bottle, so the bonus is never paid twice (frontend#34, J2).
+model SponsoredBonus {
+  id                 String   @id @default(cuid())
+  userId             String
+  bottleId           String
+  gameId             String   // the game that earned it
+  sponsoredTastingId String?  // the sponsored tasting that was live then
+  points             Int
+  createdAt          DateTime @default(now())
+
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bottle           Bottle            @relation(fields: [bottleId], references: [id], onDelete: Cascade)
+  game             Game              @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  sponsoredTasting SponsoredTasting? @relation(fields: [sponsoredTastingId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, bottleId])
+  @@index([gameId])
+  @@index([sponsoredTastingId])
+  @@map("sponsored_bonuses")
 }
 
 // Sponsor copy review: only APPROVED rows reach the discovery feed

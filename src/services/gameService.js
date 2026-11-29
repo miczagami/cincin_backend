@@ -2,6 +2,7 @@ const crypto = require("crypto");
 const prisma = require("../config/database");
 const config = require("../config");
 const palateProfileService = require("./palateProfileService");
+const commerceService = require("./commerceService");
 const aiClient = require("./aiClient");
 const {
   generateCode, calculatePoints, getNoteCountRange, AppError,
@@ -1006,6 +1007,9 @@ async function endGame(gameId, reason) {
       endReason: reason,
     },
   });
+
+  // The flat sponsored bonus is part of the final scores read below
+  if (transitioned) await commerceService.awardSponsoredBonus(gameId);
 
   const game = await prisma.game.findUnique({
     where: { id: gameId },

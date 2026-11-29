@@ -103,3 +103,80 @@ describe("sponsored points in the feed", () => {
     expect(item).not.toHaveProperty("doublePoints");
   });
 });
+
+/**
+ * Play a game with `bottleId` to completion: the host, plus `joiners` (registered players who join
+ * by code) or, without joiners, one guest. Returns each player's final score by display name.
+ */
+async function playGame(host, bottleId, { joiners = [] } = {}) {
+  const hostToken = await api.login(host.email);
+  const created = await api.post("/games", {
+    bottleId,
+    multiplayerType: joiners.length ? "MULTI_DEVICE" : "PASS_THE_PHONE",
+    guestPlayerNames: joiners.length ? [] : ["Guesty"],
+  }, { token: hostToken });
+  expect(created.status).toBe(201);
+  const gameId = created.body.id;
+
+  for (const joiner of joiners) {
+    const joined = await api.post("/games/join", { gameCode: created.body.gameCode }, { token: await api.login(joiner.email) });
+    expect(joined.status).toBe(200);
+  }
+  expect((await api.post(`/games/${gameId}/start`, undefined, { token: hostToken })).status).toBe(200);
+  expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(200);
+
+  const results = await api.get(`/games/${gameId}/results`, { token: hostToken });
+  expect(results.status).toBe(200);
+  return Object.fromEntries(results.body.leaderboard.map((p) => [p.displayName, p.totalScore]));
+}
+
+describe("sponsored bonus points", () => {
+  test("a player's first completed game with a sponsored bottle earns the flat bonus", async () => {
+    const { bottleId } = await createSponsoredTasting();
+    const host = await createUser({ name: "Bonus Host" });
+
+    const scores = await playGame(host, bottleId);
+    expect(scores["Bonus Host"]).toBe(10);
+  });
+
+  test("a second completed game with the same sponsored bottle earns no second bonus", async () => {
+    const { bottleId } = await createSponsoredTasting();
+    const host = await createUser({ name: "Repeat Host" });
+
+    expect((await playGame(host, bottleId))["Repeat Host"]).toBe(10);
+    expect((await playGame(host, bottleId))["Repeat Host"]).toBe(0);
+  });
+
+  test("two players in one game each earn the bonus once, and a newcomer still earns theirs", async () => {
+    const { bottleId } = await createSponsoredTasting();
+    const host = await createUser({ name: "Pair Host" });
+    const friend = await createUser({ name: "Pair Friend" });
+    const newcomer = await createUser({ name: "Pair Newcomer" });
+
+    expect(await playGame(host, bottleId, { joiners: [friend] })).toEqual({ "Pair Host": 10, "Pair Friend": 10 });
+    expect(await playGame(host, bottleId, { joiners: [friend, newcomer] }))
+      .toEqual({ "Pair Host": 0, "Pair Friend": 0, "Pair Newcomer": 10 });
+  });
+
+  test("a bottle whose sponsored tasting is not live earns no bonus", async () => {
+    const draft = await createSponsoredTasting({ reviewStatus: "DRAFT", abacReference: null });
+    const inactive = await createSponsoredTasting({ isActive: false });
+    const ended = await createSponsoredTasting({ endDate: new Date(Date.now() - 60 * 1000) });
+    const notStarted = await createSponsoredTasting({ startDate: new Date(Date.now() + 60 * 60 * 1000) });
+    const host = await createUser({ name: "Unlive Host" });
+
+    for (const { bottleId } of [draft, inactive, ended, notStarted]) {
+      expect((await playGame(host, bottleId))["Unlive Host"]).toBe(0);
+    }
+  });
+
+  test("the feed offers no bonus on a bottle the player has already earned it for", async () => {
+    const tasting = await createSponsoredTasting();
+    const player = await createUser({ name: "Earned Player" });
+    const other = await createUser();
+    await playGame(player, tasting.bottleId);
+
+    expect((await feedFor(player)).find((i) => i.id === tasting.id).bonusPoints).toBe(0);
+    expect((await feedFor(other)).find((i) => i.id === tasting.id).bonusPoints).toBe(10);
+  });
+});

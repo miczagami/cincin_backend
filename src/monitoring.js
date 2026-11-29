@@ -86,12 +86,12 @@ const keyInTextPattern = (rule) => {
 };
 
 // Those keys inside text: JSON, JS object literals (Prisma echoes its arguments) and key=value.
-// A value is a quoted string, a Date as Prisma prints it, an object (one level of nesting inside),
+// A value is a quoted string (to its closing quote: an escaped one doesn't close it), a Date as Prisma prints it, an object (one level of nesting inside),
 // a list, a "Bearer <token>", or a bare word. A Date or list that is never closed runs to the end of the
 // text: were its ")" or "]" required, each key before it would read on to the end and fail, which is
 // quadratic.
 const KEY_IN_TEXT = new RegExp(
-  String.raw`(["']?)\b(${[...SENSITIVE_KEYS, ...NAME_KEYS].map(keyInTextPattern).join("|")})\1(\s*[:=]\s*)("[^"]*"|'[^']*'|(?:new\s+)?Date\([^)]*\)?|\{(?:[^{}]|\{[^{}]*\})*\}|\[[^\]]*\]?|Bearer\s+[^\s,&}\]]+|[^\s,&}\]]+)`,
+  String.raw`(["']?)\b(${[...SENSITIVE_KEYS, ...NAME_KEYS].map(keyInTextPattern).join("|")})\1(\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:new\s+)?Date\([^)]*\)?|\{(?:[^{}]|\{[^{}]*\})*\}|\[[^\]]*\]?|Bearer\s+[^\s,&}\]]+|[^\s,&}\]]+)`,
   "gi"
 );
 const TEXT_PATTERNS = [

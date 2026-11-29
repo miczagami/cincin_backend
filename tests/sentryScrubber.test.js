@@ -134,6 +134,8 @@ test.each([
   ["a bearer token after a colon", "Authorization: Bearer abcdef123456", ["abcdef123456"]],
   ["a bearer token after an equals sign", "authorization=Bearer abcdef123456", ["abcdef123456"]],
   ["Onfido document numbers", '{"document_numbers":[{"type":"passport","value":"PA1234567"}]}', ["PA1234567"]],
+  ["a quoted name holding escaped quotes", 'data: {\n  displayName: "Jane \\"JJ\\" Doe",\n}', ["JJ", "Doe"]],
+  ["a single-quoted name holding an escaped quote", "lastName: 'O\\'Brien Smith'", ["Brien", "Smith"]],
 ])("scrubbing removes %s from message text", (_shape, text, secrets) => {
   const { message } = scrubEvent({ message: text });
 
@@ -227,6 +229,10 @@ test.each([
   ["many lists after a key that are never closed", "name: [a ".repeat(LONG / 9)],
   ["many Dates after a key that are never closed", "dob: new Date(".repeat(LONG / 14)],
   ["many dash-joined starts of a token", "eyJa-".repeat(LONG / 5)],
+  ["a quoted name that is never closed", 'name: "' + "Jane ".repeat(LONG / 5)],
+  ["a quoted value that is never closed, holding a run of backslashes", 'password: "' + "\\".repeat(LONG)],
+  ["many quoted values, each never closed on its line", 'displayName: "a\\\n'.repeat(LONG / 18)],
+  ["many escaped quotes in one quoted name", 'name: "' + '\\"'.repeat(LONG / 2) + '"'],
 ])("scrubbing %s finishes well under a second", (_shape, text) => {
   const started = Date.now();
   scrubEvent({ message: text });

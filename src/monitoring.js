@@ -97,11 +97,15 @@ const SENSITIVE_KEYS = [
   "idnumbers", "documentnumbers", "raw", "payload", "customeremail", "customerdetails", "billingdetails",
   "shipping", "shippingdetails", "receiptemail", "paymentmethoddetails",
 ];
-// People's names: name, playerName, guestName, guestPlayerNames, hostName, accountName. Not applied
-// under object keys where Sentry itself records names (contexts, sdk, modules), which are runtime,
-// OS and package names. Singular suffixes are listed in full, so a frame's "filename" or a model's
-// "modelName" stays readable.
-const NAME_KEYS = ["name", "*names", "*playername", "*guestname", "*membername", byWords(["host name", "account name"])];
+// People's names: name, nicknames, playerName, guestName, guestPlayerNames, hostName, accountName.
+// Not applied under object keys where Sentry itself records names (contexts, sdk, modules), which
+// are runtime, OS and package names. Whose names they are is listed in full, so a frame's
+// "filename", a model's "modelName" and a list of "bottleNames" stay readable.
+const NAME_KEYS = [
+  "name", "nickname", "nicknames", "*playername", "*guestname", "*membername",
+  byWords(["player name", "player names", "guest name", "guest names", "host name", "host names", "account name",
+    "account names", "member name", "member names"], ["guestplayernames"]),
+];
 
 const normaliseKey = (key) => key.toLowerCase().replace(/[-_\s]/g, "");
 // Only a key's last words are matched to a form, so only its end is split into words, and a long

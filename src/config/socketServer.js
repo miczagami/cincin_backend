@@ -76,12 +76,12 @@ function initSocketServer(httpServer) {
     // Each handler acks { success: true, ...result } or { success: false, error }.
     // Faults (anything but an expected 4xx rejection) go to error monitoring.
     // Every event names its game. A client can send anything, or nothing (then the ack comes
-    // first), so a payload without a string gameId is refused before a handler sees it.
+    // first), so a payload without a non-empty string gameId is refused before a handler sees it.
     const on = (event, handler) => socket.on(event, async (...args) => {
       const [data] = args;
       const ack = typeof args.at(-1) === "function" ? args.at(-1) : null;
       try {
-        if (typeof data?.gameId !== "string") {
+        if (typeof data?.gameId !== "string" || data.gameId === "") {
           throw new AppError("A game ID is required", 400);
         }
         const result = await handler(data);

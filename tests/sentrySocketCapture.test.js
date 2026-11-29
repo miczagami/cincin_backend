@@ -104,6 +104,15 @@ test.each([
   expect(await sentry.events()).toEqual([]);
 });
 
+// An empty game ID names no game, so it is refused even by events that never look a game up
+test.each(["game:leave", "game:ping"])("%s with an empty game ID is refused", async (event) => {
+  const ack = await emit(event, { gameId: "" });
+
+  expect(ack).toEqual({ success: false, error: "A game ID is required" });
+  expect(prisma.gamePlayer.updateMany).not.toHaveBeenCalled();
+  expect(await sentry.events()).toEqual([]);
+});
+
 test("a heartbeat with no payload is refused, and the server carries on", async () => {
   prisma.gamePlayer.updateMany.mockResolvedValue({ count: 1 });
 

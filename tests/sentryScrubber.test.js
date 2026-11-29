@@ -497,6 +497,8 @@ test.each([
   ["The first user name given here: Jane", ["Jane"]],
   ["Password for the old user: hunter2", ["hunter2"]],
   ["The sort code we got: 12 34 56", ["34 56"]],
+  ["x failed: payment method details=hunter2", ["hunter2"]],
+  ['{"Billing Details": "12 Vine St"}', ["Vine"]],
 ])("scrubbing removes the value after a key of many words: %s", (text, secrets) => {
   const { message } = scrubEvent({ message: text });
 

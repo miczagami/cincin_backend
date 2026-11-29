@@ -172,9 +172,9 @@ const KEY_IN_TEXT = new RegExp(
   String.raw`(?<![\w%-])(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +
   String.raw`(?:${SEPARATOR}[^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+)(?=${NUMBER_STARTS}))`, "g");
 /**
- * The keys a key written in text can be: each word alone ("failed name=...", "{"name of guest":
- * ...}", "Customer Phone Number Here"), each two words side by side run together ("Phone number",
- * "sort code", "cell no"), its last word from one of its last few "-" on ("x-name" is a name), and
+ * The keys a key written in text can be: its words run together ("payment method details"), each
+ * word alone ("failed name=...", "{"name of guest": ...}", "Customer Phone Number Here"), each two
+ * words side by side run together ("Phone number", "sort code", "cell no"), its last word from one of its last few "-" on ("x-name" is a name), and
  * the keys in brackets after it
  * ("user[phone]"). A fixed few for each word, so a long run of "-" joined words is read a fixed
  * number of times. A label whose first word is a key goes too ("Password reset: link expired"), as
@@ -190,7 +190,7 @@ function keysWritten(written, index) {
   // A word that only looks like a key is no part of one run together with another ("v2 mobile_os=")
   const own = words.map((word) => (NOT_KEYS.has(normaliseKey(word)) ? "|" : word));
   const pairs = own.slice(1).map((word, i) => own[i] + word);
-  return { keys: [...new Set([...words, ...pairs, ...lastParts, ...inBrackets])], lastTwoWords: words.slice(-2).join("") };
+  return { keys: [...new Set([own.join(""), ...words, ...pairs, ...lastParts, ...inBrackets])], lastTwoWords: words.slice(-2).join("") };
 }
 
 // Where a value written in text ends can't be told from the text (a name can hold brackets, commas

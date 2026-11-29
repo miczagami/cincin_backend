@@ -293,6 +293,7 @@ const SPELLINGS = [
   ["mobileNumber", "+61 412 345 678"],
   ["mobile_phone", "+61 412 345 678"],
   ["telephone", "+61 412 345 678"],
+  ["cell", "+61 412 345 678"],
   ["contactNumber", "+61 412 345 678"],
   ["contactMobile", "+61 412 345 678"],
   ["Mobile Number", "+61 412 345 678"],
@@ -473,7 +474,8 @@ test("a key of two words whose second word is a name filters the whole name", ()
 });
 
 // Written with no separator, a number straight after its key is still the number: from it to the end
-// of the line goes
+// of the line goes. After a phone word any number does ("mobile 5G" goes too), after an "iPhone"
+// only a phone number; an IBAN starts with letters
 test.each([
   ["an account number", "payout failed: account number 12 3456 7890 with no separator", "payout failed: account number [Filtered]"],
   ["a phone number", "SMS failed: Mobile Number +61 412 345 678 unreachable", "SMS failed: Mobile Number [Filtered]"],
@@ -491,6 +493,32 @@ test.each([
   ["a number after phones", "SMS failed: phones 0412 345 678 unreachable", "SMS failed: phones [Filtered]"],
   ["a number after a document number", "check failed: document number 12345678 rejected", "check failed: document number [Filtered]"],
   ["any number after a phone number key", "SMS failed: phone number 1234 (attempt 2)", "SMS failed: phone number [Filtered]"],
+  ["a short number after phone", "phone 12345", "phone [Filtered]"],
+  ["a short number after mobile phone", "mobile phone 1234 (attempt 2)", "mobile phone [Filtered]"],
+  ["a count after phone", "phone 12345 retries", "phone [Filtered]"],
+  ["a second factor after phone", "phone 2FA setup failed", "phone [Filtered]"],
+  ["a network after mobile", "slow on mobile 5G network", "slow on mobile [Filtered]"],
+  ["a network after Mobile", "Mobile 4G lost", "Mobile [Filtered]"],
+  ["a browser's version after mobile", "Safari mobile 17.2 crashed", "Safari mobile [Filtered]"],
+  ["a count after phone and a full stop", "Called phone. 3 retries", "Called phone. [Filtered]"],
+  ["a phone number with its area code in brackets", "phone (02) 9876 5432", "phone [Filtered]"],
+  ["a number after cell", "cell 0412 345 678", "cell [Filtered]"],
+  ["a number after phone nr", "phone nr 0412", "phone nr [Filtered]"],
+  ["a number after acct", "acct 12 3456", "acct [Filtered]"],
+  ["a number after card", "card 4242 4242 4242 4242", "card [Filtered]"],
+  ["a number after cvv", "cvv 123", "cvv [Filtered]"],
+  ["a number after cvc", "cvc 123", "cvc [Filtered]"],
+  ["a number after bsb", "bsb 062 000", "bsb [Filtered]"],
+  ["an IBAN after iban", "iban DE89370400440532013000", "iban [Filtered]"],
+  ["an IBAN holding spaces after iban", "iban DE89 3704", "iban [Filtered]"],
+  ["an IBAN after IBAN", "IBAN GB33BUKB20201555555555", "IBAN [Filtered]"],
+  ["an IBAN after account", "account DE89370400440532013000", "account [Filtered]"],
+  ["a one-time code after otp", "otp 482913", "otp [Filtered]"],
+  ["a code after code", "code 482913", "code [Filtered]"],
+  ["a code after verification code", "verification code 482913", "verification code [Filtered]"],
+  ["a code after security code", "security code 123", "security code [Filtered]"],
+  ["a code after auth code", "auth code 4821", "auth code [Filtered]"],
+  ["a PIN after pin code", "pin code 1234", "pin code [Filtered]"],
 ])("scrubbing removes %s written straight after its key, and the rest of its line", (_kind, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
@@ -502,13 +530,9 @@ test.each([
   ["a word before a key", "the room 12 is free"],
   ["a user agent's version after a word", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"],
   ["a phone's model number", "crash on iPhone 15 Pro"],
-  ["a network after mobile", "slow on mobile 5G network"],
-  ["a second factor after phone, and the stack after it", "phone 2FA setup failed\n    at setup (/app/src/x.js:1:2)"],
-  ["a count of five digits after phone", "phone 12345 retries"],
-  ["a network after Mobile", "Mobile 4G lost"],
-  ["a browser's version after mobile", "Safari mobile 17.2 crashed"],
-  ["a count after phone and a full stop", "Called phone. 3 retries"],
   ["a count after a word that only holds pin", "ping 3 times"],
+  ["a status code", "Request failed with status code 500"],
+  ["an error code", "Prisma error code 2002 raised"],
   ["a version after a full stop", "upgraded to v. 18 today"],
 ])("scrubbing keeps %s", (_kind, text) => {
   expect(scrubEvent({ message: text }).message).toBe(text);

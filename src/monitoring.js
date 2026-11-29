@@ -137,7 +137,8 @@ const TEXT_PATTERNS = [
 // quoted key is read only from its quote. A number can also follow a phone, card or bank number key
 // straight after a space ("account number 12 3456").
 const KEY_WORD = String.raw`\w[\w-]*`;
-const NEXT_WORD = String.raw`[ \t]+[A-Za-z_][\w-]*`;
+// A word that starts like an IBAN ("DE89") is a value, not a key's word
+const NEXT_WORD = String.raw`[ \t]+(?![A-Za-z]{2}\d{2})[A-Za-z_][\w-]*`;
 // An index or a key in brackets after a key, as a query string or a flattened object writes it
 // ("guestPlayerNames[]=", "names.1:", "name[first]=", "user[phone]="). A key can start after a
 // dot ("card.number", "user.2fa_secret"), the path before it read with it (parentPath), but not at
@@ -145,6 +146,8 @@ const NEXT_WORD = String.raw`[ \t]+[A-Za-z_][\w-]*`;
 const INDEX = String.raw`(?:\[[\w-]*\]|\.\d+)*`;
 // In quotes, a dotted path is one key ('"card.number"')
 const QUOTED_INDEX = String.raw`(?:\[[\w-]*\]|\.[\w-]+)*`;
+// How a number after a key with no separator starts (numberAfter)
+const NUMBER_STARTS = String.raw`[+(]?\d|[A-Za-z]{2}\d{2}`;
 // A quote: ", ' or `, or one escaped with a backslash, as JSON inside a string writes it
 const QUOTE = String.raw`\\?["'\`]`;
 // The value's opening quote is not read with the key, so a quoted key straight after a key that
@@ -152,7 +155,7 @@ const QUOTE = String.raw`\\?["'\`]`;
 const KEY_IN_TEXT = new RegExp(
   String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_WORD})*)(${QUOTED_INDEX})\1|\[-*(${KEY_WORD}(?:${NEXT_WORD}){0,2})\]|` +
   String.raw`(?<![\w-])(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,2})(${INDEX}))` +
-  String.raw`(?:\s*[:=][^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+)(?=\+?\d))`, "g");
+  String.raw`(?:\s*[:=][^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+)(?=${NUMBER_STARTS}))`, "g");
 /**
  * The keys a key written in text can be: its words run together ("Phone number", "PIN num",
  * "Customer Phone Number Here"), each word alone ("failed name=...", "{"name of guest": ...}"), its
@@ -205,20 +208,22 @@ function valueEnd(text, valueAt, lineEnd) {
 }
 // With no ":" or "=", a number straight after a phone, account, card or PIN key is its value
 // ("phone 0412", "bank account 12 3456", "pin 1234"), from it to the end of the line, as is one after
-// any sensitive key that ends in "number" or "no" ("Mobile Number 1234"). After a phone word alone
-// only a phone number is: one that starts with "+" or "0", or of six digits or more, so "mobile 5G",
-// "phone 2FA", "Safari mobile 17.2" and an "iPhone 15" stay. The key is read as its last two words
-// run together.
-const NUMBER_ENDING = /(?:number|no|num|nr)$/;
+// any sensitive key that ends in "number" or "no" ("Mobile Number 1234"), in "code" or "key"
+// ("security code 123"), or is a token's ("otp 482913"). So is an IBAN, which starts with letters
+// ("iban DE89 3704"), and a phone number with its area code in brackets ("phone (02) 9876 5432").
+// After a phone word any number goes ("mobile 5G" goes too); after an "iPhone" only a phone number
+// does, one that starts with "+" or "0" or of six digits or more, so an "iPhone 15" stays. The key is
+// read as its last two words run together.
+const NUMBER_ENDING = /(?:number|no|num|nr|token|apikey|otp)$/;
 const endsInOneOf = (words) => new RegExp(`(?:${words.join("|")})$`);
 const PHONE_END = endsInOneOf([...PHONE_WORDS, ...WHOLE_PHONE_KEYS]);
 const NUMBER_END = endsInOneOf(NUMBERED_WORDS);
-const PHONE_NUMBER_AFTER_KEY = /(?:\+\d|0|\d(?:[ -]?\d){5})[^\r\n]*/y;
-const NUMBER_AFTER_KEY = /\+?\d[^\r\n]*/y;
+const PHONE_NUMBER_AFTER_KEY = /(?:\+\d|\(?0|\d(?:[ -]?\d){5})[^\r\n]*/y;
+const NUMBER_AFTER_KEY = new RegExp(String.raw`(?:${NUMBER_STARTS})[^\r\n]*`, "y");
 function numberAfter(lastTwoWords) {
   const k = singular(normaliseKey(lastTwoWords));
-  if (NUMBER_ENDING.test(k)) return NUMBER_AFTER_KEY;
-  if (PHONE_END.test(k)) return PHONE_NUMBER_AFTER_KEY;
+  if (NUMBER_ENDING.test(k) || CODE_OR_KEY.test(k)) return NUMBER_AFTER_KEY;
+  if (PHONE_END.test(k)) return k.endsWith("iphone") ? PHONE_NUMBER_AFTER_KEY : NUMBER_AFTER_KEY;
   return NUMBER_END.test(k) ? NUMBER_AFTER_KEY : null;
 }
 

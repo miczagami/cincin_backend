@@ -143,8 +143,8 @@ const MARKER = `(?:${[FILTERED, ...TEXT_PATTERNS.map(([, replacement]) => replac
 // Keys inside text: JSON, JS object literals (Prisma echoes its arguments), key=value and
 // command-line options ("--password=..."). A key is a word, which can start with a digit
 // ("2fa_secret"), or two or three words apart ("Phone number", "account  no", "user PIN num"), or in
-// quotes any number of words ("Bank Account Number"), joined with "_" or "-" as it likes, then ":"
-// or "=" and any opening quote. It starts only where a run of word characters and "-" starts, after
+// quotes any number of words ("Bank Account Number"), or in brackets ("[password]="), joined with
+// "_" or "-" as it likes, then ":" or "=". It starts only where a run of word characters and "-" starts, after
 // any "-" that start the run, so a long run is read once, not once from every position in it, and a
 // quoted key is read only from its quote. A number can also follow a phone, card or bank number key
 // straight after a space ("account number 12 3456").
@@ -154,9 +154,14 @@ const NEXT_WORD = String.raw`[ \t]+[A-Za-z_][\w-]*`;
 // ("guestPlayerNames[]=", "names.1:", "name[first]=", "user[phone]="). A key doesn't start at an
 // index's digits, so a long run of indexes is read once.
 const INDEX = String.raw`(?:\[[\w-]*\]|\.\d+)*`;
+// A quote: ", ' or `, or one escaped with a backslash, as JSON inside a string writes it
+const QUOTE = String.raw`\\?["'\`]`;
+// The value's opening quote is not read with the key, so a quoted key straight after a key that
+// isn't sensitive ('Unknown arg: "name": ...') is read from its own quote
 const KEY_IN_TEXT = new RegExp(
-  String.raw`(?:(["'])(?<![\w-])-*(${KEY_WORD}(?:${NEXT_WORD})*)(${INDEX})\1|(?<![\w-])(?!(?<=\.)\d)-*(${KEY_WORD}(?:${NEXT_WORD}){0,2})(${INDEX}))` +
-  String.raw`(?:\s*[:=][^\S\r\n]*(["']?)|(\.?[ \t]+)(?=\+?\d))`, "g");
+  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_WORD})*)(${INDEX})\1|\[-*(${KEY_WORD}(?:${NEXT_WORD}){0,2})\]|` +
+  String.raw`(?<![\w-])(?!(?<=\.)\d)-*(${KEY_WORD}(?:${NEXT_WORD}){0,2})(${INDEX}))` +
+  String.raw`(?:\s*[:=][^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+)(?=\+?\d))`, "g");
 /**
  * The keys a key written in text can be: its words run together ("Phone number", "PIN num",
  * "Customer Phone Number Here"), each word alone ("failed name=...", "{"name of guest": ...}"), its
@@ -251,13 +256,13 @@ function scrubText(text) {
   let kept = 0;
   KEY_IN_TEXT.lastIndex = 0;
   for (let key = KEY_IN_TEXT.exec(text); key; key = KEY_IN_TEXT.exec(text)) {
-    const [match, , quotedKey, quotedIndex, bareKey, bareIndex, openingQuote, noSeparator] = key;
-    const written = quotedKey ?? bareKey;
-    const readers = valueReader(keysWritten(written, quotedIndex ?? bareIndex), {
+    const [match, , quotedKey, quotedIndex, keyInBrackets, bareKey, bareIndex, openingQuote, noSeparator] = key;
+    const written = quotedKey ?? keyInBrackets ?? bareKey;
+    const readers = valueReader(keysWritten(written, quotedIndex ?? bareIndex ?? ""), {
       noSeparator: noSeparator !== undefined, quoted: Boolean(openingQuote),
     });
     if (!readers) continue;
-    const valueAt = key.index + match.length;
+    const valueAt = key.index + match.length + (openingQuote?.length ?? 0);
     let value = null;
     for (const reader of readers) {
       reader.lastIndex = valueAt;

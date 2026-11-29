@@ -399,6 +399,21 @@ test.each([
   expect(message).toContain("[Filtered]");
 });
 
+// A quoted key straight after another key's separator is read from its own quote, as Prisma's
+// "Unknown arg" errors write it; a quote can be escaped (JSON inside a string) or a backtick, and a
+// key can be in brackets
+test.each([
+  ['Unknown arg: "name": "Jane Citizen"', 'Unknown arg: "name": "[Filtered]'],
+  ["error: 'password': hunter2", "error: 'password': [Filtered]"],
+  ['reason: "Bank Account Number": 12 3456', 'reason: "Bank Account Number": [Filtered]'],
+  ['{\\"password\\":\\"hunter2\\"}', '{\\"password\\":\\"[Filtered]'],
+  ['"body":"{\\"guestName\\":\\"Jane Citizen\\"}"', '"body":"{\\"guestName\\":\\"[Filtered]'],
+  ["`password`: hunter2", "`password`: [Filtered]"],
+  ["[password]=hunter2", "[password]=[Filtered]"],
+])("scrubbing removes the value under the key quoted or in brackets in %s", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
 // Words before a ":" are a key when any of them, or all of them run together, is a key, so a
 // label whose first word is one goes ("Password reset: ..."), as a "card holder: ..." would
 test.each([

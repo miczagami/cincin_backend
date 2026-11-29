@@ -162,6 +162,26 @@ test.each([
   for (const secret of secrets) expect(message).not.toContain(secret);
 });
 
+// Under an object key and inside text, the same keys are filtered
+test.each([
+  ["a cookie", 'request failed: cookie="s3ss10n-c00k1e"', "s3ss10n-c00k1e"],
+  ["an API key", "Onfido 401: api_key=live_abc123def", "live_abc123def"],
+  ["a signature", 'webhook rejected: {"signature":"a3f1c9e0d2b4"}', "a3f1c9e0d2b4"],
+  ["a provider's raw error", "Stripe failed: raw={customer:cus_Jane}", "cus_Jane"],
+  ["a password whose key ends in password", 'data: { newPassword: "hunter2-correct-horse" }', "hunter2-correct-horse"],
+])("scrubbing removes %s written in text, as it does under an object key", (_kind, text, secret) => {
+  const { message } = scrubEvent({ message: text });
+
+  expect(message).not.toContain(secret);
+});
+
+test.each([
+  ["a key that starts with password", { passwordResetCode: "481516" }, "481516"],
+  ["a key that ends in names", { nicknames: ["JJ"] }, "JJ"],
+])("scrubbing removes %s under an object key, as it does in text", (_kind, extra, secret) => {
+  expect(JSON.stringify(scrubEvent({ extra }).extra)).not.toContain(secret);
+});
+
 test("scrubbing keeps the names Sentry itself records about the runtime and SDK", () => {
   const event = scrubEvent({
     contexts: { runtime: { name: "node" }, os: { name: "Linux" } },

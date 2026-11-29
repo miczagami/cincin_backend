@@ -49,38 +49,49 @@ function sentryOptions(env = process.env) {
 
 const FILTERED = "[Filtered]";
 
-// Keys whose values are personal data or secrets, compared lowercase without "_" or "-"
-const SENSITIVE_KEYS = new Set([
+// Keys whose values are personal data or secrets, under an object key or written in text.
+// Compared lowercase without "_" or "-". A key matches whole, or with a "*", as the start
+// ("password*") or the end ("*token") of a longer key.
+const SENSITIVE_KEYS = [
   "email", "displayname", "firstname", "lastname", "fullname", "username",
   "dob", "dateofbirth", "birthdate", "phone", "address", "addresses",
-  "password", "passwordhash", "authorization", "cookie", "cookies", "setcookie", "signature",
-  "stripesignature", "xsha2signature", "apikey", "secret",
+  "password*", "*password", "authorization", "cookie", "cookies", "setcookie", "signature",
+  "stripesignature", "xsha2signature", "apikey", "*secret", "*token",
   // Provider payloads: Onfido applicants, documents and reports; Stripe customers and raw errors
   "applicant", "applicants", "document", "documents", "report", "reports", "breakdown", "properties",
   "idnumbers", "documentnumbers", "raw", "payload", "customeremail", "customername", "customerdetails", "billingdetails",
   "shipping", "shippingdetails", "receiptemail", "paymentmethoddetails", "card",
-]);
-const SENSITIVE_KEY_SUFFIXES = ["token", "password", "secret"];
-// People's names: name, playerName, guestName, guestPlayerNames. Not applied where Sentry itself
-// records names (contexts, sdk, modules), which are runtime, OS and package names.
-// Suffixes are listed in full, so a frame's "filename" or a model's "modelName" stays readable.
-const NAME_KEYS = new Set(["name", "names"]);
-const NAME_KEY_SUFFIXES = ["playername", "playernames", "guestname", "guestnames", "membername", "membernames"];
+];
+// People's names: name, playerName, guestName, guestPlayerNames. Not applied under object keys where
+// Sentry itself records names (contexts, sdk, modules), which are runtime, OS and package names.
+// Singular suffixes are listed in full, so a frame's "filename" or a model's "modelName" stays readable.
+const NAME_KEYS = ["name", "*names", "*playername", "*guestname", "*membername"];
+
 const normaliseKey = (key) => key.toLowerCase().replace(/[-_]/g, "");
+const keyMatches = (k, rule) => {
+  if (rule.startsWith("*")) return k.endsWith(rule.slice(1));
+  if (rule.endsWith("*")) return k.startsWith(rule.slice(0, -1));
+  return k === rule;
+};
 const isSensitiveKey = (key, { names = true } = {}) => {
   const k = normaliseKey(key);
-  return SENSITIVE_KEYS.has(k)
-    || SENSITIVE_KEY_SUFFIXES.some((suffix) => k.endsWith(suffix))
-    || (names && (NAME_KEYS.has(k) || NAME_KEY_SUFFIXES.some((suffix) => k.endsWith(suffix))));
+  return SENSITIVE_KEYS.some((rule) => keyMatches(k, rule)) || (names && NAME_KEYS.some((rule) => keyMatches(k, rule)));
 };
 
-// The same keys written inside text: JSON, JS object literals (Prisma echoes its arguments) and key=value.
+// The same keys as they are written in text: any letter may be followed by "_" or "-", and a
+// "*" is any run of word characters
+const keyInTextPattern = (rule) => {
+  const spelled = rule.replace(/^\*|\*$/g, "").split("").join("[-_]?");
+  return `${rule.startsWith("*") ? String.raw`\w*` : ""}${spelled}${rule.endsWith("*") ? String.raw`\w*` : ""}`;
+};
+
+// Those keys inside text: JSON, JS object literals (Prisma echoes its arguments) and key=value.
 // A value is a quoted string, a Date as Prisma prints it, an object (one level of nesting inside),
 // a list, a "Bearer <token>", or a bare word. A Date or list that is never closed runs to the end of the
 // text: were its ")" or "]" required, each key before it would read on to the end and fail, which is
 // quadratic.
 const KEY_IN_TEXT = new RegExp(
-  String.raw`(["']?)\b(email|password\w*|name|\w*names|\w*(?:player|guest|member)_?name|display_?name|first_?name|last_?name|full_?name|user_?name|dob|date_?of_?birth|birth_?date|phone|address|authorization|document_?numbers|id_?numbers|\w*token|\w*secret)\1(\s*[:=]\s*)("[^"]*"|'[^']*'|(?:new\s+)?Date\([^)]*\)?|\{(?:[^{}]|\{[^{}]*\})*\}|\[[^\]]*\]?|Bearer\s+[^\s,&}\]]+|[^\s,&}\]]+)`,
+  String.raw`(["']?)\b(${[...SENSITIVE_KEYS, ...NAME_KEYS].map(keyInTextPattern).join("|")})\1(\s*[:=]\s*)("[^"]*"|'[^']*'|(?:new\s+)?Date\([^)]*\)?|\{(?:[^{}]|\{[^{}]*\})*\}|\[[^\]]*\]?|Bearer\s+[^\s,&}\]]+|[^\s,&}\]]+)`,
   "gi"
 );
 const TEXT_PATTERNS = [

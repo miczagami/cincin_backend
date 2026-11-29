@@ -141,13 +141,15 @@ async function playGame(host, bottleId, { joiners = [] } = {}) {
   return Object.fromEntries(results.body.leaderboard.map((p) => [p.displayName, p.totalScore]));
 }
 
-// The database refuses the next sponsored bonus written for `bottleId`, as a dropped connection would
-async function failNextBonusWrite(bottleId) {
+// The database refuses the next `times` sponsored bonuses written for `bottleId` (every one, without
+// `times`), as a dropped connection would
+async function failBonusWrites(bottleId, { times } = {}) {
   await prisma.$executeRawUnsafe("CREATE SEQUENCE IF NOT EXISTS test_bonus_write_failures");
+  const counted = times === undefined ? "" : ` AND nextval('test_bonus_write_failures') <= ${Number(times)}`;
   await prisma.$executeRawUnsafe(`
     CREATE OR REPLACE FUNCTION test_fail_bonus_write() RETURNS trigger AS $$
     BEGIN
-      IF NEW."bottleId" = '${bottleId}' AND nextval('test_bonus_write_failures') = 1 THEN
+      IF NEW."bottleId" = '${bottleId}'${counted} THEN
         RAISE EXCEPTION 'bonus write failed';
       END IF;
       RETURN NEW;
@@ -223,7 +225,7 @@ describe("sponsored bonus points", () => {
     const guess = await api.post(`/games/${gameId}/guess`, { guessText: "vanilla" }, { token: hostToken });
     expect(guess.status).toBe(200);
 
-    await failNextBonusWrite(bottleId);
+    await failBonusWrites(bottleId, { times: 1 });
     try {
       expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(500);
     } finally {

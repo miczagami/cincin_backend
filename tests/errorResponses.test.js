@@ -14,21 +14,11 @@ const config = require("../src/config");
 const { captureConsole } = require("./captureConsole");
 
 const app = require("../src/app");
+const { listenDuringTests } = require("./listening");
 
 const USER = { id: "user-7f3a", displayName: "Jane Doe", subscriptionTier: "FREE", ageVerified: true, emailVerified: true, deletedAt: null };
 
-let server;
-let base;
-beforeAll((done) => {
-  server = app.listen(0, () => {
-    base = `http://127.0.0.1:${server.address().port}`;
-    done();
-  });
-});
-afterAll(async () => {
-  server.closeAllConnections();
-  await new Promise((resolve) => server.close(resolve));
-});
+const server = listenDuringTests(app);
 let consoleOut;
 beforeEach(() => { consoleOut = captureConsole(); });
 afterEach(() => {
@@ -36,7 +26,7 @@ afterEach(() => {
   jest.resetAllMocks();
 });
 
-const login = () => fetch(`${base}/api/auth/login`, {
+const login = () => fetch(`${server.base}/api/auth/login`, {
   method: "POST",
   headers: { "content-type": "application/json" },
   body: JSON.stringify({ email: "jane.doe@example.com", password: "x" }),
@@ -59,7 +49,7 @@ test("a validation failure is a 400 with the failing fields", async () => {
   prisma.session.findUnique.mockResolvedValue({ userId: USER.id, expiresAt: new Date(Date.now() + 60000), user: USER });
   const token = jwt.sign({ userId: USER.id, sid: "session-1", type: "access" }, config.jwt.secret);
 
-  const res = await fetch(`${base}/api/clubs`, {
+  const res = await fetch(`${server.base}/api/clubs`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
     body: JSON.stringify({ name: "x" }),

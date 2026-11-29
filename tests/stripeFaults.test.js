@@ -30,6 +30,7 @@ const { captureConsole } = require("./captureConsole");
 
 const sentry = startRecordingSentry();
 const app = require("../src/app");
+const { listenDuringTests } = require("./listening");
 
 const USER = {
   id: "user-7f3a",
@@ -43,17 +44,8 @@ const USER = {
   deletedAt: null,
 };
 
-let server;
-let base;
-beforeAll((done) => {
-  server = app.listen(0, () => {
-    base = `http://127.0.0.1:${server.address().port}`;
-    done();
-  });
-});
+const server = listenDuringTests(app);
 afterAll(async () => {
-  server.closeAllConnections();
-  await new Promise((resolve) => server.close(resolve));
   await sentry.stop();
 });
 let consoleOut;
@@ -72,7 +64,7 @@ afterEach(() => {
 const stripeError = (type, statusCode, message, extra = {}) =>
   Object.assign(StripeErrors.StripeError.generate({ type, message, ...extra }), { statusCode });
 
-const checkout = () => fetch(`${base}/api/subscription/checkout`, {
+const checkout = () => fetch(`${server.base}/api/subscription/checkout`, {
   method: "POST",
   headers: {
     "content-type": "application/json",

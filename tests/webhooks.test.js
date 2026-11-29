@@ -11,22 +11,12 @@ delete process.env.STRIPE_WEBHOOK_SECRET;
 jest.mock("../src/config/database", () => ({ user: { findUnique: jest.fn(), update: jest.fn() } }));
 
 const app = require("../src/app");
+const { listenDuringTests } = require("./listening");
 
-let server;
-let base;
-beforeAll((done) => {
-  server = app.listen(0, () => {
-    base = `http://127.0.0.1:${server.address().port}`;
-    done();
-  });
-});
-afterAll(() => new Promise((resolve) => {
-  server.closeAllConnections();
-  server.close(() => resolve());
-}));
+const server = listenDuringTests(app);
 
 test("Stripe webhook is rejected when Stripe is not configured", async () => {
-  const res = await fetch(`${base}/api/subscription/webhook`, {
+  const res = await fetch(`${server.base}/api/subscription/webhook`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ type: "checkout.session.completed", data: { object: { metadata: { userId: "u1" } } } }),
@@ -39,7 +29,7 @@ test("age-verify webhook checks the signature over the raw body", async () => {
   const body = '{ "payload": { "resource_type": "report", "action": "report.completed" } }';
   const sig = crypto.createHmac("sha256", "whsec_test").update(body).digest("hex");
 
-  const good = await fetch(`${base}/api/auth/age-verify/webhook`, {
+  const good = await fetch(`${server.base}/api/auth/age-verify/webhook`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-sha2-signature": sig },
     body,
@@ -47,7 +37,7 @@ test("age-verify webhook checks the signature over the raw body", async () => {
   expect(good.status).toBe(200);
   expect(await good.json()).toMatchObject({ received: true, ignored: true });
 
-  const bad = await fetch(`${base}/api/auth/age-verify/webhook`, {
+  const bad = await fetch(`${server.base}/api/auth/age-verify/webhook`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-sha2-signature": "nope" },
     body,

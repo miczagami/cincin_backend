@@ -413,16 +413,19 @@ describe("the last player opting out over sockets while the bonus write fails", 
     }
   });
 
-  test("a write that keeps failing records the opt-out, and leaves the game in progress for a later end", async () => {
+  test("a write that keeps failing records the opt-out, tells the room the end failed, and leaves the game in progress for a later end", async () => {
     const game = await startSocketGame("Stall");
     try {
       await failBonusWrites(game.bottleId);
       const hostEnds = recordEnds(game.hostSocket);
       await emitAck(game.hostSocket, "game:opt-out", { gameId: game.gameId });
+      const hostSeesEndFail = nextEvent(game.hostSocket, "game:end-failed");
 
       const ack = await game.friendSocket.timeout(10000).emitWithAck("game:opt-out", { gameId: game.gameId });
 
       expect(ack).toMatchObject({ success: true, message: "Score locked" });
+      // So the app can offer the host End Game, which ends it over REST
+      expect(await hostSeesEndFail).toEqual({ gameId: game.gameId, error: expect.any(String) });
       await emitAck(game.hostSocket, "game:ping", { gameId: game.gameId });
       expect(hostEnds).toEqual([]);
       expect(await game.status()).toBe("IN_PROGRESS");

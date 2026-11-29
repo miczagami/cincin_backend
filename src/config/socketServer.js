@@ -407,7 +407,7 @@ async function handleHostEnd(socket, gameId) {
   }
 
   if (!(await endGame(gameId, "HOST_ENDED", { userId: socket.userId }))) {
-    return { success: false, error: "The game could not be ended. Please try again." };
+    return { success: false, error: END_FAILED };
   }
   return { ended: true };
 }
@@ -551,13 +551,18 @@ async function revealRoundResults(gameId, roundNumber) {
   setTimeout(() => startNewRound(gameId), 3000);
 }
 
+const END_FAILED = "The game could not be ended. Please try again.";
+
 /**
  * End the game and broadcast results. Resolves to whether the game has ended. Only the end that
  * ended it broadcasts, so the room is told once.
  * gameService.endGame tries a failed end once more itself, and reports a fault after the end has
  * committed (recording palate stats) without passing it on, as the game has ended. If the end
- * still fails, the fault is reported (naming `userId`, the player whose event ended the game, if any), nobody is told the
- * game ended, and its room stays, so a later end can complete it.
+ * still fails, the fault is reported (naming `userId`, the player whose event ended the game, if
+ * any), nobody is told the game ended, and its room stays, so a later end can complete it. The
+ * room gets game:end-failed { gameId, error }: an end the server starts itself (the last opt-out,
+ * the last round, every note claimed, the host gone) has nobody waiting on an answer, and the app
+ * can then offer the host End Game.
  */
 async function endGame(gameId, reason, { userId } = {}) {
   const gameService = require("../services/gameService");
@@ -568,6 +573,7 @@ async function endGame(gameId, reason, { userId } = {}) {
   } catch (err) {
     console.error(`[WS] endGame failed, game ${gameId} left in progress: ${err.message}`);
     reportError(err, { userId, tags: { game_end: reason } });
+    io.to(`game:${gameId}`).emit("game:end-failed", { gameId, error: END_FAILED });
     return false;
   }
   // Another end completed the game meanwhile, and told the room

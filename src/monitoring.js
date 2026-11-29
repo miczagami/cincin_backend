@@ -32,6 +32,8 @@ function sentryOptions(env = process.env) {
       databaseQueryData: false,
       genAI: { inputs: false, outputs: false }, // label photos and players' guesses
     },
+    // Error text can carry a player's input at any length; the SDK cuts it short before beforeSend
+    maxValueLength: 8192,
     beforeSend: scrubEvent,
     integrations: [
       // The error handler reports faults itself (reportError), with the 4xx rule the API answers by
@@ -74,14 +76,20 @@ const isSensitiveKey = (key, { names = true } = {}) => {
 
 // The same keys written inside text: JSON, JS object literals (Prisma echoes its arguments) and key=value.
 // A value is a quoted string, a Date as Prisma prints it, an object (one level of nesting inside),
-// a list, a "Bearer <token>", or a bare word.
+// a list, a "Bearer <token>", or a bare word. A Date or list that is never closed runs to the end of the
+// text: were its ")" or "]" required, each key before it would read on to the end and fail, which is
+// quadratic.
 const KEY_IN_TEXT = new RegExp(
-  String.raw`(["']?)\b(email|password\w*|name|\w*names|\w*(?:player|guest|member)_?name|display_?name|first_?name|last_?name|full_?name|user_?name|dob|date_?of_?birth|birth_?date|phone|address|authorization|document_?numbers|id_?numbers|\w*token|\w*secret)\1(\s*[:=]\s*)("[^"]*"|'[^']*'|(?:new\s+)?Date\([^)]*\)|\{(?:[^{}]|\{[^{}]*\})*\}|\[[^\]]*\]|Bearer\s+[^\s,&}\]]+|[^\s,&}\]]+)`,
+  String.raw`(["']?)\b(email|password\w*|name|\w*names|\w*(?:player|guest|member)_?name|display_?name|first_?name|last_?name|full_?name|user_?name|dob|date_?of_?birth|birth_?date|phone|address|authorization|document_?numbers|id_?numbers|\w*token|\w*secret)\1(\s*[:=]\s*)("[^"]*"|'[^']*'|(?:new\s+)?Date\([^)]*\)?|\{(?:[^{}]|\{[^{}]*\})*\}|\[[^\]]*\]?|Bearer\s+[^\s,&}\]]+|[^\s,&}\]]+)`,
   "gi"
 );
 const TEXT_PATTERNS = [
-  [/[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[email]"],
-  [/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[token]"], // JWTs: our access tokens, Onfido SDK tokens
+  // The lookbehind starts a match only where an address can start, so a long run of word
+  // characters is read once, not once from every position in it
+  [/(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[email]"],
+  // JWTs: our access tokens, Onfido SDK tokens. The first part stops before a "-eyJ", where the
+  // next token can start, so no part is read again from each start inside it.
+  [/\beyJ(?:\w|-(?!eyJ))+\.[\w-]+\.[\w-]+/g, "[token]"],
   [/\b(?:sk|rk|pk)_(?:live|test)_\w+/g, "[stripe key]"],
   [/\bwhsec_\w+/g, "[stripe key]"],
 ];

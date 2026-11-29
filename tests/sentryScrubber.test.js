@@ -198,3 +198,18 @@ test("scrubbing keeps what diagnosing the error needs", () => {
   expect(event.contexts.runtime).toEqual({ name: "node", version: "v22.23.5" });
   expect(event.transaction).toBe("POST /api/auth/signup");
 });
+
+// Error text is as long as a player makes it (Prisma echoes a socket payload back), and scrubbing
+// runs on the event loop, so its time must grow with the text's length, never with its square
+const LONG = 1_000_000;
+test.each([
+  ["a long run of word characters", "a".repeat(LONG)],
+  ["many lists after a key that are never closed", "name: [a ".repeat(LONG / 9)],
+  ["many Dates after a key that are never closed", "dob: new Date(".repeat(LONG / 14)],
+  ["many dash-joined starts of a token", "eyJa-".repeat(LONG / 5)],
+])("scrubbing %s finishes well under a second", (_shape, text) => {
+  const started = Date.now();
+  scrubEvent({ message: text });
+
+  expect(Date.now() - started).toBeLessThan(1000);
+});

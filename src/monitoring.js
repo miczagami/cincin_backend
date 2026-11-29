@@ -51,8 +51,8 @@ const FILTERED = "[Filtered]";
 
 // Keys whose values are personal data or secrets, under an object key or written in text.
 // Compared lowercase without "_", "-" or spaces, so "account number", "Card Number" and
-// "account_number" are each one key. A key matches whole, or with a "*", as the start ("password*"),
-// the end ("*token") or any part ("*x*") of a longer key, or by its words (byWords, below).
+// "account_number" are each one key. A key matches whole, or with a "*", as the start ("password*")
+// or the end ("*token") of a longer key, or by its words (byWords, below).
 // People's names, dates of birth and addresses: written bare in text, their values can hold spaces.
 const PERSONAL_KEYS = [
   "displayname", "firstname", "lastname", "fullname", "username", "customername",
@@ -111,15 +111,14 @@ const KEY_END = 48;
  */
 function keyWords(key) {
   const end = key.slice(-KEY_END);
-  const words = end.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").toLowerCase().split(/[^a-z\d]+/).filter(Boolean);
+  const words = end.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .toLowerCase().split(/[^a-z\d]+/).filter(Boolean);
   return end.length < key.length ? words.slice(1) : words;
 }
 // How a rule with a "*" matches a key, worked out once for each rule
 const partMatcher = (rule) => {
   const part = rule.replace(/^\*|\*$/g, "");
-  if (rule.startsWith("*") && rule.endsWith("*")) return (k) => k.includes(part);
-  if (rule.startsWith("*")) return (k) => k.endsWith(part);
-  return (k) => k.startsWith(part);
+  return rule.startsWith("*") ? (k) => k.endsWith(part) : (k) => k.startsWith(part);
 };
 const endsWithForm = (words, form) => form.every((word, i) => words[words.length - form.length + i] === word);
 

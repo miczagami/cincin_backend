@@ -34,3 +34,14 @@ test("development checkout lands the player on the app's success screen", async 
   expect(landing.origin).toBe(new URL(process.env.APP_URL || "https://app.playcincin.com").origin);
   expect(landing.pathname).toBe("/subscription/success");
 });
+
+test("after development checkout, Manage Billing opens, landing back on the app's settings", async () => {
+  const player = await createUser();
+  const token = await api.login(player.email);
+  expect((await api.post("/subscription/checkout", { plan: "monthly" }, { token })).status).toBe(200);
+
+  const res = await api.post("/subscription/portal", undefined, { token });
+
+  expect(res.status).toBe(200);
+  expect(new URL(res.body.url).pathname).toBe("/settings");
+});

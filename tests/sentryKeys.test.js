@@ -1,0 +1,148 @@
+/**
+ * Keys written in text: the words a key can hold, the forms it can take, what parts it from its value,
+ * and a value written with nothing between it and its key.
+ */
+const { scrubEvent } = require("../src/monitoring");
+
+const scrub = (message) => scrubEvent({ message }).message;
+
+function expectGone(text, parts) {
+  const once = scrub(text);
+  for (const part of parts) expect(once).not.toContain(part);
+  expect(once).toContain("[Filtered]");
+  expect(scrub(once)).toBe(once);
+}
+
+// Credentials, sessions and the people a record names
+test.each([
+  "credentials", "pass", "pw", "session", "sid", "jwt", "auth", "x-access", "fcm", "holder", "owner", "recipient", "contact",
+  "To", "from", "author", "mailingList", "nick", "label", "mob", "ph", "acc",
+])("scrubbing removes the value under the key %s, in text and under an object key", (key) => {
+  expect(scrub(`lookup failed: ${key}=Jane Citizen x7`)).toBe(`lookup failed: ${key}=[Filtered]`);
+  expect(scrubEvent({ extra: { [key]: "Jane Citizen x7" } }).extra).toEqual({ [key]: "[Filtered]" });
+});
+
+test.each([
+  ["a credential holding a colon", "credentials=jane:hunter2", ["jane", "hunter2"]],
+  ["a session cookie", "session=abc123def456; Path=/", ["abc123"]],
+  ["an FCM token", "FCM: fGx1Yk3nQ2a_bc:APA91bHk8sLm0pQrStUvWxYz registered", ["fGx1Yk3n", "APA91"]],
+  ["a mobile number after Mob", "Mob: 412 345 678", ["412"]],
+  ["a mobile number after Ph", "Ph 412 345 678", ["412"]],
+  ["an account number after Acc", "payout failed: Acc 12345678", ["12345678"]],
+  ["an account number after Acc no", "Acc no: 12345678", ["12345678"]],
+])("scrubbing removes %s", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+// Short words are keys only whole, and words they start keep their values
+test.each([
+  "passport=X1234567", "passenger=Jane Citizen", "Failed to connect: ECONNREFUSED", "Error from server: 503 Service Unavailable",
+  "Session expired: please sign in again", "accept=application/json",
+])("scrubbing keeps %s", (text) => {
+  expect(scrub(text)).toBe(text);
+});
+
+// A key can carry a mark, a number or a list of keys in brackets, or be in brackets itself
+test.each([
+  ["a plural in brackets", "Guest name(s): Jane Citizen, Bob Smith", ["Jane", "Bob"]],
+  ["a star", "Name*: Jane Citizen", ["Jane"]],
+  ["a number after a hash", "Name #2: Jane Citizen", ["Jane"]],
+  ["a number", "Guest name 2: Jane Citizen", ["Jane"]],
+  ["brackets around it", "(name): Jane Citizen", ["Jane"]],
+  ["a list of keys in brackets", "Key (email, display_name)=(x, Jane Citizen) already exists.", ["Jane"]],
+  ["a hash straight after it", "Acc#12345678", ["12345678"]],
+  ["a hash after an account word", "acct#12345678", ["12345678"]],
+  ["a slash in it", "A/C 12345678", ["12345678"]],
+])("scrubbing removes the value after a key with %s", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+test.each([
+  ["a number that is the value", "payout failed: account 12 3456 7890 now", "payout failed: account [Filtered]"],
+])("scrubbing reads %s as the value, not part of its key", (_kind, text, expected) => {
+  expect(scrub(text)).toBe(expected);
+});
+
+// What parts a key from its value: a fullwidth colon, a dash, a bar or a tilde between spaces, and
+// the words of a sentence that says what it is
+test.each([
+  ["a fullwidth colon", "displayName：Jane Citizen", ["Jane"]],
+  ["a fullwidth colon after a password", "password：hunter2", ["hunter2"]],
+  ["an em dash", "name — Jane Citizen", ["Jane"]],
+  ["an en dash", "name – Jane Citizen", ["Jane"]],
+  ["a dash", "name - Jane Citizen", ["Jane"]],
+  ["a bar", "name | Jane Citizen", ["Jane"]],
+  ["a tilde", "name ~ Jane Citizen", ["Jane"]],
+  ["set to", "Display name set to Jane Citizen", ["Jane"]],
+  ["changed to", "Name changed to Jane Citizen", ["Jane"]],
+  ["updated to", 'Guest name updated to "Jane Citizen"', ["Jane"]],
+  ["named", "Guest named Jane Citizen already exists", ["Jane"]],
+  ["are", "Names are Jane Citizen and Bob Smith", ["Jane", "Bob"]],
+  ["were", "Names were Jane Citizen, Bob Smith", ["Jane", "Bob"]],
+  ["a separator URL-encoded twice", "name%253DJane", ["Jane"]],
+])("scrubbing removes the value after %s", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+test.each([
+  "Retrying in 5s - attempt 2", "Updated to v2.3", "Settings changed to default", "issue #42: fixed",
+])("scrubbing keeps %s", (text) => {
+  expect(scrub(text)).toBe(text);
+});
+
+// With nothing between them, a word after a secret's key that has a digit in it or is six letters or
+// more starts its value, as a capitalised word or a quote after a name's key does: to the end of
+// the line
+test.each([
+  ["a token after invalid", "invalid token abc123def", ["abc123def"]],
+  ["a token before a word", "token abc123def expired", ["abc123def"]],
+  ["a token of two words", "access_token abc123 def456", ["abc123", "def456"]],
+  ["an API key", "apiKey abc123def rejected", ["abc123def"]],
+  ["an API key written with a dash", "api-key abc123def456", ["abc123def456"]],
+  ["a secret", "secret abc123def", ["abc123def"]],
+  ["a password", "password hunter2", ["hunter2"]],
+  ["a password after an option's dashes", "--password hunter2", ["hunter2"]],
+  ["a password after a word", "with password hunter2", ["hunter2"]],
+  ["a password in a sentence", "Wrong password hunter2 for this account", ["hunter2"]],
+  ["a token after a header's name", "X-Firebase-Token abc123def", ["abc123def"]],
+  ["a refresh token", "refresh_token abc123def", ["abc123def"]],
+  ["a token holding a colon", "token fcm_abc123:APA91bHk8sLm0pQr", ["fcm_abc123", "APA91"]],
+  ["a long password with no digit", "password correcthorsebattery", ["correcthorse"]],
+  ["a name", "name Jane Citizen", ["Jane", "Citizen"]],
+  ["a first name", "Name Jane", ["Jane"]],
+  ["a name among its key's words before a separator", "Guest name Jane: already taken", ["Jane"]],
+  ["a quoted password", 'password "hunter2"', ["hunter2"]],
+  ["a name after words", "lookup failed for guest name Jane Citizen today", ["Jane", "Citizen"]],
+  ["a quoted name", 'Invalid name "Jane Citizen"', ["Jane", "Citizen"]],
+  ["a quoted name before words", 'Display name "Jane Citizen" already taken', ["Jane", "Citizen"]],
+  ["a name in brackets", "Guest name (Jane Citizen) is already taken", ["Jane", "Citizen"]],
+  ["a secret's value among its key's words, on the line after", "pass word1:\nhunter2", ["hunter2"]],
+  ["who is signed in", "signed in as Jane Citizen", ["Jane", "Citizen"]],
+])("scrubbing removes %s written straight after its key", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+// A code written straight on to its key, or before the words that say what it is
+test.each([
+  ["a one-time code in capitals", "OTP482913", ["482913"]],
+  ["a PIN in capitals", "PIN1234", ["1234"]],
+  ["a one-time code", "otp482913", ["482913"]],
+  ["a code", "code482913", ["482913"]],
+  ["a code before what it is", "482913 is your verification code", ["482913"]],
+])("scrubbing removes %s", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+test.each([
+  "token expired", "password reset failed", "name taken", "Token refreshed for user-7f3a", "Invalid password length",
+  "the name of the game",
+])("scrubbing keeps %s", (text) => {
+  expect(scrub(text)).toBe(text);
+});
+
+// A value filtered after a key with no separator reads the same scrubbed again
+test.each(["secret key1 +61 412 345 678", "otp code 1990-05-14", "pin 4242 4242 4242 4242"])("scrubbing %s again leaves it as once", (text) => {
+  const once = scrub(text);
+  expect(once).toContain("[Filtered]");
+  expect(scrub(once)).toBe(once);
+});

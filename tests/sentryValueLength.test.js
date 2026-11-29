@@ -1,0 +1,82 @@
+/**
+ * A long value leaves the API cut short, and cut after it is scrubbed: a shape or value the cut
+ * splits would no longer be one the scrubber knows, and would leave in part.
+ */
+const { scrubEvent, reportError } = require("../src/monitoring");
+const { startRecordingSentry } = require("./recordingSentry");
+
+const sentry = startRecordingSentry();
+afterAll(() => sentry.stop());
+beforeEach(() => sentry.clear());
+
+const CUT_AT = 8192;
+const CUT = "[cut]";
+
+// Personal data and secrets, each with a part of it that must not be left
+const SHAPES = [
+  ["a phone number", "+61 412 345 678", "412"],
+  ["an email address", "jane.citizen@example.com", "jane"],
+  ["a JWT", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTdmM2EifQ.c2lnbmF0dXJl", "eyJhbGciOi"],
+  ["an IBAN", "DE89370400440532013000", "DE8937"],
+  ["a Stripe key", "sk_live_51HxYzAbCdEf123456", "sk_live"],
+];
+// Text with `shape` across the point `length` into it, half of it on each side
+const across = (length, shape) => {
+  const before = length - Math.ceil(shape.length / 2) - "fail: ".length;
+  return "x ".repeat(length / 2).slice(0, before) + "fail: " + shape + " retrying".repeat(100);
+};
+
+test.each(SHAPES)("a long text is cut after scrubbing, so %s across the cut leaves nothing of itself", (_shape, shape, part) => {
+  const { message } = scrubEvent({ message: across(CUT_AT, shape) });
+
+  expect(message.length).toBeLessThanOrEqual(CUT_AT + CUT.length);
+  expect(message.endsWith(CUT)).toBe(true);
+  expect(message).not.toContain(part);
+});
+
+test.each(SHAPES)("an error's message as long as the SDK keeps reaches the report with %s across the cut scrubbed", async (_shape, shape, part) => {
+  reportError(new Error(across(CUT_AT, shape)));
+
+  const [event] = await sentry.events();
+  expect(event.exception.values[0].value).not.toContain(part);
+});
+
+// The SDK cuts an error's message before scrubbing, far past where the scrubber cuts it, but a long
+// run of values that each scrub short can bring what the SDK cut back within it
+test.each(SHAPES)("%s split where the SDK cuts an error's message leaves nothing of itself", async (kind, shape, part) => {
+  const longAddresses = `${"a".repeat(200)}@example.com\n`;
+  // Each error's message starts its own way, as Sentry drops an error that repeats the last one
+  const lines = `${kind}\n${longAddresses.repeat(Math.floor(65000 / longAddresses.length))}`;
+  const text = lines + " ".repeat(65536 - Math.ceil(shape.length / 2) - lines.length) + shape + " retrying";
+  reportError(new Error(text));
+
+  const [event] = await sentry.events();
+  const { value } = event.exception.values[0];
+  expect(value).not.toContain(part);
+  expect(value.endsWith(CUT)).toBe(true);
+  expect(scrubEvent({ message: value }).message).toBe(value);
+});
+
+// What a long text keeps lies before the SDK's cut, past where the scrubber cuts the text
+test("an error's message keeps what follows values that scrub short, up to where the SDK cuts it", async () => {
+  const longAddresses = `${"a".repeat(200)}@example.com\n`.repeat(100); // 21,300 characters, scrubbed to 800
+  reportError(new Error(`${longAddresses}game-42 failed to end`));
+
+  const [event] = await sentry.events();
+  expect(event.exception.values[0].value).toContain("game-42 failed to end");
+});
+
+const VALUES_ON_LINES = "password=hunter2\n".repeat(CUT_AT / 10); // each line scrubbed to 20 characters
+
+test.each([
+  ["a long text", "x ".repeat(CUT_AT)],
+  ["values on lines, one of them across the cut", VALUES_ON_LINES],
+  ["values on lines, one of them across the cut further in", `${"x".repeat(16)}${VALUES_ON_LINES}`],
+  ["a marker across the cut", "x ".repeat(CUT_AT / 2 - 3) + "jane@ex.com and more"],
+  ["a cut text", `name=Jane${CUT}`],
+])("scrubbing %s again leaves it as scrubbing it once did, no longer than the cut", (_kind, text) => {
+  const once = scrubEvent({ message: text }).message;
+
+  expect(once.length).toBeLessThanOrEqual(CUT_AT + CUT.length);
+  expect(scrubEvent({ message: once }).message).toBe(once);
+});

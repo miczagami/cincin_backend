@@ -241,6 +241,7 @@ test.each([
   ["a list of indented lines", 'guestPlayerNames: [\n  "Jane Citizen",\n  "Bob Smith"\n]\nretrying', "guestPlayerNames: [Filtered]\n]\nretrying"],
   ["an object of indented lines", "address: {\n\tstreet: 12 Vine St\n\tcity: Sydney\n}", "address: [Filtered]\n}"],
   ["lines apart by a carriage return", "names=Jane Citizen,\r\n  Bob Smith\r\nretrying", "names=[Filtered]\r\nretrying"],
+  ["a list's next line past a blank line", "guestPlayerNames=Jane Citizen,\n\nBob Smith", "guestPlayerNames=[Filtered]"],
 ])("a value that runs on to the lines after it goes with them: %s", (_shape, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
@@ -248,7 +249,7 @@ test.each([
 // After any value, the lines after it that start with a space, a tab or a "-" go with it, past any
 // blank lines, as an address or a YAML block written over lines does
 test.each([
-  ["an address over lines", "address: 1 Main St\n  Sydney NSW 2000\nretrying", "address: [Filtered]\nretrying"],
+  ["an address over lines", "address: 1 Main St\n  Sydney NSW 2000\nstatus: retrying", "address: [Filtered]\nstatus: retrying"],
   ["names over lines", "names: Jane Citizen\n  Bob Smith", "names: [Filtered]"],
   ["a line after a blank line", "address: 1 Main St\n\n  Sydney NSW 2000\nretrying", "address: [Filtered]\nretrying"],
   ["a stack after a value", "name=Jane Citizen\n    at lookup (/app/src/x.js:1:2)", "name=[Filtered]"],
@@ -259,7 +260,6 @@ test.each([
 });
 
 test.each([
-  ["a blank line after a list", "names=Jane,\n\nretrying", "names=[Filtered]\nretrying"],
   ["a line that isn't indented after blank lines", "names=Jane\n\nretrying", "names=[Filtered]\n\nretrying"],
 ])("the lines after %s stay", (_shape, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
@@ -291,6 +291,17 @@ test.each([
   ["displayName%3A%20Jane", "displayName%3A[Filtered]"],
   ["user%5Bcell%5D=abc", "user%5Bcell%5D=[Filtered]"],
 ])("scrubbing removes the value after an indexed key in %s", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
+// A key can start straight after a URL-encoded character, as an encoded query string or message writes it
+test.each([
+  ["q=a%26password=hunter2", "q=a%26password=[Filtered]"],
+  ["msg=Reset%20failed%2C%20password=hunter2", "msg=Reset%20failed%2C%20password=[Filtered]"],
+  ["error=Invalid%20password: hunter2", "error=Invalid%20password: [Filtered]"],
+  ["GET /cb?next=%2Flogin%3Fpassword%3Dhunter2", "GET /cb?next=%2Flogin%3Fpassword%3D[Filtered]"],
+  ["a=1%26password%3Dhunter2", "a=1%26password%3D[Filtered]"],
+])("scrubbing removes the value after a key straight after a URL-encoded character in %s", (text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
@@ -436,7 +447,7 @@ test.each(SPELLINGS)("scrubbing removes a value under the object key %s", (key, 
 const KEPT_KEYS = ["mobileApp", "mobile_os", "phoneModel", "cellular", "telemetry", "spin", "spinner", "pinot", "accountType",
   "fileName", "modelName", "eventName", "bottleName", "hotpot", "bottleNames", "fileNames", "modelNames", "eventNames", "namespace",
   "errorCode", "statusCode", "httpCode", "gameCode", "countryCode", "keyCode", "primaryKey", "foreignKey", "sortKey", "cacheKey",
-  "statusCodes", "Status code", "Error code"];
+  "statusCodes", "Status code", "Error code", "server_name", "serverName"];
 
 test.each(KEPT_KEYS)("scrubbing keeps a value under %s, in text and under an object key", (key) => {
   expect(scrubEvent({ message: `Render (${key}=on, attempt 2)` }).message).toBe(`Render (${key}=on, attempt 2)`);
@@ -459,6 +470,10 @@ test.each([
   ['card declined: {"Your PIN Please": "1234"}', ["1234"]],
   ['payout failed: {"Account Of The Customer": "12 3456 7890"}', ["3456"]],
   ['lookup failed: {"name of guest": "Jane Citizen"}', ["Jane", "Citizen"]],
+  // A quoted key ends at its closing quote, so a word that parts a bare key from its value is a word of it
+  ['{"Error on password": "hunter2"}', ["hunter2"]],
+  ['{"Details on card": "4242 4242 4242 4242"}', ["4242"]],
+  ['{"Contact is name": "Jane Citizen"}', ["Jane", "Citizen"]],
 ])("scrubbing removes the value under a quoted key of many words in %s", (text, secrets) => {
   const { message } = scrubEvent({ message: text });
 
@@ -551,6 +566,16 @@ test.each([
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
+// A word that starts like a number or an IBAN ends a key's words, but when no number is the key's
+// value, its separator after that word still parts it from the value
+test.each([
+  ["password DE89: SECRETZ", "password DE89: [Filtered]"],
+  ["name DE89 x: Jane Citizen", "name DE89 x: [Filtered]"],
+  ["password 2: hunter2", "password 2: [Filtered]"],
+])("scrubbing removes the value after a key with a word like a number in it: %s", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
 // The keys of two words the app's scrubber knows, each read as one key
 test.each([
   "phone number", "cell number", "cell no", "tel number", "tel no", "card number", "account number", "sort code",
@@ -612,6 +637,8 @@ test.each([
   ["a code after security code", "security code 123", "security code [Filtered]"],
   ["a code after auth code", "auth code 4821", "auth code [Filtered]"],
   ["a PIN after pin code", "pin code 1234", "pin code [Filtered]"],
+  ["a phone number after iPhone", "iPhone +61 412 345 678 Jane Citizen", "iPhone [Filtered]"],
+  ["a phone number after an iPhone in a sentence", "crash on iPhone 0412 345 678 for Jane Citizen", "crash on iPhone [Filtered]"],
 ])("scrubbing removes %s written straight after its key, and the rest of its line", (_kind, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
@@ -792,6 +819,11 @@ test.each([
   ["an email after an index", "user[]jane@ex.com=x"],
   ["a JWT in a key", "account-eyJa.b.c: v"],
   ["a phone number in a sentence", "Call guest on 0412 345 678"],
+  ["a JWT straight after a phone number", "0412345678eyJabc.def.ghi"],
+  ["a phone number straight after another", "+61 412 345 678+61 498 765 432"],
+  ["an IBAN straight after a phone number", "0412345678DE89370400440532013000"],
+  ["a Stripe key straight after a phone number", "0412345678sk_live_abc123"],
+  ["a webhook secret straight after a phone number", "+61412345678whsec_abc"],
 ])("scrubbing %s again leaves it as scrubbing it once did", (_kind, text) => {
   const once = scrubEvent({ message: text }).message;
   expect(once).not.toBe(text);
@@ -869,6 +901,7 @@ test.each([
   ["a quoted key of many words that is never closed", (n) => '"' + "Mobile ".repeat(n / 7)],
   ["many quoted keys of many words, none closed", (n) => '"a b c d '.repeat(n / 9)],
   ["a quoted key of very many words", (n) => '"' + "a ".repeat(n / 2) + 'b": 1'],
+  ["a quoted key of very many parting words, never closed", (n) => '"' + "x is on was ".repeat(n / 12)],
   ["many keys with brackets and indexes after them, none of them sensitive", (n) => "x[a][b].1: ".repeat(n / 11)],
   ["a key with a long run of brackets after it", (n) => "phone" + "[]".repeat(n / 2) + "x"],
   ["a quoted key with a long run of indexes after it, never closed", (n) => '"phone' + ".1".repeat(n / 2)],
@@ -893,6 +926,26 @@ test.each([
   ["a quoted key with a long run of encoded indexes, never closed", (n) => '"phone' + "%5B0%5D".repeat(n / 7)],
   ["many brackets never closed", (n) => "a[ b ".repeat(n / 5)],
   ["many encoded brackets never closed", (n) => "a%5Bb%20".repeat(n / 8)],
+  ["many keys straight after encoded characters, none sensitive", (n) => "x%26a=1".repeat(n / 7)],
+  ["many sensitive keys, each with a word like a number after it and no separator", (n) => "password DE89 x ".repeat(n / 16)],
+  ["many groups of a card's digits", (n) => "4242 ".repeat(n / 5)],
+  ["many starts of a date", (n) => "1990-05-".repeat(n / 8)],
+  ["many starts of a date by its month's name", (n) => "12 April ".repeat(n / 9)],
+  ["many starts of an IBAN in groups", (n) => "AB12 ABCD ".repeat(n / 10)],
+  ["many country codes and trunk codes in brackets", (n) => "+61 (0) ".repeat(n / 8)],
+  ["many starts of credentials in a URL", (n) => "x://" + "a:".repeat(n / 2)],
+  ["many starts of a private key", (n) => "-----BEGIN X-----\n".repeat(n / 18)],
+  ["a long run of spaces after Bearer", (n) => "Bearer " + " ".repeat(n) + "x"],
+  ["many names' keys, each with one capitalised word after it", (n) => "name Jane ".repeat(n / 10)],
+  ["many secrets' keys, each with a short word after it", (n) => "token x ".repeat(n / 8)],
+  ["many runs of six words with no separator", (n) => "a b c d e f ".repeat(n / 12)],
+  ["many markers, each with a word after it", (n) => "[token] x ".repeat(n / 10)],
+  ["a long run of digits and then two words", (n) => "1".repeat(n) + "x y"],
+  ["many sensitive XML tags", (n) => "<password>x".repeat(n / 11)],
+  ["many HTML-escaped quotes", (n) => "&quot;a".repeat(n / 7)],
+  ["many quotes opened after a key and never closed", (n) => 'name="a\n'.repeat(n / 8)],
+  ["an address over many lines", (n) => "address:\n" + "x\n".repeat(n / 2)],
+  ["many starts of a token's path", (n) => "/verify" + "-a".repeat(n / 2)],
   ["a long run of blank lines after a value", (n) => "password: x" + "\n".repeat(n) + "y"],
   ["many values, each with a blank line and then a line after it", (n) => "name: a\n\nb\n".repeat(n / 12)],
   ["many empty values, each with blank lines after it", (n) => "name:\n \n\n".repeat(n / 10)],

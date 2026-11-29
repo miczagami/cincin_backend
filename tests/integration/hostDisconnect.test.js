@@ -71,3 +71,47 @@ describe("the host gone from a game whose end then fails", () => {
     }
   });
 });
+
+describe("coming back to a game whose end failed", () => {
+  const sockets = [];
+  afterEach(async () => {
+    await stopFailingEnds();
+    sockets.splice(0).forEach((s) => s.close());
+  });
+
+  // A player opens the game again on a new socket; resolves to the game:end-failed it is told
+  async function comeBack(token, gameId) {
+    const socket = await connectSocket(server.url, token);
+    sockets.push(socket);
+    const told = record(socket, "game:end-failed");
+    await socket.timeout(10000).emitWithAck("game:join", { gameId });
+    return told;
+  }
+
+  // The host's window passes, and the server's end of the game fails on both tries
+  async function hostGoneAndEndFailed() {
+    const game = await startSocketGame();
+    sockets.push(game.friendSocket);
+    await failEnds(game.gameId);
+    const roomToldEndFailed = nextEvent(game.friendSocket, "game:end-failed");
+    game.hostSocket.close();
+    await roomToldEndFailed;
+    return game;
+  }
+
+  test("after the host's own End failed, which was answered, the host is told nothing", async () => {
+    const { gameId, hostToken, hostSocket, friendSocket } = await startSocketGame();
+    sockets.push(hostSocket, friendSocket);
+    await failEnds(gameId);
+    expect(await hostSocket.timeout(10000).emitWithAck("game:end", { gameId })).toEqual({ success: false, error: expect.any(String) });
+
+    expect(await comeBack(hostToken, gameId)).toEqual([]);
+  });
+
+  test("someone who is not in the game is told nothing", async () => {
+    const { gameId } = await hostGoneAndEndFailed();
+    const stranger = await createUser({ name: "Nosy Stranger" });
+
+    expect(await comeBack(await api.login(stranger.email), gameId)).toEqual([]);
+  });
+});

@@ -1012,12 +1012,6 @@ async function autoSkipTurn(gameId, hostId, { isGuest = false, guestPlayerId = n
 // another end of the same game is running waits for that one instead of running alongside it.
 // With more than one instance, ends would need a lock in the database instead.
 const endsRunning = new Map();
-// The games, by ID, whose last end failed, held in this process as above. A game leaves once an
-// end completes it.
-const gamesWhoseEndFailed = new Set();
-
-/** Whether the last end of the game failed, leaving it in progress until another end completes it. */
-const lastEndFailed = (gameId) => gamesWhoseEndFailed.has(gameId);
 
 /**
  * An end that waited on another end of the same game, which failed. That end's caller reports the
@@ -1050,12 +1044,7 @@ async function endGameOnce(gameId, reason, { userId } = {}) {
   const end = runEnd(gameId, reason, { userId });
   endsRunning.set(gameId, end);
   try {
-    const ended = await end;
-    gamesWhoseEndFailed.delete(gameId);
-    return ended;
-  } catch (err) {
-    gamesWhoseEndFailed.add(gameId);
-    throw err;
+    return await end;
   } finally {
     endsRunning.delete(gameId);
   }
@@ -1583,7 +1572,6 @@ module.exports = {
   autoSkipTurn,
   hostEndGame,
   endGameOnce,
-  lastEndFailed,
   getResults,
   getResultsByShareToken,
   getGameHistory,

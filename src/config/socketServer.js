@@ -27,6 +27,12 @@ const gameRooms = new Map();
 // Key: `${gameId}:${userId}` → { timeout, disconnectedAt }
 const disconnectTimers = new Map();
 
+// ─── Games whose room was told their end failed ───
+// By game ID: game:end-failed went to the room, so a player who comes back is told too, until the
+// game is told it ended or is seen not in progress. Held in this process, as the ends running are
+// (gameService.endGameOnce).
+const gamesToldEndFailed = new Set();
+
 const RECONNECT_WINDOW_MS = 2 * 60 * 1000; // 2 minutes per Section 4.9
 let reconnectWindowMs = RECONNECT_WINDOW_MS;
 
@@ -165,9 +171,10 @@ async function handleJoinRoom(socket, gameId) {
 
   // A player coming back to a game whose end failed (the host gone too long, the last opt-out) has
   // missed the room's game:end-failed, so they are told now, even if the game takes no new joins:
-  // the app offers the host End Game, and shows the others a message to wait
-  const gameService = require("../services/gameService");
-  if (gameService.lastEndFailed(gameId)) {
+  // the app offers the host End Game, and shows the others a message to wait. Only the game's own
+  // players are told.
+  const isPlayer = game.players.some((p) => p.userId === socket.userId);
+  if (isPlayer && gamesToldEndFailed.has(gameId)) {
     socket.emit("game:end-failed", { gameId, error: END_FAILED });
   }
 
@@ -587,7 +594,10 @@ async function endGame(gameId, reason, { userId, answered = false } = {}) {
     if (err.waitedOnAnotherEnd) return false;
     console.error(`[WS] endGame failed, game ${gameId} left in progress: ${err.message}`);
     reportError(err, { userId, tags: { game_end: reason } });
-    if (!answered) io.to(`game:${gameId}`).emit("game:end-failed", { gameId, error: END_FAILED });
+    if (!answered) {
+      io.to(`game:${gameId}`).emit("game:end-failed", { gameId, error: END_FAILED });
+      gamesToldEndFailed.add(gameId);
+    }
     return false;
   }
   // Another end completed the game meanwhile, and told the room
@@ -600,6 +610,7 @@ async function endGame(gameId, reason, { userId, answered = false } = {}) {
  * end that ended the game calls this, over REST or a socket, so the room is told once.
  */
 async function announceEnded(gameId, reason) {
+  gamesToldEndFailed.delete(gameId);
   if (!io) return;
   const gameService = require("../services/gameService");
   const results = await gameService.getResults(gameId, null).catch(() => null);

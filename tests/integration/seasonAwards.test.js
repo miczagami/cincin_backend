@@ -183,6 +183,12 @@ test("the rename migration stores an earlier season's Iron Stomach award as Stea
     where: { id: otherClub.seasonId },
     data: { status: "ENDED", endDate: new Date(), awards: { champion: winner } },
   });
+  // A hand-edited row can hold the old key with no award in it: the migration runs past it
+  const nullClub = await clubWithSeason();
+  await prisma.season.update({
+    where: { id: nullClub.seasonId },
+    data: { status: "ENDED", endDate: new Date(), awards: { champion: winner, ironStomach: null } },
+  });
 
   const migration = path.join(__dirname, "../../prisma/migrations/20261128000000_rename_iron_stomach_award/migration.sql");
   await prisma.$executeRawUnsafe(fs.readFileSync(migration, "utf8"));
@@ -192,6 +198,7 @@ test("the rename migration stores an earlier season's Iron Stomach award as Stea
   // Its value counted games, which isn't what a Steady Palate value means, so it goes
   expect(await stored(club)).toEqual({ champion: winner, steadyPalate: { userId: host.id, displayName: "Test Host" } });
   expect(await stored(otherClub)).toEqual({ champion: winner });
+  expect(await stored(nullClub)).toEqual({ champion: winner, ironStomach: null });
 });
 
 test("a season that ended with an Iron Stomach award after the rename migration ran still reads as Steady Palate", async () => {

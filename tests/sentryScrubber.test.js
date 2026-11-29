@@ -293,6 +293,27 @@ test("keys that only start with mobile keep their values, and each other's", () 
   expect(scrubEvent({ message: text }).message).toBe(text);
 });
 
+// Two words before a ":" are one key only when, run together, they are a key ("Phone number");
+// else the second word is the key, so a sensitive first word leaves ordinary text as it is
+test.each([
+  "Session expired: please sign in again",
+  "Password reset: link expired",
+  "Password policy: too short",
+  "Email delivery: failed",
+  "Token refresh: 401",
+  "Address lookup: no results",
+  "card game: poker",
+  "card type: visa",
+  "dob check: passed",
+])("scrubbing keeps %s", (text) => {
+  expect(scrubEvent({ message: text }).message).toBe(text);
+});
+
+// Read as its second word, a key of two words is a name, so the name's value runs to its delimiter
+test("a key of two words whose second word is a name filters the whole name", () => {
+  expect(scrubEvent({ message: "session name: Jane Citizen, retrying" }).message).toBe("session name: [Filtered], retrying");
+});
+
 // Written with no separator, a number straight after its key is still the number
 test.each([
   ["an account number", "payout failed: account number 12 3456 7890 with no separator", "payout failed: account number [Filtered] with no separator"],

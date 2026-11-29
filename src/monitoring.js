@@ -150,17 +150,18 @@ const MARKER = `(?:${[FILTERED, ...TEXT_PATTERNS.map(([, replacement]) => replac
 // can also follow a phone, card or bank number key straight after a space ("account number 12 3456").
 const KEY_IN_TEXT = new RegExp(String.raw`(["']?)(?<![\w-])-*(\w[\w-]*)(?:[ \t]+([A-Za-z_][\w-]*))?\1` +
   String.raw`(?:\s*[:=](?!\s*(?:Bearer\s+)?${MARKER})\s*|([ \t]+)(?=\+?\d))`, "g");
-// The keys a written key can be: the two words as one, or the last word alone ("failed name=..."),
-// and that word from one of its last few "-" on ("x-api-key" is apikey too). A fixed few, so a
-// long run of "-" joined words is read a fixed number of times.
+// The keys a written key can be: its words run together, when that is a key whole or by its words
+// ("Phone number", "account no", "Sort code"; not "Password reset"), and else the last word alone
+// ("failed name=..."), and that word from one of its last few "-" on ("x-api-key" is apikey too).
+// A fixed few, so a long run of "-" joined words is read a fixed number of times.
 function keysWritten(first, second) {
   const last = second ?? first;
   const parts = last.split("-");
-  const keys = second ? [first + second] : [];
+  const alone = [];
   for (let i = 0; i < parts.length; i += 1) {
-    if (i === 0 || i >= parts.length - 3) keys.push(parts.slice(i).join("-"));
+    if (i === 0 || i >= parts.length - 3) alone.push(parts.slice(i).join("-"));
   }
-  return keys;
+  return { joined: second && `${first} ${second}`, alone };
 }
 
 // A value is a quoted string (to its closing quote: an escaped one doesn't close it), a Date as
@@ -179,17 +180,18 @@ const SPACED = String.raw`[^&,;})\n]`;
 // ")" inside it doesn't end it, then runs on to the same delimiters as a name. A ")" that ends the
 // word ends the password ("login(password=hunter2) failed"), so the text after it stays.
 const PASSWORD_WORD = String.raw`[^\s,&}\]]*[^\s,&}\])]`;
-// A key's rules as one test of a key, as readKey reads it. A key whole is looked up, and only the
-// few rules with a "*" and forms of words are tried in turn, so text with many keys in it is read
-// quickly. A key whose words end in a form ends in its words run together, which is quicker to
-// tell, so its words are split only then.
+// A key's rules as one test of a key, as readKey reads it. Words written apart and `joined` are a
+// key only whole or by their words, as a "*" rule would take "Password reset" for a password. A key
+// whole is looked up, and only the few rules with a "*" and forms of words are tried in turn, so
+// text with many keys in it is read quickly. A key whose words end in a form ends in its words run
+// together, which is quicker to tell, so its words are split only then.
 const ruleMatcher = (rules) => {
   const named = rules.filter((rule) => typeof rule === "string");
   const byWord = rules.filter((rule) => typeof rule !== "string");
   const whole = new Set([...named.filter((rule) => !rule.includes("*")), ...byWord.flatMap((rule) => rule.spellings)]);
   const parts = named.filter((rule) => rule.includes("*")).map(partMatcher);
   const forms = byWord.flatMap((rule) => rule.forms).map((form) => ({ form, end: form.join("") }));
-  return ({ k, words }) => whole.has(k) || parts.some((matches) => matches(k)) ||
+  return ({ k, words }, { joined }) => whole.has(k) || (!joined && parts.some((matches) => matches(k))) ||
     forms.some(({ form, end }) => k.endsWith(end) && endsWithForm(words(), form));
 };
 // A key as it is matched: run together in lower case, and its words, split only when asked for
@@ -209,10 +211,10 @@ const KEY_KINDS = [
   },
   { matches: ruleMatcher(SENSITIVE_KEYS), value: valueAfterKey(WORD) },
 ];
-/** The kind of a sensitive key, or undefined for any other key. */
-const kindOf = (key, { names = true } = {}) => {
+/** The kind of a sensitive key, or undefined for any other key. `joined`: as ruleMatcher takes it. */
+const kindOf = (key, { names = true, joined = false } = {}) => {
   const read = readKey(key);
-  return KEY_KINDS.find((kind) => kind.matches(read) || (names && kind.matchesName?.(read)));
+  return KEY_KINDS.find((kind) => kind.matches(read, { joined }) || (names && kind.matchesName?.(read, { joined })));
 };
 const isSensitiveKey = (key, keyRules) => kindOf(key, keyRules) !== undefined;
 
@@ -223,11 +225,11 @@ const NUMBER_KEY = /(?:number|no)$/;
 const NUMBER_AFTER_KEY = /\+?\d(?:[ -]?\d)*/y;
 
 // How the value after a written key is read, or null when the key isn't sensitive
-function valueReader(keys, noSeparator) {
-  const kind = keys.map((key) => kindOf(key)).find(Boolean);
+function valueReader({ joined, alone }, noSeparator) {
+  const kind = (joined && kindOf(joined, { joined: true })) || alone.map((key) => kindOf(key)).find(Boolean);
   if (!kind) return null;
   if (!noSeparator) return kind.value;
-  return NUMBER_KEY.test(normaliseKey(keys[0])) ? NUMBER_AFTER_KEY : null;
+  return NUMBER_KEY.test(normaliseKey(alone[0])) ? NUMBER_AFTER_KEY : null;
 }
 
 function scrubText(text) {

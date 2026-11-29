@@ -82,6 +82,11 @@ async function createUser({ emailVerified = true, ageVerified = true, tier = "FR
   return { ...user, password: PASSWORD };
 }
 
+/** A game code for a game a test creates directly in the database. */
+function newGameCode() {
+  return Math.random().toString(36).slice(2, 8).toUpperCase();
+}
+
 /** Connect an authenticated socket and wait for the handshake. */
 function connectSocket(url, token) {
   return new Promise((resolve, reject) => {
@@ -119,4 +124,4 @@ function nextEvent(socket, event, predicate = () => true, timeoutMs = 10000) {
   });
 }
 
-module.exports = { startServer, client, createUser, connectSocket, emitAck, nextEvent, prisma, PASSWORD };
+module.exports = { startServer, client, createUser, newGameCode, connectSocket, emitAck, nextEvent, prisma, PASSWORD };

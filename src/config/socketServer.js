@@ -74,14 +74,15 @@ function initSocketServer(httpServer) {
     console.log(`[WS] Connected: ${socket.userId} (${socket.id})`);
 
     // Each handler acks { success: true, ...result } or { success: false, error }.
-    // Faults (anything but an expected 4xx rejection) go to error monitoring.
+    // Faults (anything but an expected 4xx rejection) go to error monitoring. A handler that has
+    // reported a fault itself answers { success: false, error } as its result.
     // Every event names its game. A client can send anything, or nothing (then the ack comes
-    // first), so a payload without a string gameId is refused before a handler sees it.
+    // first), so a payload without a non-empty string gameId is refused before a handler sees it.
     const on = (event, handler) => socket.on(event, async (...args) => {
       const [data] = args;
       const ack = typeof args.at(-1) === "function" ? args.at(-1) : null;
       try {
-        if (typeof data?.gameId !== "string") {
+        if (typeof data?.gameId !== "string" || data.gameId === "") {
           throw new AppError("A game ID is required", 400);
         }
         const result = await handler(data);
@@ -357,9 +358,11 @@ async function handleGuess(socket, gameId, guessText) {
  */
 async function handleOptOut(socket, gameId) {
   const gameService = require("../services/gameService");
+  // The game is ended here, once everyone is out, so a failed end is tried again
   const result = await gameService.optOut(gameId, socket.userId, {
     isGuest: false,
     guestPlayerId: null,
+    endWhenAllOut: false,
   });
 
   // Increment submission count (opt-out counts as a submission for the round)
@@ -377,7 +380,7 @@ async function handleOptOut(socket, gameId) {
   // Check if all active players submitted or opted out
   const activePlayers = game.players.filter((p) => p.status === "ACTIVE");
   if (activePlayers.length === 0) {
-    await endGame(gameId, "ALL_OPTED_OUT");
+    await endGame(gameId, "ALL_OPTED_OUT", { userId: socket.userId });
   } else if (game.roundSubmissions >= activePlayers.length + 1) {
     // +1 because the opt-out player was active when we queried but just opted out
     await revealRoundResults(gameId, game.currentRound);
@@ -395,7 +398,9 @@ async function handleHostEnd(socket, gameId) {
     throw new AppError("Only the host can end the game", 403);
   }
 
-  await endGame(gameId, "HOST_ENDED");
+  if (!(await endGame(gameId, "HOST_ENDED", { userId: socket.userId }))) {
+    return { success: false, error: "The game could not be ended. Please try again." };
+  }
   return { ended: true };
 }
 
@@ -539,17 +544,26 @@ async function revealRoundResults(gameId, roundNumber) {
 }
 
 /**
- * End the game and broadcast results.
+ * End the game and broadcast results. Resolves to whether the game ended.
+ * A fault leaves the game unended (gameService.endGame is one transaction), so it is tried once
+ * more at once, as a dropped connection usually clears. If it fails again, the fault is reported
+ * (naming `userId`, the player whose event ended the game, if any), nobody is told the game
+ * ended, and its room stays, so a later end can complete it.
  */
-async function endGame(gameId, reason) {
+async function endGame(gameId, reason, { userId } = {}) {
   const gameService = require("../services/gameService");
 
   try {
     await gameService.endGame(gameId, reason);
-  } catch (err) {
-    // A fault leaves the game unended (gameService.endGame is one transaction), to be ended again
-    console.warn(`[WS] endGame warning: ${err.message}`);
-    reportError(err, { tags: { game_end: reason } });
+  } catch (firstErr) {
+    console.warn(`[WS] endGame failed, trying again: ${firstErr.message}`);
+    try {
+      await gameService.endGame(gameId, reason);
+    } catch (err) {
+      console.error(`[WS] endGame failed again, game ${gameId} left in progress: ${err.message}`);
+      reportError(err, { userId, tags: { game_end: reason } });
+      return false;
+    }
   }
 
   const results = await gameService.getResults(gameId, null).catch(() => null);
@@ -562,6 +576,7 @@ async function endGame(gameId, reason) {
 
   // Clean up room state
   gameRooms.delete(gameId);
+  return true;
 }
 
 // ═══════════════════════════════════════════

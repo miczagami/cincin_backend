@@ -98,6 +98,23 @@ describe("pass-the-phone game", () => {
   });
 });
 
+describe("opting out over the API", () => {
+  test("the game ends once every player has opted out", async () => {
+    const created = await api.post("/games", {
+      bottleId: BOTTLE_ID, multiplayerType: "PASS_THE_PHONE", guestPlayerNames: ["Quitter"],
+    }, { token: hostToken });
+    const gameId = created.body.id;
+    expect((await api.post(`/games/${gameId}/start`, undefined, { token: hostToken })).status).toBe(200);
+    const guest = (await api.get(`/games/${gameId}/state`, { token: hostToken })).body.players.find((p) => p.type === "guest");
+
+    expect((await api.post(`/games/${gameId}/opt-out`, {}, { token: hostToken })).status).toBe(200);
+    expect((await api.get(`/games/${gameId}/state`, { token: hostToken })).body.game.status).toBe("IN_PROGRESS");
+    expect((await api.post(`/games/${gameId}/opt-out`, { isGuest: true, guestPlayerId: guest.id }, { token: hostToken })).status).toBe(200);
+
+    expect((await api.get(`/games/${gameId}/state`, { token: hostToken })).body.game.status).toBe("COMPLETED");
+  });
+});
+
 describe("multi-device game over sockets", () => {
   const sockets = [];
   afterAll(() => sockets.forEach((s) => s.close()));

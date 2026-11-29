@@ -1,7 +1,7 @@
 /**
  * Game history (GET /api/games/history): a Pro player's games, newest first, optionally only those with one status.
  */
-const { startServer, client, createUser, prisma } = require("./helpers");
+const { startServer, client, createUser, newGameCode, prisma } = require("./helpers");
 
 const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz";
 
@@ -25,7 +25,7 @@ async function playerWithGames(statuses) {
       data: {
         hostId: player.id,
         bottleId: BOTTLE_ID,
-        gameCode: Math.random().toString(36).slice(2, 8).toUpperCase(),
+        gameCode: newGameCode(),
         status,
         createdAt: new Date(start + i * 60_000),
         players: { create: { userId: player.id } },

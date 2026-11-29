@@ -21,15 +21,15 @@ jest.mock("../src/config/database", () => ({
   session: { findUnique: jest.fn() },
 }));
 
-const jwt = require("jsonwebtoken");
 const { errors: StripeErrors } = jest.requireActual("stripe");
 const prisma = require("../src/config/database");
-const config = require("../src/config");
+const { signIn } = require("./signedIn");
 const { startRecordingSentry } = require("./recordingSentry");
 const { captureConsole } = require("./captureConsole");
 
 const sentry = startRecordingSentry();
 const app = require("../src/app");
+const { listenDuringTests } = require("./listening");
 
 const USER = {
   id: "user-7f3a",
@@ -43,23 +43,15 @@ const USER = {
   deletedAt: null,
 };
 
-let server;
-let base;
-beforeAll((done) => {
-  server = app.listen(0, () => {
-    base = `http://127.0.0.1:${server.address().port}`;
-    done();
-  });
-});
+const server = listenDuringTests(app);
 afterAll(async () => {
-  server.closeAllConnections();
-  await new Promise((resolve) => server.close(resolve));
   await sentry.stop();
 });
 let consoleOut;
+let token;
 beforeEach(async () => {
   consoleOut = captureConsole();
-  prisma.session.findUnique.mockResolvedValue({ userId: USER.id, expiresAt: new Date(Date.now() + 60000), user: USER });
+  token = signIn(prisma, USER);
   prisma.user.findUnique.mockResolvedValue(USER);
   await sentry.clear();
 });
@@ -72,11 +64,11 @@ afterEach(() => {
 const stripeError = (type, statusCode, message, extra = {}) =>
   Object.assign(StripeErrors.StripeError.generate({ type, message, ...extra }), { statusCode });
 
-const checkout = () => fetch(`${base}/api/subscription/checkout`, {
+const checkout = () => fetch(`${server.base}/api/subscription/checkout`, {
   method: "POST",
   headers: {
     "content-type": "application/json",
-    authorization: `Bearer ${jwt.sign({ userId: USER.id, sid: "session-1", type: "access" }, config.jwt.secret)}`,
+    authorization: `Bearer ${token}`,
   },
   body: JSON.stringify({ plan: "monthly" }),
 });

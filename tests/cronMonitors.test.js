@@ -1,7 +1,11 @@
 /**
+ * @jest-environment ./tests/timeZoneEnvironment.js
+ * @jest-environment-options {"timeZone": "Australia/Sydney"}
+ *
  * Each scheduled job checks in to its own Sentry cron monitor, so a missed, late or failed
  * run alerts. node-cron is replaced by a fake that runs a job on demand; the real SDK
- * records the check-ins it would send.
+ * records the check-ins it would send. The process clock is in Sydney, not UTC, so a monitor
+ * that ignored the process time zone would show.
  */
 jest.mock("../src/config/database", () => ({
   season: { findMany: jest.fn(), findUnique: jest.fn() },
@@ -67,7 +71,7 @@ test("a run that succeeds checks in as in progress, then ok, with its schedule",
   // node-cron runs on the process clock (UTC in production), so the schedule is read in its zone.
   expect(checkIns[0].monitor_config).toMatchObject({
     schedule: { type: "crontab", value: "0 * * * *" },
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    timezone: "Australia/Sydney",
   });
 });
 

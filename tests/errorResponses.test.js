@@ -8,27 +8,16 @@ jest.mock("../src/config/database", () => ({
   session: { findUnique: jest.fn() },
 }));
 
-const jwt = require("jsonwebtoken");
 const prisma = require("../src/config/database");
-const config = require("../src/config");
+const { signIn } = require("./signedIn");
 const { captureConsole } = require("./captureConsole");
 
 const app = require("../src/app");
+const { listenDuringTests } = require("./listening");
 
 const USER = { id: "user-7f3a", displayName: "Jane Doe", subscriptionTier: "FREE", ageVerified: true, emailVerified: true, deletedAt: null };
 
-let server;
-let base;
-beforeAll((done) => {
-  server = app.listen(0, () => {
-    base = `http://127.0.0.1:${server.address().port}`;
-    done();
-  });
-});
-afterAll(async () => {
-  server.closeAllConnections();
-  await new Promise((resolve) => server.close(resolve));
-});
+const server = listenDuringTests(app);
 let consoleOut;
 beforeEach(() => { consoleOut = captureConsole(); });
 afterEach(() => {
@@ -36,7 +25,7 @@ afterEach(() => {
   jest.resetAllMocks();
 });
 
-const login = () => fetch(`${base}/api/auth/login`, {
+const login = () => fetch(`${server.base}/api/auth/login`, {
   method: "POST",
   headers: { "content-type": "application/json" },
   body: JSON.stringify({ email: "jane.doe@example.com", password: "x" }),
@@ -56,10 +45,9 @@ test("a record that isn't there (Prisma P2025) is a 404", async () => {
 });
 
 test("a validation failure is a 400 with the failing fields", async () => {
-  prisma.session.findUnique.mockResolvedValue({ userId: USER.id, expiresAt: new Date(Date.now() + 60000), user: USER });
-  const token = jwt.sign({ userId: USER.id, sid: "session-1", type: "access" }, config.jwt.secret);
+  const token = signIn(prisma, USER);
 
-  const res = await fetch(`${base}/api/clubs`, {
+  const res = await fetch(`${server.base}/api/clubs`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
     body: JSON.stringify({ name: "x" }),
@@ -84,4 +72,45 @@ test("an unexpected error is a 500 with its message outside production", async (
   prisma.user.findUnique.mockRejectedValue(new Error("Connection pool timed out"));
 
   expect(await answer(await login())).toEqual({ status: 500, body: { error: "Connection pool timed out" } });
+});
+
+// The log: an error that carries a 4xx status of its own (an AppError, an http error) is expected,
+// and gets one line. Every other error is logged in full, with its stack, even when it is answered
+// with a 4xx (a validation failure, Prisma's duplicate and not found).
+const createClub = (body) => fetch(`${server.base}/api/clubs`, {
+  method: "POST",
+  headers: { "content-type": "application/json", authorization: `Bearer ${signIn(prisma, USER)}` },
+  body: JSON.stringify(body),
+});
+const STACK_FRAME = /\n\s+at /;
+
+test.each([
+  ["a validation failure (400)", () => createClub({ name: "x" }), "[ERROR] POST /api/clubs:"],
+  ["a duplicate (Prisma P2002, 409)", () => {
+    prisma.user.findUnique.mockRejectedValue(Object.assign(new Error("Unique constraint failed"), { code: "P2002", meta: { target: ["email"] } }));
+    return login();
+  }, "[ERROR] POST /api/auth/login:"],
+  ["a record that isn't there (Prisma P2025, 404)", () => {
+    prisma.user.findUnique.mockRejectedValue(Object.assign(new Error("Record to update not found."), { code: "P2025" }));
+    return login();
+  }, "[ERROR] POST /api/auth/login:"],
+  ["an unexpected error (500)", () => {
+    prisma.user.findUnique.mockRejectedValue(new Error("Connection pool timed out"));
+    return login();
+  }, "[ERROR] POST /api/auth/login:"],
+])("%s is logged in full, with its stack", async (_case, request, line) => {
+  await request();
+
+  const out = consoleOut.output();
+  expect(out).toContain(line);
+  expect(out).toMatch(STACK_FRAME);
+  expect(out).not.toContain("[WARN]");
+});
+
+test("an application error with a 4xx status of its own is logged as one line", async () => {
+  prisma.user.findUnique.mockResolvedValue(null);
+
+  await login();
+
+  expect(consoleOut.output()).toBe("[WARN] POST /api/auth/login: 401 Invalid email or password");
 });

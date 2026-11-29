@@ -5,15 +5,15 @@
 jest.mock("../src/config/database", () => ({
   $transaction: jest.fn(),
   session: { findUnique: jest.fn() },
-  game: { findUnique: jest.fn() },
-  gamePlayer: { findMany: jest.fn(), updateMany: jest.fn() },
+  game: { findUnique: jest.fn(), update: jest.fn() },
+  gamePlayer: { findMany: jest.fn(), updateMany: jest.fn(), findFirst: jest.fn(), update: jest.fn(), count: jest.fn() },
+  guestPlayer: { count: jest.fn() },
 }));
 
 const http = require("http");
-const jwt = require("jsonwebtoken");
 const { io: ioClient } = require("socket.io-client");
 const prisma = require("../src/config/database");
-const config = require("../src/config");
+const { signIn } = require("./signedIn");
 const { startRecordingSentry } = require("./recordingSentry");
 const { captureConsole } = require("./captureConsole");
 
@@ -40,9 +40,8 @@ let consoleOut;
 let socket;
 beforeEach(async () => {
   consoleOut = captureConsole();
-  prisma.session.findUnique.mockResolvedValue({ userId: USER.id, expiresAt: new Date(Date.now() + 60000), user: USER });
   prisma.gamePlayer.findMany.mockResolvedValue([]);
-  const token = jwt.sign({ userId: USER.id, sid: "session-1", type: "access" }, config.jwt.secret);
+  const token = signIn(prisma, USER);
   socket = ioClient(url, { auth: { token }, transports: ["websocket"], reconnection: false });
   await new Promise((resolve, reject) => { socket.once("connect", resolve); socket.once("connect_error", reject); });
   await sentry.clear();
@@ -106,6 +105,15 @@ test.each([
   expect(await sentry.events()).toEqual([]);
 });
 
+// An empty game ID names no game, so it is refused even by events that never look a game up
+test.each(["game:leave", "game:ping"])("%s with an empty game ID is refused", async (event) => {
+  const ack = await emit(event, { gameId: "" });
+
+  expect(ack).toEqual({ success: false, error: "A game ID is required" });
+  expect(prisma.gamePlayer.updateMany).not.toHaveBeenCalled();
+  expect(await sentry.events()).toEqual([]);
+});
+
 test("a heartbeat with no payload is refused, and the server carries on", async () => {
   prisma.gamePlayer.updateMany.mockResolvedValue({ count: 1 });
 
@@ -125,18 +133,45 @@ test("a player who isn't the host ending the game is not reported", async () => 
   expect(await sentry.events()).toEqual([]);
 });
 
-test("a fault while ending the game is reported, tagged with why it ended", async () => {
+test("a fault that keeps the game from ending is reported once, tagged with why it ended and the host's ID", async () => {
   prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id });
   prisma.$transaction.mockRejectedValue(new Error("Connection pool timed out"));
 
-  await emit("game:end", { gameId: "game-1" });
+  const ack = await emit("game:end", { gameId: "game-1" });
 
+  expect(ack).toEqual({ success: false, error: expect.any(String) });
   const events = await sentry.events();
   expect(events).toHaveLength(1);
   expect(events[0]).toMatchObject({
     exception: { values: [{ value: "Connection pool timed out" }] },
     tags: { game_end: "HOST_ENDED" },
+    user: { id: USER.id },
   });
+});
+
+test("a fault that keeps the game from ending when the last player opts out is reported, naming that player", async () => {
+  prisma.gamePlayer.findFirst.mockResolvedValue({ id: "player-1", status: "ACTIVE", totalScore: 4 });
+  prisma.gamePlayer.count.mockResolvedValue(0);
+  prisma.guestPlayer.count.mockResolvedValue(0);
+  prisma.game.update.mockResolvedValue({ id: "game-1", roundSubmissions: 1, currentRound: 1, players: [] });
+  prisma.$transaction.mockRejectedValue(new Error("Connection pool timed out"));
+
+  const ack = await emit("game:opt-out", { gameId: "game-1" });
+
+  expect(ack).toMatchObject({ success: true });
+  const events = await sentry.events();
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({ tags: { game_end: "ALL_OPTED_OUT" }, user: { id: USER.id } });
+});
+
+test("a fault that clears when the end is tried again is not reported", async () => {
+  prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id });
+  prisma.$transaction.mockRejectedValueOnce(new Error("Connection pool timed out")).mockResolvedValue(0);
+
+  const ack = await emit("game:end", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: true, ended: true });
+  expect(await sentry.events()).toEqual([]);
 });
 
 test("a fault while handling a disconnect is reported", async () => {

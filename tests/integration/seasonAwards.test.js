@@ -3,7 +3,7 @@
  */
 const fs = require("fs");
 const path = require("path");
-const { startServer, client, createUser, prisma } = require("./helpers");
+const { startServer, client, createUser, newGameCode, prisma } = require("./helpers");
 
 const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz";
 
@@ -47,7 +47,7 @@ async function playGames({ clubId }, player, scores, game = {}) {
       data: {
         hostId: host.id,
         bottleId: BOTTLE_ID,
-        gameCode: Math.random().toString(36).slice(2, 8).toUpperCase(),
+        gameCode: newGameCode(),
         status: "COMPLETED",
         endedAt: new Date(),
         cellarClubId: clubId,

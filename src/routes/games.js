@@ -10,7 +10,7 @@
 const express = require("express");
 const router = express.Router();
 const gameService = require("../services/gameService");
-const { endGame, announceEnded } = require("../config/socketServer");
+const { endGame, announceEnded, broadcastToGame } = require("../config/socketServer");
 const { requireAuth, requireAgeVerified } = require("../middleware/auth");
 const {
   validate, createGameRules, joinGameRules, submitGuessRules,
@@ -54,7 +54,6 @@ router.post("/join", joinGameRules, validate, async (req, res, next) => {
     // Phase 3: Broadcast new player to lobby via WebSocket
     const io = req.app.get("io");
     if (io) {
-      const { broadcastToGame } = require("../config/socketServer");
       broadcastToGame(game.id, "game:player-joined", {
         userId: req.user.id,
         displayName: req.user.displayName || "Player",
@@ -93,7 +92,6 @@ router.post("/:gameId/start", async (req, res, next) => {
     // Phase 3: Broadcast game start via WebSocket
     const io = req.app.get("io");
     if (io) {
-      const { broadcastToGame } = require("../config/socketServer");
       broadcastToGame(req.params.gameId, "game:started", {
         gameId: req.params.gameId,
         multiplayerType: game.multiplayerType,

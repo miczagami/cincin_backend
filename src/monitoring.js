@@ -226,6 +226,10 @@ const TEXT_PATTERNS = [
     String.raw`\((?:0\d{1,3}|[2-9]\d{2})\)(?:${PHONE_GAP}\d){7,12}(?!\d)`,
     String.raw`(?<![\d+.])(?:(?:61|64|44)\d{8,13}|1\d{10})(?!\d)`,
   ].join("|"), "g"), "[phone]"],
+  // What a sentence names ("Guest named Jane Citizen ..."), and an account number after "A/C", to the
+  // end of the line
+  [/\b([Nn]amed[ \t]+)\S[^\r\n]*/g, `$1${FILTERED}`],
+  [/\b([Aa]\/[Cc](?:[ \t]*(?:[:#=]|no\.?))?[ \t]*)\d[^\r\n]*/g, `$1${FILTERED}`],
 ];
 
 // Keys inside text: JSON, JS object literals (Prisma echoes its arguments), key=value and
@@ -241,13 +245,18 @@ const TEXT_PATTERNS = [
 const KEY_WORD = String.raw`\w[\w-]*`;
 // A word that parts a key from its value ("pin was 1234", "phone is 0412") is not a key's word, nor
 // is a word that starts like an IBAN ("DE89"), a value
-const PARTING_WORD = String.raw`(?:[Ii]s|[Ww]as|[Oo]n)(?![\w-])`;
-const NEXT_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2}|${PARTING_WORD})[A-Za-z_][\w-]*|\([\w -]{1,32}\))`;
+// ("Names are ...", "Display name set to ...")
+const PARTING_WORD = String.raw`(?:[Ii]s|[Ww]as|[Oo]n|[Aa]re|[Ww]ere|(?:[Ss]et|[Cc]hanged|[Uu]pdated)[ \t]+to)(?![\w-])`;
+// A word of a key, or words in brackets ("Password (old)", "Key (email, display_name)"), or a number
+// that a separator follows ("Name #2:", "Guest name 2:"), else a number after a key is its value
+const NEXT_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2}|${PARTING_WORD})[A-Za-z_][\w-]*|\([\w ,-]{1,64}\)|#?\d{1,4}(?=[ \t]*[:=]))`;
 // A quoted key ends at its closing quote, so a parting word in it is one of its words ("Error on password")
 const NEXT_QUOTED_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2})[A-Za-z_][\w-]*|\([\w -]{1,32}\))`;
 // ":", "=" (URL-encoded too: "name%3DJane"), "=>", "->", or a parting word and any ":" or "=" after
 // it ("is: ...")
-const SEPARATOR = String.raw`(?:\s*(?:=>|->|[:=]|%3[AaDd])|[ \t]+${PARTING_WORD}(?:[ \t]*[:=])?)`;
+// A fullwidth colon or a "#" too ("Acc#1234"), a separator URL-encoded twice ("name%253DJane"), and a
+// dash, a bar or a tilde between spaces ("name — Jane")
+const SEPARATOR = String.raw`(?:\s*(?:=>|->|[:=\uff1a#]|%3[AaDd]|%253[AaDd])|[ \t]+${PARTING_WORD}(?:[ \t]*[:=])?|[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t]))`;
 // An index or a key in brackets after a key, as a query string or a flattened object writes it
 // ("guestPlayerNames[]=", "names.1:", "name[first]=", "user[phone]="). A key can start after a
 // dot ("card.number", "user.2fa_secret"), the path before it read with it (parentPath), but not at
@@ -255,7 +264,8 @@ const SEPARATOR = String.raw`(?:\s*(?:=>|->|[:=]|%3[AaDd])|[ \t]+${PARTING_WORD}
 // What brackets hold can be spaced or quoted ("names[ 1 ]", "user['first name']"), and brackets can
 // be URL-encoded ("guestPlayerNames%5B0%5D"), what they hold too, but for another bracket
 const IN_BRACKETS = String.raw`\[[^\][\r\n]{0,64}\]|%5[Bb](?:[^\r\n%[\]]|%2[\dA-Fa-f]){0,64}%5[Dd]`;
-const INDEX = String.raw`(?:${IN_BRACKETS}|\.\d+)*`;
+// A key can carry a mark or a plural in brackets too ("Name*:", "name(s):")
+const INDEX = String.raw`(?:${IN_BRACKETS}|\.\d+|\*|\([\w ,-]{0,32}\))*`;
 // In quotes, a dotted path is one key ('"card.number"')
 const QUOTED_INDEX = String.raw`(?:${IN_BRACKETS}|\.[\w-]+)*`;
 // How a number after a key with no separator starts (numberAfter), or a phone number or IBAN
@@ -266,7 +276,7 @@ const QUOTE = String.raw`\\?["'\`]`;
 // The value's opening quote is not read with the key, so a quoted key straight after a key that
 // isn't sensitive ('Unknown arg: "name": ...') is read from its own quote
 const KEY_IN_TEXT = new RegExp(
-  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_QUOTED_WORD})*)(${QUOTED_INDEX})\1|\[-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})\]|` +
+  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_QUOTED_WORD})*)(${QUOTED_INDEX})\1|[[(]-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})[\])]|` +
   String.raw`(?:(?<=%[\dA-Fa-f]{2})|(?<![\w%-]))(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +
   String.raw`(?:${SEPARATOR}[^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+)(?=${NUMBER_STARTS}))`, "g");
 /**

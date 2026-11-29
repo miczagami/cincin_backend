@@ -41,3 +41,51 @@ test.each([
 ])("scrubbing keeps %s", (text) => {
   expect(scrub(text)).toBe(text);
 });
+
+// A key can carry a mark, a number or a list of keys in brackets, or be in brackets itself
+test.each([
+  ["a plural in brackets", "Guest name(s): Jane Citizen, Bob Smith", ["Jane", "Bob"]],
+  ["a star", "Name*: Jane Citizen", ["Jane"]],
+  ["a number after a hash", "Name #2: Jane Citizen", ["Jane"]],
+  ["a number", "Guest name 2: Jane Citizen", ["Jane"]],
+  ["brackets around it", "(name): Jane Citizen", ["Jane"]],
+  ["a list of keys in brackets", "Key (email, display_name)=(x, Jane Citizen) already exists.", ["Jane"]],
+  ["a hash straight after it", "Acc#12345678", ["12345678"]],
+  ["a hash after an account word", "acct#12345678", ["12345678"]],
+  ["a slash in it", "A/C 12345678", ["12345678"]],
+])("scrubbing removes the value after a key with %s", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+test.each([
+  ["a number that is the value", "payout failed: account 12 3456 7890 now", "payout failed: account [Filtered]"],
+])("scrubbing reads %s as the value, not part of its key", (_kind, text, expected) => {
+  expect(scrub(text)).toBe(expected);
+});
+
+// What parts a key from its value: a fullwidth colon, a dash, a bar or a tilde between spaces, and
+// the words of a sentence that says what it is
+test.each([
+  ["a fullwidth colon", "displayName：Jane Citizen", ["Jane"]],
+  ["a fullwidth colon after a password", "password：hunter2", ["hunter2"]],
+  ["an em dash", "name — Jane Citizen", ["Jane"]],
+  ["an en dash", "name – Jane Citizen", ["Jane"]],
+  ["a dash", "name - Jane Citizen", ["Jane"]],
+  ["a bar", "name | Jane Citizen", ["Jane"]],
+  ["a tilde", "name ~ Jane Citizen", ["Jane"]],
+  ["set to", "Display name set to Jane Citizen", ["Jane"]],
+  ["changed to", "Name changed to Jane Citizen", ["Jane"]],
+  ["updated to", 'Guest name updated to "Jane Citizen"', ["Jane"]],
+  ["named", "Guest named Jane Citizen already exists", ["Jane"]],
+  ["are", "Names are Jane Citizen and Bob Smith", ["Jane", "Bob"]],
+  ["were", "Names were Jane Citizen, Bob Smith", ["Jane", "Bob"]],
+  ["a separator URL-encoded twice", "name%253DJane", ["Jane"]],
+])("scrubbing removes the value after %s", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+test.each([
+  "Retrying in 5s - attempt 2", "Updated to v2.3", "Settings changed to default", "issue #42: fixed",
+])("scrubbing keeps %s", (text) => {
+  expect(scrub(text)).toBe(text);
+});

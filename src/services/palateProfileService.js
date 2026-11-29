@@ -478,6 +478,8 @@ async function generateWrappedCard(userId, { month, year } = {}) {
     displayName: user.displayName,
     avatarUrl: user.avatarUrl,
     gamesPlayed: gamePlayers.length,
+    // The share card's count: guesses that found a tasting note, not games (frontend #34, J4)
+    notesFound: correctGuesses,
     overallAccuracy:
       totalGuesses > 0
         ? Math.round((correctGuesses / totalGuesses) * 1000) / 10

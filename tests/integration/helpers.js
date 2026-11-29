@@ -11,9 +11,10 @@ const { initSocketServer } = require("../../src/config/socketServer");
 
 const PASSWORD = "TestPass1";
 
-async function startServer() {
+// `options` go to the socket server (initSocketServer), e.g. a shorter reconnect window
+async function startServer(options) {
   const httpServer = http.createServer(app);
-  const io = initSocketServer(httpServer);
+  const io = initSocketServer(httpServer, options);
   app.set("io", io);
   await new Promise((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${httpServer.address().port}`;

@@ -785,7 +785,7 @@ Does the guess match any note? Consider:
  * Lock a player's score (registered, or a guest with `guestPlayerId`). Resolves to their final
  * score and `allOut`: whether every player, registered or guest, has now opted out, which ends the
  * game (Section 4.8). The caller ends it, so a REST caller and the socket server can each end it
- * their own way.
+ * their own way, and answers the player without allOut.
  */
 async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null } = {}) {
   let player;
@@ -812,14 +812,21 @@ async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null } 
     });
   }
 
+  return { message: "Score locked", finalScore: player.totalScore, allOut: await everyoneOut(gameId) };
+}
+
+/**
+ * Whether no player of the game, registered or guest, is still active: everyone has opted out
+ * (or dropped out), which ends the game (Section 4.8).
+ */
+async function everyoneOut(gameId) {
   const activeRegistered = await prisma.gamePlayer.count({
     where: { gameId, status: "ACTIVE" },
   });
   const activeGuests = await prisma.guestPlayer.count({
     where: { gameId, status: "ACTIVE" },
   });
-
-  return { message: "Score locked", finalScore: player.totalScore, allOut: activeRegistered + activeGuests === 0 };
+  return activeRegistered + activeGuests === 0;
 }
 
 // ═══════════════════════════════════════════
@@ -854,11 +861,12 @@ async function advanceRound(gameId, hostId) {
     ...game.guestPlayers.map(g => ({ ...g, type: "guest" })),
   ].sort((a, b) => a.playerOrder - b.playerOrder);
 
+  if (await everyoneOut(gameId)) {
+    return (await endGameOnce(gameId, "ALL_OPTED_OUT")).game;
+  }
+
   // Filter to active players only
   const activePlayers = allPlayers.filter(p => p.status === "ACTIVE");
-  if (activePlayers.length === 0) {
-    return endGame(gameId, "ALL_OPTED_OUT");
-  }
 
   if (game.multiplayerType === "PASS_THE_PHONE") {
     // Find next active player after current turn
@@ -900,7 +908,7 @@ async function advanceToNextRound(game, activePlayers) {
 
   // Check max rounds (Section 4.8)
   if (nextRound > game.maxRounds) {
-    return endGame(game.id, "MAX_ROUNDS_REACHED");
+    return (await endGameOnce(game.id, "MAX_ROUNDS_REACHED")).game;
   }
 
   // Check all notes claimed in competitive mode (Section 4.8)
@@ -913,7 +921,7 @@ async function advanceToNextRound(game, activePlayers) {
       where: { isCorrect: true, round: { gameId: game.id } },
     });
     if (claimedRegular + claimedGuest >= totalNotes) {
-      return endGame(game.id, "ALL_NOTES_CLAIMED");
+      return (await endGameOnce(game.id, "ALL_NOTES_CLAIMED")).game;
     }
   }
 
@@ -998,52 +1006,63 @@ async function autoSkipTurn(gameId, hostId, { isGuest = false, guestPlayerId = n
 //  END GAME & RESULTS (Section 4.8, 4.10)
 // ═══════════════════════════════════════════
 
+// The end running for each game, by game ID. The API runs as one instance (see "Why one instance"
+// in documentation/DEPLOYMENT-SEVALLA.md), so every end of a game (the host's, over REST or a
+// socket, and the ends the server starts itself) runs in this process, and an end that comes while
+// another end of the same game is running waits for that one instead of running alongside it.
+// With more than one instance, ends would need a lock in the database instead.
+const endsRunning = new Map();
+// The games, by ID, whose last end failed, held in this process as above. A game leaves once an
+// end completes it.
+const gamesWhoseEndFailed = new Set();
+
+/** Whether the last end of the game failed, leaving it in progress until another end completes it. */
+const lastEndFailed = (gameId) => gamesWhoseEndFailed.has(gameId);
+
 /**
- * End the game with `reason` and resolve to it, with its players and guesses. `userId`, the player
- * whose action ended it, if any, names them on a fault that is reported.
+ * An end that waited on another end of the same game, which failed. That end's caller reports the
+ * fault, and tells the room if anyone is to be told, so this one is not reported again.
  */
-async function endGame(gameId, reason, { userId } = {}) {
-  return (await completeGame(gameId, reason, { userId })).game;
+class OverlappingEndFailed extends AppError {
+  constructor() {
+    super("The game could not be ended. Please try again.", 409);
+    this.waitedOnAnotherEnd = true;
+  }
 }
 
 /**
- * End the game as endGame does. Resolves to { game, endedNow }: endedNow is whether this call ended
- * it, so of several ends that ran together, only the one that ended the game says so.
+ * End the game with `reason`. Resolves to { game, endedNow, waited }: the game, with its players
+ * and guesses, whether this call ended it, and whether it waited on another end. Ends of one game
+ * run one at a time: an end that comes while another is running waits for it and is answered by
+ * how it went: never endedNow, and if the game did not end, an OverlappingEndFailed (with
+ * waitedOnAnotherEnd set). So of several ends, only the one that ended the game says so.
+ * `userId`, the player whose action ended it, if any, names them on a fault that is reported.
  */
-async function completeGame(gameId, reason, { userId } = {}) {
-  // Only the call that actually completes the game records palate stats
-  // (REST and socket paths can both try to end the same game). A game that was played is
-  // completed first, so it's known whether this end finished a started game.
-  // The flat sponsored bonus is part of the final scores read below. It is for a game that was
-  // played, so a game ended from the lobby earns none. It is written in the same transaction as
-  // the end, so a failed bonus write leaves the game unended, to be ended again in full.
-  // A failed transaction leaves the game as it was, so it is tried once more at once, as a dropped
-  // connection usually clears. A second failure is passed on, unless another end (the last player
-  // opting out, the host ending it again) has completed the game meanwhile: then it has ended.
-  const completed = { status: "COMPLETED", endedAt: new Date(), endReason: reason };
-  const endInOneTransaction = () => prisma.$transaction(async (tx) => {
-    const { count: played } = await tx.game.updateMany({
-      where: { id: gameId, status: "IN_PROGRESS" },
-      data: completed,
-    });
-    if (played) {
-      await addBonusPoints(tx, await commerceService.recordSponsoredBonuses(tx, gameId));
-      return played;
-    }
-    return (await tx.game.updateMany({
-      where: { id: gameId, status: { not: "COMPLETED" } },
-      data: completed,
-    })).count;
-  });
-  const transitioned = await endInOneTransaction().catch((err) => {
-    console.warn(`[Game] ending game ${gameId} failed, trying again: ${err.message}`);
-    return endInOneTransaction();
-  }).catch(async (err) => {
-    const now = await prisma.game.findUnique({ where: { id: gameId }, select: { status: true } }).catch(() => null);
-    if (now?.status !== "COMPLETED") throw err;
-    return 0;
-  });
+async function endGameOnce(gameId, reason, { userId } = {}) {
+  const running = endsRunning.get(gameId);
+  if (running) {
+    await running.catch(() => {}); // its own caller hears why it failed
+    const game = await findEndedGame(gameId);
+    if (game.status !== "COMPLETED") throw new OverlappingEndFailed();
+    return { game, endedNow: false, waited: true };
+  }
 
+  const end = runEnd(gameId, reason, { userId });
+  endsRunning.set(gameId, end);
+  try {
+    const ended = await end;
+    gamesWhoseEndFailed.delete(gameId);
+    return ended;
+  } catch (err) {
+    gamesWhoseEndFailed.add(gameId);
+    throw err;
+  } finally {
+    endsRunning.delete(gameId);
+  }
+}
+
+/** The game, as an end answers with it: its bottle, players and guesses. */
+async function findEndedGame(gameId) {
   const game = await prisma.game.findUnique({
     where: { id: gameId },
     include: {
@@ -1071,19 +1090,65 @@ async function completeGame(gameId, reason, { userId } = {}) {
       },
     },
   });
-
   if (!game) throw new AppError("Game not found", 404);
+  return game;
+}
+
+/** End the game, as endGameOnce does, with no other end of it running. */
+async function runEnd(gameId, reason, { userId }) {
+  // Only the call that actually completes the game records palate stats
+  // (REST and socket paths can both try to end the same game). A game that was played is
+  // completed first, so it's known whether this end finished a started game.
+  // The flat sponsored bonus is part of the final scores read below. It is for a game that was
+  // played, so a game ended from the lobby earns none. It is written in the same transaction as
+  // the end, so a failed bonus write leaves the game unended, to be ended again in full.
+  // A failed transaction leaves the game as it was, so it is tried once more at once, as a dropped
+  // connection usually clears. A second failure is passed on, unless the game has completed after
+  // all (a try committed, but its answer was lost).
+  const completed = { status: "COMPLETED", endedAt: new Date(), endReason: reason };
+  const endInOneTransaction = () => prisma.$transaction(async (tx) => {
+    const { count: played } = await tx.game.updateMany({
+      where: { id: gameId, status: "IN_PROGRESS" },
+      data: completed,
+    });
+    if (played) {
+      await addBonusPoints(tx, await commerceService.recordSponsoredBonuses(tx, gameId));
+      return played;
+    }
+    return (await tx.game.updateMany({
+      where: { id: gameId, status: { not: "COMPLETED" } },
+      data: completed,
+    })).count;
+  });
+  let triedAgain = false;
+  const transitioned = await endInOneTransaction().catch((err) => {
+    triedAgain = true;
+    console.warn(`[Game] ending game ${gameId} failed, trying again: ${err.message}`);
+    return endInOneTransaction();
+  }).catch(async (err) => {
+    const now = await prisma.game.findUnique({ where: { id: gameId }, select: { status: true } }).catch(() => null);
+    if (now?.status !== "COMPLETED") throw err;
+    return 0;
+  });
+
+  const game = await findEndedGame(gameId);
+
+  // Both tries end the game at the same time, so when a try committed but its answer was lost (the
+  // next try, or the check, then finds the game completed), the game's end time shows this end did
+  // it. An end whose first try found the game completed didn't: another end, as quick, may share
+  // the millisecond.
+  const endedNow = transitioned > 0 || (triedAgain && game.endedAt?.getTime() === completed.endedAt.getTime());
 
   // Update palate profile stats + trend snapshots for registered players. The game has ended by
   // now, and ending it again would find nothing to end, so a fault here is reported, not passed on.
-  if (transitioned) {
+  if (endedNow) {
     await updatePalateStats(game).catch((err) => {
       console.error(`[Game] palate stats for ended game ${gameId} not recorded: ${err.message}`);
       reportError(err, { userId, tags: { game_end: reason } });
     });
   }
 
-  return { game, endedNow: transitioned > 0 };
+  return { game, endedNow, waited: false };
 }
 
 /** Add bonus points, [{ gamePlayerId, points }], to the players' scores. */
@@ -1093,13 +1158,20 @@ async function addBonusPoints(tx, bonuses) {
   }
 }
 
+/**
+ * The host's End over the API. Resolves to { game, endedNow } as endGameOnce does. A game that has
+ * ended is refused, also when another end completed it after the check here, unless this End
+ * waited on that end: then it is answered with the game it ended.
+ */
 async function hostEndGame(gameId, hostId) {
   const game = await prisma.game.findUnique({ where: { id: gameId } });
   if (!game) throw new AppError("Game not found", 404);
   if (game.hostId !== hostId) throw new AppError("Only the host can end the game", 403);
   if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
 
-  return endGame(gameId, "HOST_ENDED");
+  const { game: ended, endedNow, waited } = await endGameOnce(gameId, "HOST_ENDED", { userId: hostId });
+  if (!endedNow && !waited) throw new AppError("Game is not in progress", 400);
+  return { game: ended, endedNow };
 }
 
 /**
@@ -1434,7 +1506,7 @@ async function processOfflineGame(queueId) {
     }
 
     // End the game
-    await endGame(game.id, payload.endReason || "HOST_ENDED");
+    await endGameOnce(game.id, payload.endReason || "HOST_ENDED");
 
     await prisma.offlineSyncQueue.update({
       where: { id: queueId },
@@ -1510,8 +1582,8 @@ module.exports = {
   advanceRound,
   autoSkipTurn,
   hostEndGame,
-  endGame,
-  completeGame,
+  endGameOnce,
+  lastEndFailed,
   getResults,
   getResultsByShareToken,
   getGameHistory,

@@ -57,6 +57,15 @@ afterEach(() => {
 
 const emit = (event, data) => socket.timeout(2000).emitWithAck(event, data);
 
+// Put the player's socket in the game's room, and record every game:ended it gets from now on. The
+// room is told before the server answers the event that ended the game.
+function joinRoomAndRecordEnds(gameId) {
+  io.in(socket.id).socketsJoin(`game:${gameId}`);
+  const ends = [];
+  socket.on("game:ended", (data) => ends.push(data));
+  return ends;
+}
+
 test("a fault in a Socket.io handler is reported, tagged with the event and the player's ID", async () => {
   prisma.game.findUnique.mockRejectedValue(new Error("Connection pool timed out"));
 
@@ -190,7 +199,7 @@ test("a fault that keeps the game from ending when the last player opts out is r
 
   const ack = await emit("game:opt-out", { gameId: "game-1" });
 
-  expect(ack).toMatchObject({ success: true });
+  expect(ack).toEqual({ success: true, message: "Score locked", finalScore: 4 });
   const events = await sentry.events();
   expect(events).toHaveLength(1);
   expect(events[0]).toMatchObject({ tags: { game_end: "ALL_OPTED_OUT" }, user: { id: USER.id } });
@@ -215,24 +224,78 @@ test("an end whose tries fail while another end completes the game is answered a
   const game = { id: "game-1", hostId: USER.id, status: "IN_PROGRESS" };
   prisma.game.findUnique
     .mockResolvedValueOnce(game) // the host's end finds the game in progress
-    .mockResolvedValue({ ...game, status: "COMPLETED" }); // by the time both tries have failed, it has ended
+    // by the time both tries have failed, the other end has ended it
+    .mockResolvedValue({ ...game, status: "COMPLETED", endedAt: new Date("2026-11-29T09:30:00Z") });
   prisma.$transaction.mockImplementation(() => Promise.reject(new Error("Connection pool timed out")));
+  const ends = joinRoomAndRecordEnds("game-1");
 
   const ack = await emit("game:end", { gameId: "game-1" });
 
   expect(ack).toEqual({ success: true, ended: true });
   expect(await sentry.events()).toEqual([]);
   expect(consoleOut.output()).not.toContain("left in progress");
+  // The other end told the room
+  expect(ends).toEqual([]);
 });
 
-test("a fault that clears when the end is tried again is not reported", async () => {
-  prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id, status: "IN_PROGRESS" });
-  prisma.$transaction.mockRejectedValueOnce(new Error("Connection pool timed out")).mockResolvedValue(0);
+test("a fault that clears when the end is tried again is not reported, and the room is told once", async () => {
+  prisma.game.findUnique.mockResolvedValue({
+    id: "game-1", hostId: USER.id, status: "IN_PROGRESS",
+    bottle: { category: "WINE", tastingNotes: [] }, players: [], guestPlayers: [],
+  });
+  prisma.$transaction.mockRejectedValueOnce(new Error("Connection pool timed out")).mockResolvedValue(1);
+  const ends = joinRoomAndRecordEnds("game-1");
 
   const ack = await emit("game:end", { gameId: "game-1" });
 
   expect(ack).toEqual({ success: true, ended: true });
   expect(await sentry.events()).toEqual([]);
+  expect(ends).toEqual([expect.objectContaining({ gameId: "game-1", reason: "HOST_ENDED" })]);
+});
+
+// The first try commits, but its answer is lost on the way back, so the second try finds the game
+// already completed: by this end, as its end time shows
+test("an end whose first try commits but loses its answer tells the room once, and records palate stats once", async () => {
+  const game = {
+    id: "game-1", hostId: USER.id, status: "IN_PROGRESS",
+    bottle: { category: "WINE", tastingNotes: [] }, players: [{ userId: USER.id, guesses: [] }], guestPlayers: [],
+  };
+  let committed = null;
+  prisma.game.findUnique.mockImplementation(async () => (committed ? { ...game, ...committed } : game));
+  prisma.$transaction
+    .mockImplementationOnce(async (end) => end({
+      game: {
+        updateMany: async ({ data }) => {
+          committed = data; // the end lands in the database
+          throw new Error("Connection reset by peer"); // and its answer is lost
+        },
+      },
+    }))
+    .mockResolvedValue(0); // the second try finds nothing left to end
+  const ends = joinRoomAndRecordEnds("game-1");
+
+  const ack = await emit("game:end", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: true, ended: true });
+  expect(ends).toEqual([expect.objectContaining({ gameId: "game-1", reason: "HOST_ENDED" })]);
+  expect(palateProfileService.recordGameResults).toHaveBeenCalledTimes(1);
+  expect(await sentry.events()).toEqual([]);
+});
+
+test("an end that finds the game just ended by another, in the same millisecond, tells the room nothing", async () => {
+  const game = { id: "game-1", hostId: USER.id, status: "IN_PROGRESS", bottle: { category: "WINE", tastingNotes: [] }, players: [], guestPlayers: [] };
+  let endedAt = null;
+  prisma.game.findUnique.mockImplementation(async () => (endedAt ? { ...game, status: "COMPLETED", endedAt } : game));
+  // The other end completed the game at the very time this end starts, so this end finds nothing to end
+  prisma.$transaction.mockImplementation(async (end) => end({
+    game: { updateMany: async ({ data }) => { endedAt = data.endedAt; return { count: 0 }; } },
+  }));
+  const ends = joinRoomAndRecordEnds("game-1");
+
+  const ack = await emit("game:end", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: true, ended: true });
+  expect(ends).toEqual([]);
 });
 
 test("a fault recording palate stats after the game has ended is reported, and the host is told the game ended", async () => {

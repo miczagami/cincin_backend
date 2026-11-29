@@ -174,12 +174,71 @@ test.each([
   ["a bare bank account holding spaces", "payout failed: bankAccount=12 3456 7890", ["3456", "7890"]],
   ["an account number whose key is two words", "payout failed: account number: 12 3456 7890", ["3456", "7890"]],
   ["a bare password written as pwd", "login failed: pwd=hunter2", ["hunter2"]],
+  ["a bare password written as passwd, holding a space", "login failed: passwd=hunter2 hunter3", ["hunter2", "hunter3"]],
   ["a bare PIN", "card declined: pin=1234", ["1234"]],
+  ["an API key under a header's name", "Onfido 401: x-api-key=live_abc123def", ["live_abc123def"]],
 ])("scrubbing removes %s from message text", (_shape, text, secrets) => {
   const { message } = scrubEvent({ message: text });
 
   for (const secret of secrets) expect(message).not.toContain(secret);
   expect(message).toContain("[Filtered]");
+});
+
+// Phone, account and PIN keys as they are spelled in the wild, in text and under object keys. A key
+// written as two words apart is read as one ("Phone number" is phonenumber).
+const SPELLINGS = [
+  ["phoneNumber", "+61 412 345 678"],
+  ["phone_number", "+61 412 345 678"],
+  ["mobileNumber", "+61 412 345 678"],
+  ["mobile_phone", "+61 412 345 678"],
+  ["telephone", "+61 412 345 678"],
+  ["contactNumber", "+61 412 345 678"],
+  ["contactMobile", "+61 412 345 678"],
+  ["Mobile Number", "+61 412 345 678"],
+  ["Phone number", "+61 412 345 678"],
+  ["accountNo", "12 3456 7890"],
+  ["acct", "12 3456 7890"],
+  ["account no", "12 3456 7890"],
+  ["account  number", "12 3456 7890"],
+  ["Bank account", "12 3456 7890"],
+  ["Sort code", "12 34 56"],
+  ["Routing number", "110 000 000"],
+  ["pinNumber", "1234"],
+  ["pin_no", "1234"],
+  ["userPin", "1234"],
+  ["PIN code", "1234"],
+];
+const lastPart = (value) => value.split(" ").at(-1);
+
+test.each(SPELLINGS)("scrubbing removes a value written in text after %s", (key, value) => {
+  for (const text of [`SMS failed: ${key}=${value}`, `SMS failed: ${key}: ${value}`]) {
+    const { message } = scrubEvent({ message: text });
+    expect(message).not.toContain(lastPart(value));
+    expect(message).toContain("[Filtered]");
+  }
+});
+
+test.each(SPELLINGS)("scrubbing removes a value under the object key %s", (key, value) => {
+  expect(JSON.stringify(scrubEvent({ extra: { [key]: value } }).extra)).not.toContain(lastPart(value));
+});
+
+// Written with no separator, a number straight after its key is still the number
+test.each([
+  ["an account number", "payout failed: account number 12 3456 7890 with no separator", "payout failed: account number [Filtered] with no separator"],
+  ["a phone number", "SMS failed: Mobile Number +61 412 345 678 unreachable", "SMS failed: Mobile Number [Filtered] unreachable"],
+  ["a number after a key of one word", "payout failed: accountNumber 12 3456 7890 now", "payout failed: accountNumber [Filtered] now"],
+])("scrubbing removes %s written straight after its key, and keeps the text after it", (_kind, text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
+// Words that only look like a sensitive key stay
+test.each([
+  ["spin", "spin=12"],
+  ["pinot", "pinot=Noir"],
+  ["a word before a key", "the room 12 is free"],
+  ["a user agent's version after a word", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"],
+])("scrubbing keeps %s", (_kind, text) => {
+  expect(scrubEvent({ message: text }).message).toBe(text);
 });
 
 // A bare personal value runs to the first delimiter that ends a value in text, not past it
@@ -199,6 +258,28 @@ test.each([
 test("a bare password ends at an ampersand, and the text after it stays", () => {
   expect(scrubEvent({ message: "login failed: password=hun;ter2&next=/home" }).message)
     .toBe("login failed: password=[Filtered]&next=/home");
+});
+
+// A bare password inside parentheses ends at its closing parenthesis, when a space follows it
+test.each([
+  ["a one-word password", "login(password=hunter2) failed for user-7f3a", "login(password=[Filtered]) failed for user-7f3a"],
+  ["a password holding a space", "login(password=two words) failed for user-7f3a", "login(password=[Filtered]) failed for user-7f3a"],
+  ["a secret", "auth(client_secret=s3cr3t) failed for user-7f3a", "auth(client_secret=[Filtered]) failed for user-7f3a"],
+])("%s inside parentheses ends there, and the text after it stays", (_kind, text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
+test("a key with nothing after it stays, and the keys after it are still read", () => {
+  expect(scrubEvent({ message: "login failed: name=&password=hunter2" }).message).toBe("login failed: name=&password=[Filtered]");
+});
+
+// Card and bank values read as a name does, not a word first as a password does
+test.each([
+  ["card", "card=visa;club=club-77", "card=[Filtered];club=club-77"],
+  ["IBAN", "iban=DE89 3704;club=club-77", "iban=[Filtered];club=club-77"],
+  ["card number", "lookup(cardNumber=4242 4242) failed for user-7f3a", "lookup(cardNumber=[Filtered]) failed for user-7f3a"],
+])("a bare %s ends at the first delimiter, and the text after it stays", (_kind, text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
 // A token is one word, so the text after it stays
@@ -247,6 +328,8 @@ test.each([
   ["a card number", { cardNumber: "4242 4242 4242 4242" }, "4242"],
   ["an IBAN", { iban: "DE89 3704 0044 0532 0130 00" }, "3704"],
   ["an account number", { accountNumber: "12 3456 7890" }, "3456"],
+  ["an account number under a key of two words", { "account number": "12 3456 7890" }, "3456"],
+  ["a card number under a key of two capitalised words", { "Card Number": "4242 4242" }, "4242"],
 ])("scrubbing removes %s under an object key, as it does in text", (_kind, extra, secret) => {
   expect(JSON.stringify(scrubEvent({ extra }).extra)).not.toContain(secret);
 });
@@ -256,6 +339,8 @@ test.each([
   ["a bearer token", "Authorization: Bearer [token]"],
   ["an email", "email: [email]"],
   ["a card number", "cardNumber=[Filtered]"],
+  ["a number straight after its key", "account number [Filtered] with no separator"],
+  ["a key of two words", "Phone number: [Filtered]"],
 ])("scrubbing again keeps the marker left for %s", (_kind, text) => {
   expect(scrubEvent({ message: text }).message).toBe(text);
 });
@@ -314,6 +399,11 @@ test.each([
   ["many bare passwords, each a word and then more to the end of its line", "password=hun;ter2 x\n".repeat(LONG / 20)],
   ["many addresses joined with no space between them", "a@b.co+".repeat(LONG / 7)],
   ["many words that start a two-word key", "account ".repeat(LONG / 8)],
+  ["many keys that aren't sensitive", "x: ".repeat(LONG / 3)],
+  ["many words that could be the first of a two-word key", "Mobile ".repeat(LONG / 7)],
+  ["many numbers that could follow a key with no separator", "phone 1 ".repeat(LONG / 8)],
+  ["a long run of spaces after a word", "phone" + " ".repeat(LONG) + "x"],
+  ["many hyphen-joined words before a separator", "a-".repeat(LONG / 2) + "key=1"],
 ])("scrubbing %s finishes well under a second", (_shape, text) => {
   const started = Date.now();
   scrubEvent({ message: text });

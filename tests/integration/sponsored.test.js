@@ -161,14 +161,16 @@ async function playGame(host, bottleId, { joiners = [] } = {}) {
 }
 
 // The database refuses the next `times` sponsored bonuses written for `bottleId` (every one, without
-// `times`), as a dropped connection would
-async function failBonusWrites(bottleId, { times } = {}) {
+// `times`), as a dropped connection would. With `afterSeconds`, each refusal comes that long after
+// the write, as a connection that times out, so ends sent together overlap.
+async function failBonusWrites(bottleId, { times, afterSeconds = 0 } = {}) {
   await prisma.$executeRawUnsafe("CREATE SEQUENCE IF NOT EXISTS test_bonus_write_failures");
   const counted = times === undefined ? "" : ` AND nextval('test_bonus_write_failures') <= ${Number(times)}`;
   await prisma.$executeRawUnsafe(`
     CREATE OR REPLACE FUNCTION test_fail_bonus_write() RETURNS trigger AS $$
     BEGIN
       IF NEW."bottleId" = '${bottleId}'${counted} THEN
+        PERFORM pg_sleep(${Number(afterSeconds)});
         RAISE EXCEPTION 'bonus write failed';
       END IF;
       RETURN NEW;
@@ -409,6 +411,67 @@ describe("the host ending a game over sockets more than once", () => {
       expect(friendEnds).toHaveLength(1);
       expect(await game.scores()).toEqual({ "Triple Host": 10, "Triple Friend": 10 });
     } finally {
+      game.close();
+    }
+  });
+});
+
+// Ends of one game don't overlap: an end that comes while another is running waits for it, and is
+// answered by how that one went
+describe("ends of one game that come together while the bonus write fails", () => {
+  test("host ends sent together while the first end fails on both tries are all answered failed, and the game stays in progress", async () => {
+    const game = await startSocketGame("Burst");
+    try {
+      // Enough refusals for two ends' tries, and some of a third's
+      await failBonusWrites(game.bottleId, { times: 5, afterSeconds: 0.3 });
+      const friendEnds = recordEnds(game.friendSocket);
+
+      const acks = await Promise.all([1, 2, 3].map(() =>
+        game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId })));
+
+      expect(acks).toEqual([1, 2, 3].map(() => ({ success: false, error: expect.any(String) })));
+      await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
+      expect(friendEnds).toEqual([]);
+      expect(await game.status()).toBe("IN_PROGRESS");
+
+      // Once the database recovers, ending again ends it
+      await stopFailingBonusWrites();
+      expect(await game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId })).toEqual({ success: true, ended: true });
+    } finally {
+      await stopFailingBonusWrites();
+      game.close();
+    }
+  });
+
+  test("a host end that comes while the last opt-out's end is failing is answered failed, the room is told once, and nobody is told it ended", async () => {
+    const game = await startSocketGame("Clash");
+    try {
+      await emitAck(game.hostSocket, "game:opt-out", { gameId: game.gameId });
+      await failBonusWrites(game.bottleId, { times: 3, afterSeconds: 0.3 });
+      const hostEnds = recordEnds(game.hostSocket);
+      const friendEnds = recordEnds(game.friendSocket);
+      const hostEndFails = [];
+      game.hostSocket.on("game:end-failed", (data) => hostEndFails.push(data));
+
+      // The friend opts out last, which ends the game, and the host presses End while it runs
+      const optOutAcked = game.friendSocket.timeout(10000).emitWithAck("game:opt-out", { gameId: game.gameId });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const endAck = await game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
+
+      expect(await optOutAcked).toMatchObject({ success: true, message: "Score locked" });
+      expect(endAck).toEqual({ success: false, error: expect.any(String) });
+      await emitAck(game.hostSocket, "game:ping", { gameId: game.gameId });
+      await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
+      // By the end the server started, which nobody waits on an answer from
+      expect(hostEndFails).toEqual([{ gameId: game.gameId, error: expect.any(String) }]);
+      expect(hostEnds).toEqual([]);
+      expect(friendEnds).toEqual([]);
+      expect(await game.status()).toBe("IN_PROGRESS");
+
+      await stopFailingBonusWrites();
+      expect((await api.post(`/games/${game.gameId}/end`, undefined, { token: game.hostToken })).status).toBe(200);
+    } finally {
+      await stopFailingBonusWrites();
       game.close();
     }
   });

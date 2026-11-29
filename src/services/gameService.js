@@ -1006,46 +1006,52 @@ async function autoSkipTurn(gameId, hostId, { isGuest = false, guestPlayerId = n
 //  END GAME & RESULTS (Section 4.8, 4.10)
 // ═══════════════════════════════════════════
 
+// The end running for each game, by game ID. The API runs as one instance (see "Why one instance"
+// in documentation/DEPLOYMENT-SEVALLA.md), so every end of a game (the host's, over REST or a
+// socket, and the ends the server starts itself) runs in this process, and an end that comes while
+// another end of the same game is running waits for that one instead of running alongside it.
+// With more than one instance, ends would need a lock in the database instead.
+const endsRunning = new Map();
+
+/**
+ * An end that waited on another end of the same game, which failed. That end's caller reports the
+ * fault, and tells the room if anyone is to be told, so this one is not reported again.
+ */
+class OverlappingEndFailed extends AppError {
+  constructor() {
+    super("The game could not be ended. Please try again.", 409);
+    this.waitedOnAnotherEnd = true;
+  }
+}
+
 /**
  * End the game with `reason`. Resolves to { game, endedNow }: the game, with its players and
- * guesses, and whether this call ended it, so of several ends that ran together, only the one
- * that ended the game says so. `userId`, the player whose action ended it, if any, names them on a
- * fault that is reported.
+ * guesses, and whether this call ended it. Ends of one game run one at a time: an end that comes
+ * while another is running waits for it and is answered by how it went: never endedNow, and if
+ * the game did not end, an OverlappingEndFailed (with waitedOnAnotherEnd set). So of several ends,
+ * only the one that ended the game says so. `userId`, the player whose action ended it, if any,
+ * names them on a fault that is reported.
  */
 async function endGameOnce(gameId, reason, { userId } = {}) {
-  // Only the call that actually completes the game records palate stats
-  // (REST and socket paths can both try to end the same game). A game that was played is
-  // completed first, so it's known whether this end finished a started game.
-  // The flat sponsored bonus is part of the final scores read below. It is for a game that was
-  // played, so a game ended from the lobby earns none. It is written in the same transaction as
-  // the end, so a failed bonus write leaves the game unended, to be ended again in full.
-  // A failed transaction leaves the game as it was, so it is tried once more at once, as a dropped
-  // connection usually clears. A second failure is passed on, unless another end (the last player
-  // opting out, the host ending it again) has completed the game meanwhile: then it has ended.
-  const completed = { status: "COMPLETED", endedAt: new Date(), endReason: reason };
-  const endInOneTransaction = () => prisma.$transaction(async (tx) => {
-    const { count: played } = await tx.game.updateMany({
-      where: { id: gameId, status: "IN_PROGRESS" },
-      data: completed,
-    });
-    if (played) {
-      await addBonusPoints(tx, await commerceService.recordSponsoredBonuses(tx, gameId));
-      return played;
-    }
-    return (await tx.game.updateMany({
-      where: { id: gameId, status: { not: "COMPLETED" } },
-      data: completed,
-    })).count;
-  });
-  const transitioned = await endInOneTransaction().catch((err) => {
-    console.warn(`[Game] ending game ${gameId} failed, trying again: ${err.message}`);
-    return endInOneTransaction();
-  }).catch(async (err) => {
-    const now = await prisma.game.findUnique({ where: { id: gameId }, select: { status: true } }).catch(() => null);
-    if (now?.status !== "COMPLETED") throw err;
-    return 0;
-  });
+  const running = endsRunning.get(gameId);
+  if (running) {
+    await running.catch(() => {}); // its own caller hears why it failed
+    const game = await findEndedGame(gameId);
+    if (game.status !== "COMPLETED") throw new OverlappingEndFailed();
+    return { game, endedNow: false };
+  }
 
+  const end = runEnd(gameId, reason, { userId });
+  endsRunning.set(gameId, end);
+  try {
+    return await end;
+  } finally {
+    endsRunning.delete(gameId);
+  }
+}
+
+/** The game, as an end answers with it: its bottle, players and guesses. */
+async function findEndedGame(gameId) {
   const game = await prisma.game.findUnique({
     where: { id: gameId },
     include: {
@@ -1073,8 +1079,46 @@ async function endGameOnce(gameId, reason, { userId } = {}) {
       },
     },
   });
-
   if (!game) throw new AppError("Game not found", 404);
+  return game;
+}
+
+/** End the game, as endGameOnce does, with no other end of it running. */
+async function runEnd(gameId, reason, { userId }) {
+  // Only the call that actually completes the game records palate stats
+  // (REST and socket paths can both try to end the same game). A game that was played is
+  // completed first, so it's known whether this end finished a started game.
+  // The flat sponsored bonus is part of the final scores read below. It is for a game that was
+  // played, so a game ended from the lobby earns none. It is written in the same transaction as
+  // the end, so a failed bonus write leaves the game unended, to be ended again in full.
+  // A failed transaction leaves the game as it was, so it is tried once more at once, as a dropped
+  // connection usually clears. A second failure is passed on, unless the game has completed after
+  // all (a try committed, but its answer was lost).
+  const completed = { status: "COMPLETED", endedAt: new Date(), endReason: reason };
+  const endInOneTransaction = () => prisma.$transaction(async (tx) => {
+    const { count: played } = await tx.game.updateMany({
+      where: { id: gameId, status: "IN_PROGRESS" },
+      data: completed,
+    });
+    if (played) {
+      await addBonusPoints(tx, await commerceService.recordSponsoredBonuses(tx, gameId));
+      return played;
+    }
+    return (await tx.game.updateMany({
+      where: { id: gameId, status: { not: "COMPLETED" } },
+      data: completed,
+    })).count;
+  });
+  const transitioned = await endInOneTransaction().catch((err) => {
+    console.warn(`[Game] ending game ${gameId} failed, trying again: ${err.message}`);
+    return endInOneTransaction();
+  }).catch(async (err) => {
+    const now = await prisma.game.findUnique({ where: { id: gameId }, select: { status: true } }).catch(() => null);
+    if (now?.status !== "COMPLETED") throw err;
+    return 0;
+  });
+
+  const game = await findEndedGame(gameId);
 
   // Update palate profile stats + trend snapshots for registered players. The game has ended by
   // now, and ending it again would find nothing to end, so a fault here is reported, not passed on.

@@ -562,7 +562,8 @@ const END_FAILED = "The game could not be ended. Please try again.";
  * any), nobody is told the game ended, and its room stays, so a later end can complete it. The
  * room gets game:end-failed { gameId, error }: an end the server starts itself (the last opt-out,
  * the last round, every note claimed, the host gone) has nobody waiting on an answer, and the app
- * can then offer the host End Game.
+ * can then offer the host End Game. An end that waited on another end of the game, which failed,
+ * leaves the report and the room to that end.
  */
 async function endGame(gameId, reason, { userId } = {}) {
   const gameService = require("../services/gameService");
@@ -571,6 +572,7 @@ async function endGame(gameId, reason, { userId } = {}) {
   try {
     ({ endedNow } = await gameService.endGameOnce(gameId, reason, { userId }));
   } catch (err) {
+    if (err.waitedOnAnotherEnd) return false;
     console.error(`[WS] endGame failed, game ${gameId} left in progress: ${err.message}`);
     reportError(err, { userId, tags: { game_end: reason } });
     io.to(`game:${gameId}`).emit("game:end-failed", { gameId, error: END_FAILED });

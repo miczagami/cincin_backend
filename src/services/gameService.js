@@ -998,18 +998,21 @@ async function autoSkipTurn(gameId, hostId, { isGuest = false, guestPlayerId = n
 
 async function endGame(gameId, reason) {
   // Only the call that actually completes the game records palate stats
-  // (REST and socket paths can both try to end the same game)
-  const { count: transitioned } = await prisma.game.updateMany({
-    where: { id: gameId, status: { not: "COMPLETED" } },
-    data: {
-      status: "COMPLETED",
-      endedAt: new Date(),
-      endReason: reason,
-    },
+  // (REST and socket paths can both try to end the same game). A game that was played is
+  // completed first, so it's known whether this end finished a started game.
+  const completed = { status: "COMPLETED", endedAt: new Date(), endReason: reason };
+  const { count: played } = await prisma.game.updateMany({
+    where: { id: gameId, status: "IN_PROGRESS" },
+    data: completed,
   });
+  const transitioned = played || (await prisma.game.updateMany({
+    where: { id: gameId, status: { not: "COMPLETED" } },
+    data: completed,
+  })).count;
 
-  // The flat sponsored bonus is part of the final scores read below
-  if (transitioned) await commerceService.awardSponsoredBonus(gameId);
+  // The flat sponsored bonus is part of the final scores read below. It is for a game that was
+  // played, so a game ended from the lobby earns none.
+  if (played) await commerceService.awardSponsoredBonus(gameId);
 
   const game = await prisma.game.findUnique({
     where: { id: gameId },

@@ -4,7 +4,7 @@
  * There is no admin API for sponsored tastings yet, so the tests create and approve them in the
  * database, the way an operator does today.
  */
-const { startServer, client, createUser, prisma } = require("./helpers");
+const { startServer, client, createUser, connectSocket, emitAck, prisma } = require("./helpers");
 
 let server;
 let api;
@@ -156,6 +156,30 @@ describe("sponsored bonus points", () => {
     expect(await playGame(host, bottleId, { joiners: [friend] })).toEqual({ "Pair Host": 10, "Pair Friend": 10 });
     expect(await playGame(host, bottleId, { joiners: [friend, newcomer] }))
       .toEqual({ "Pair Host": 0, "Pair Friend": 0, "Pair Newcomer": 10 });
+  });
+
+  test("a game the host ends from the lobby, before it starts, earns no bonus and leaves it to earn later", async () => {
+    const { bottleId } = await createSponsoredTasting();
+    const host = await createUser({ name: "Lobby Host" });
+    const friend = await createUser({ name: "Lobby Friend" });
+    const hostToken = await api.login(host.email);
+
+    const created = await api.post("/games", { bottleId, multiplayerType: "MULTI_DEVICE", guestPlayerNames: [] }, { token: hostToken });
+    expect(created.status).toBe(201);
+    const gameId = created.body.id;
+    expect((await api.post("/games/join", { gameCode: created.body.gameCode }, { token: await api.login(friend.email) })).status).toBe(200);
+
+    const socket = await connectSocket(server.url, hostToken);
+    try {
+      await emitAck(socket, "game:join", { gameId });
+      await emitAck(socket, "game:end", { gameId });
+    } finally {
+      socket.close();
+    }
+
+    const players = await prisma.gamePlayer.findMany({ where: { gameId }, select: { totalScore: true } });
+    expect(players.map((p) => p.totalScore)).toEqual([0, 0]);
+    expect(await playGame(host, bottleId, { joiners: [friend] })).toEqual({ "Lobby Host": 10, "Lobby Friend": 10 });
   });
 
   test("a bottle whose sponsored tasting is not live earns no bonus", async () => {

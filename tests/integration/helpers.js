@@ -137,17 +137,20 @@ function record(socket, event) {
  * clearWriteFault(). Each `write` (as a trigger names it, e.g. "INSERT ON sponsored_bonuses") of a
  * row that matches `where` (SQL on NEW) is refused after `afterSeconds`: the first `times` of them
  * (every one, without `times`). With `refuse: false`, each takes `afterSeconds` and goes through.
- * One fault at a time.
+ * faultedWriteStarted() waits until such a write has started. One fault at a time.
  */
 let faultedTable = null;
 async function faultWrites({ write, where, times, afterSeconds = 0, refuse = true }) {
   await prisma.$executeRawUnsafe("CREATE SEQUENCE IF NOT EXISTS test_write_fault_refusals");
+  // A sequence counts outside the writing transaction, so the test sees a write start at once
+  await prisma.$executeRawUnsafe("CREATE SEQUENCE IF NOT EXISTS test_write_fault_started");
   const refused = !refuse ? "FALSE"
     : times === undefined ? "TRUE" : `nextval('test_write_fault_refusals') <= ${Number(times)}`;
   await prisma.$executeRawUnsafe(`
     CREATE OR REPLACE FUNCTION test_write_fault() RETURNS trigger AS $$
     BEGIN
       IF ${where} THEN
+        PERFORM nextval('test_write_fault_started');
         IF ${refused} THEN
           PERFORM pg_sleep(${Number(afterSeconds)});
           RAISE EXCEPTION 'write refused';
@@ -161,14 +164,30 @@ async function faultWrites({ write, where, times, afterSeconds = 0, refuse = tru
   [, faultedTable] = write.split(" ON ");
 }
 
+/**
+ * Resolves once a write faultWrites slows or refuses has started, so an action sent next comes
+ * while that write is still running (for its `afterSeconds`).
+ */
+async function faultedWriteStarted(timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const [{ started }] = await prisma.$queryRawUnsafe("SELECT is_called AS started FROM test_write_fault_started");
+    if (started) return;
+    if (Date.now() > deadline) throw new Error("timed out waiting for a faulted write to start");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 /** Undo faultWrites: the database writes as it should again. */
 async function clearWriteFault() {
   if (faultedTable) await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS test_write_fault ON ${faultedTable}`);
   faultedTable = null;
   await prisma.$executeRawUnsafe("DROP FUNCTION IF EXISTS test_write_fault");
   await prisma.$executeRawUnsafe("DROP SEQUENCE IF EXISTS test_write_fault_refusals");
+  await prisma.$executeRawUnsafe("DROP SEQUENCE IF EXISTS test_write_fault_started");
 }
 
 module.exports = {
-  startServer, client, createUser, newGameCode, connectSocket, emitAck, nextEvent, record, faultWrites, clearWriteFault, prisma, PASSWORD,
+  startServer, client, createUser, newGameCode, connectSocket, emitAck, nextEvent, record, faultWrites, faultedWriteStarted,
+  clearWriteFault, prisma, PASSWORD,
 };

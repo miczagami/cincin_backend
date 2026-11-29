@@ -5,7 +5,8 @@
  * database, the way an operator does today.
  */
 const {
-  startServer, client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, clearWriteFault, prisma,
+  startServer, client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, faultedWriteStarted, clearWriteFault,
+  prisma,
 } = require("./helpers");
 
 let server;
@@ -441,7 +442,7 @@ describe("ends of one game that come together while the bonus write fails", () =
 
       // The friend opts out last, which ends the game, and the host presses End while it runs
       const optOutAcked = game.friendSocket.timeout(10000).emitWithAck("game:opt-out", { gameId: game.gameId });
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await faultedWriteStarted();
       const endAck = await game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
 
       expect(await optOutAcked).toMatchObject({ success: true, message: "Score locked" });
@@ -465,7 +466,6 @@ describe("ends of one game that come together while the bonus write fails", () =
 
 describe("the host ending a game over the API while another end is running", () => {
   const endOverApi = (game) => api.post(`/games/${game.gameId}/end`, undefined, { token: game.hostToken });
-  const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   test("a second End sent while the first is ending the game is answered with the ended game, and the room is told once", async () => {
     const game = await startSocketGame("Double");
@@ -474,7 +474,7 @@ describe("the host ending a game over the API while another end is running", () 
       const friendEnds = record(game.friendSocket, "game:ended");
 
       const first = endOverApi(game);
-      await later(100);
+      await faultedWriteStarted();
       const second = await endOverApi(game);
 
       expect((await first).status).toBe(200);
@@ -495,7 +495,7 @@ describe("the host ending a game over the API while another end is running", () 
       const friendEnds = record(game.friendSocket, "game:ended");
 
       const socketEnd = game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
-      await later(100);
+      await faultedWriteStarted();
       const apiEnd = await endOverApi(game);
 
       expect(await socketEnd).toEqual({ success: true, ended: true });
@@ -514,7 +514,7 @@ describe("the host ending a game over the API while another end is running", () 
       await failBonusWrites(game.bottleId, { times: 2, afterSeconds: 0.3 });
 
       const socketEnd = game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
-      await later(100);
+      await faultedWriteStarted();
       const apiEnd = await endOverApi(game);
 
       expect(await socketEnd).toEqual({ success: false, error: expect.any(String) });
@@ -574,7 +574,7 @@ describe("the last player opting out over the API", () => {
       const friendEnds = record(game.friendSocket, "game:ended");
 
       const hostEnd = game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await faultedWriteStarted();
       expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.friendToken })).status).toBe(200);
 
       expect(await hostEnd).toEqual({ success: true, ended: true });

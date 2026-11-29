@@ -85,3 +85,10 @@ test.each([
     user: { id: HOST.id },
   });
 });
+
+test("an opt-out is answered with the player's final score, and nothing about the others", async () => {
+  prisma.gamePlayer.findFirst.mockResolvedValue({ id: "player-1", status: "ACTIVE", totalScore: 4 });
+  prisma.gamePlayer.count.mockResolvedValue(1); // someone is still playing
+
+  expect(await post("/games/game-1/opt-out")).toEqual({ status: 200, body: { message: "Score locked", finalScore: 4 } });
+});

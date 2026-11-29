@@ -199,7 +199,7 @@ test("a fault that keeps the game from ending when the last player opts out is r
 
   const ack = await emit("game:opt-out", { gameId: "game-1" });
 
-  expect(ack).toMatchObject({ success: true });
+  expect(ack).toEqual({ success: true, message: "Score locked", finalScore: 4 });
   const events = await sentry.events();
   expect(events).toHaveLength(1);
   expect(events[0]).toMatchObject({ tags: { game_end: "ALL_OPTED_OUT" }, user: { id: USER.id } });

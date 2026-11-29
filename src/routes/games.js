@@ -145,7 +145,8 @@ router.post("/:gameId/guess", submitGuessRules, validate, async (req, res, next)
 // the game.
 router.post("/:gameId/opt-out", async (req, res, next) => {
   try {
-    const result = await gameService.optOut(
+    // allOut is for ending the game here, and is not part of the answer
+    const { allOut, ...result } = await gameService.optOut(
       req.params.gameId,
       req.user.id,
       {
@@ -153,7 +154,7 @@ router.post("/:gameId/opt-out", async (req, res, next) => {
         guestPlayerId: req.body.guestPlayerId || null,
       }
     );
-    if (result.allOut) {
+    if (allOut) {
       const { endedNow } = await gameService.endGameOnce(req.params.gameId, "ALL_OPTED_OUT", { userId: req.user.id });
       // As the host's End does: only the end that ended the game tells the room
       const io = req.app.get("io");

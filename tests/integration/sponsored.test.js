@@ -269,7 +269,7 @@ describe("sponsored bonus points", () => {
     await failBonusWrites(bottleId);
     try {
       expect((await api.post(`/games/${gameId}/opt-out`, {}, { token: hostToken })).status).toBe(200);
-      expect((await api.post(`/games/${gameId}/opt-out`, { isGuest: true, guestPlayerId: guest.id }, { token: hostToken })).status).toBe(500);
+      expect((await api.post(`/games/${gameId}/opt-out`, { isGuest: true, guestPlayerId: guest.id }, { token: hostToken })).status).toBe(200);
     } finally {
       await stopFailingBonusWrites();
     }
@@ -562,6 +562,42 @@ describe("the last player opting out over the API", () => {
       expect(friendEnds).toEqual(told);
       expect(await game.status()).toBe("COMPLETED");
     } finally {
+      game.close();
+    }
+  });
+
+  test("while the end keeps failing is answered with the locked score, and the room is told the end failed", async () => {
+    const game = await startSocketGame("Snag");
+    try {
+      expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.hostToken })).status).toBe(200);
+      await failBonusWrites(game.bottleId);
+      const hostEnds = record(game.hostSocket, "game:ended");
+      const hostEndFails = record(game.hostSocket, "game:end-failed");
+
+      const optOut = await api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.friendToken });
+
+      // The opt-out was saved, whatever became of the end
+      expect(optOut).toEqual({ status: 200, body: { message: "Score locked", finalScore: 0 } });
+      await emitAck(game.hostSocket, "game:ping", { gameId: game.gameId });
+      // So the app can offer the host End Game, as when the last opt-out comes over a socket
+      expect(hostEndFails).toEqual([{ gameId: game.gameId, error: expect.any(String) }]);
+      expect(hostEnds).toEqual([]);
+      expect(await game.status()).toBe("IN_PROGRESS");
+
+      // A player who comes back is told too
+      const back = await connectSocket(server.url, game.friendToken);
+      try {
+        const told = record(back, "game:end-failed");
+        await back.timeout(10000).emitWithAck("game:join", { gameId: game.gameId });
+        expect(told).toEqual([{ gameId: game.gameId, error: expect.any(String) }]);
+      } finally {
+        back.close();
+      }
+
+      await stopFailingBonusWrites();
+      expect((await api.post(`/games/${game.gameId}/end`, undefined, { token: game.hostToken })).status).toBe(200);
+    } finally {
+      await stopFailingBonusWrites();
       game.close();
     }
   });

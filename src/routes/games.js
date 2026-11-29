@@ -10,7 +10,7 @@
 const express = require("express");
 const router = express.Router();
 const gameService = require("../services/gameService");
-const { announceEnded } = require("../config/socketServer");
+const { endGame, announceEnded } = require("../config/socketServer");
 const { requireAuth, requireAgeVerified } = require("../middleware/auth");
 const {
   validate, createGameRules, joinGameRules, submitGuessRules,
@@ -143,7 +143,8 @@ router.post("/:gameId/guess", submitGuessRules, validate, async (req, res, next)
 });
 
 // POST /api/games/:gameId/opt-out — opt out (supports guest players). The last player out ends
-// the game.
+// the game, as over a socket: the opt-out is saved by then, so it is answered with the locked score
+// even if the end fails, and the room is told the end failed instead.
 router.post("/:gameId/opt-out", async (req, res, next) => {
   try {
     // allOut is for ending the game here, and is not part of the answer
@@ -155,10 +156,7 @@ router.post("/:gameId/opt-out", async (req, res, next) => {
         guestPlayerId: req.body.guestPlayerId || null,
       }
     );
-    if (allOut) {
-      const { endedNow } = await gameService.endGameOnce(req.params.gameId, "ALL_OPTED_OUT", { userId: req.user.id });
-      if (endedNow) await announceEnded(req.params.gameId, "ALL_OPTED_OUT");
-    }
+    if (allOut) await endGame(req.params.gameId, "ALL_OPTED_OUT", { userId: req.user.id });
     res.json(result);
   } catch (err) { next(err); }
 });

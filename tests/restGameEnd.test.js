@@ -92,3 +92,23 @@ test("an opt-out is answered with the player's final score, and nothing about th
 
   expect(await post("/games/game-1/opt-out")).toEqual({ status: 200, body: { message: "Score locked", finalScore: 4 } });
 });
+
+// The opt-out was saved before the end was tried, so it is answered as one, and the end's fault is
+// reported once, naming the player
+test("an end that fails after the last player opts out is reported once, and the opt-out answered with the score", async () => {
+  prisma.game.findUnique.mockResolvedValue(GAME); // still in progress after the end failed
+  prisma.gamePlayer.findFirst.mockResolvedValue({ id: "player-1", status: "ACTIVE", totalScore: 4 });
+  prisma.gamePlayer.count.mockResolvedValue(0);
+  prisma.guestPlayer.count.mockResolvedValue(0);
+  prisma.$transaction.mockRejectedValue(new Error("Connection lost"));
+
+  expect(await post("/games/game-1/opt-out")).toEqual({ status: 200, body: { message: "Score locked", finalScore: 4 } });
+
+  const events = await sentry.events();
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({
+    exception: { values: [{ value: "Connection lost" }] },
+    tags: { game_end: "ALL_OPTED_OUT" },
+    user: { id: HOST.id },
+  });
+});

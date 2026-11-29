@@ -293,6 +293,19 @@ test("keys that only start with mobile keep their values, and each other's", () 
   expect(scrubEvent({ message: text }).message).toBe(text);
 });
 
+// A quoted key can be any number of words, run together as one key
+test.each([
+  ['payout failed: {"Bank Account Number": "12 3456 7890"}', ["3456", "7890"]],
+  ["SMS failed: { 'Mobile Phone Number': '+61 412 345 678' }", ["345 678"]],
+  ['card declined: {"user pin code": "1234"}', ["1234"]],
+  ['age check failed: {"date of birth": "12 April 1990"}', ["April", "1990"]],
+])("scrubbing removes the value under a quoted key of many words in %s", (text, secrets) => {
+  const { message } = scrubEvent({ message: text });
+
+  for (const secret of secrets) expect(message).not.toContain(secret);
+  expect(message).toContain("[Filtered]");
+});
+
 // Two words before a ":" are one key only when, run together, they are a key ("Phone number");
 // else the second word is the key, so a sensitive first word leaves ordinary text as it is
 test.each([
@@ -437,6 +450,7 @@ test.each([
   ["a key of two words", "Phone number: [Filtered]"],
   ["a command-line option", "pg_dump --password=[Filtered]"],
   ["a key that starts with a digit", "2fa_secret=[Filtered]"],
+  ["a quoted key of many words", '{"Bank Account Number": [Filtered]}'],
 ])("scrubbing again keeps the marker left for %s", (_kind, text) => {
   expect(scrubEvent({ message: text }).message).toBe(text);
 });
@@ -507,6 +521,9 @@ test.each([
   ["many keys that start with a digit", "2x: ".repeat(LONG / 4)],
   ["a long key that ends in a phone key's words", "a".repeat(LONG) + "_phone_number=1"],
   ["many keys of words, none of them a phone key", "phone_x: ".repeat(LONG / 9)],
+  ["a quoted key of many words that is never closed", '"' + "Mobile ".repeat(LONG / 7)],
+  ["many quoted keys of many words, none closed", '"a b c d '.repeat(LONG / 9)],
+  ["a quoted key of very many words", '"' + "a ".repeat(LONG / 2) + 'b": 1'],
 ])("scrubbing %s finishes well under a second", (_shape, text) => {
   const started = Date.now();
   scrubEvent({ message: text });

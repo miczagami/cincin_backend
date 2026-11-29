@@ -144,24 +144,29 @@ const MARKER = `(?:${[FILTERED, ...TEXT_PATTERNS.map(([, replacement]) => replac
 
 // Keys inside text: JSON, JS object literals (Prisma echoes its arguments), key=value and
 // command-line options ("--password=..."). A key is a word, which can start with a digit
-// ("2fa_secret"), or two words apart ("Phone number", "account  no"), joined with "_" or "-" as it
-// likes, then ":" or "=". It starts only where a run of word characters and "-" starts, after any
-// "-" that start the run, so a long run is read once, not once from every position in it. A number
-// can also follow a phone, card or bank number key straight after a space ("account number 12 3456").
-const KEY_IN_TEXT = new RegExp(String.raw`(["']?)(?<![\w-])-*(\w[\w-]*)(?:[ \t]+([A-Za-z_][\w-]*))?\1` +
+// ("2fa_secret"), or two words apart ("Phone number", "account  no"), or in quotes any number of
+// words ("Bank Account Number"), joined with "_" or "-" as it likes, then ":" or "=". It starts only
+// where a run of word characters and "-" starts, after any "-" that start the run, so a long run is
+// read once, not once from every position in it, and a quoted key is read only from its quote. A
+// number can also follow a phone, card or bank number key straight after a space ("account number
+// 12 3456").
+const KEY_WORD = String.raw`\w[\w-]*`;
+const NEXT_WORD = String.raw`[ \t]+[A-Za-z_][\w-]*`;
+const KEY_IN_TEXT = new RegExp(
+  String.raw`(?:(["'])(?<![\w-])-*(${KEY_WORD}(?:${NEXT_WORD})*)\1|(?<![\w-])-*(${KEY_WORD}(?:${NEXT_WORD})?))` +
   String.raw`(?:\s*[:=](?!\s*(?:Bearer\s+)?${MARKER})\s*|([ \t]+)(?=\+?\d))`, "g");
 // The keys a written key can be: its words run together, when that is a key whole or by its words
 // ("Phone number", "account no", "Sort code"; not "Password reset"), and else the last word alone
 // ("failed name=..."), and that word from one of its last few "-" on ("x-api-key" is apikey too).
 // A fixed few, so a long run of "-" joined words is read a fixed number of times.
-function keysWritten(first, second) {
-  const last = second ?? first;
-  const parts = last.split("-");
+function keysWritten(written) {
+  const words = written.split(/[ \t]+/);
+  const parts = words.at(-1).split("-");
   const alone = [];
   for (let i = 0; i < parts.length; i += 1) {
     if (i === 0 || i >= parts.length - 3) alone.push(parts.slice(i).join("-"));
   }
-  return { joined: second && `${first} ${second}`, alone };
+  return { joined: words.length > 1 ? words.join(" ") : undefined, alone };
 }
 
 // A value is a quoted string (to its closing quote: an escaped one doesn't close it), a Date as
@@ -239,8 +244,8 @@ function scrubText(text) {
   let kept = 0;
   KEY_IN_TEXT.lastIndex = 0;
   for (let key = KEY_IN_TEXT.exec(text); key; key = KEY_IN_TEXT.exec(text)) {
-    const [written, , first, second, noSeparator] = key;
-    const reader = valueReader(keysWritten(first, second), noSeparator !== undefined);
+    const [written, , quotedKey, bareKey, noSeparator] = key;
+    const reader = valueReader(keysWritten(quotedKey ?? bareKey), noSeparator !== undefined);
     if (!reader) continue;
     const valueAt = key.index + written.length;
     reader.lastIndex = valueAt;

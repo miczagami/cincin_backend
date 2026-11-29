@@ -7,6 +7,9 @@
 const Sentry = require("@sentry/node");
 const { errorStatus } = require("./utils/errorStatus");
 
+// The only request headers an event keeps: none of them identifies a player
+const KEPT_REQUEST_HEADERS = ["user-agent", "content-type", "content-length"];
+
 /**
  * SDK options from env, or null when SENTRY_DSN is unset (dev, tests, CI).
  */
@@ -24,7 +27,7 @@ function sentryOptions(env = process.env) {
       cookies: false,
       httpBodies: [], // signup/login bodies, base64 scans, Stripe and Onfido webhook payloads
       urlQueryParams: false, // reset and verification links carry tokens
-      httpHeaders: { request: { allow: ["user-agent", "content-type", "content-length"] }, response: false },
+      httpHeaders: { request: { allow: KEPT_REQUEST_HEADERS }, response: false },
       stackFrameVariables: false, // locals hold user rows and request objects
       databaseQueryData: false,
       genAI: { inputs: false, outputs: false }, // label photos and players' guesses
@@ -103,7 +106,6 @@ function scrubValue(value, keyRules) {
 const SENTRY_OWN_PARTS = ["contexts", "sdk", "modules"];
 
 const withoutQuery = (url) => (typeof url === "string" ? url.split(/[?#]/)[0] : url);
-const KEPT_REQUEST_HEADERS = new Set(["user-agent", "content-type", "content-length"]);
 
 /**
  * Remove players' personal data from an event before it is sent. Keeps the user ID, the error,
@@ -118,7 +120,7 @@ function scrubEvent(event) {
       method,
       url: withoutQuery(url),
       headers: headers && Object.fromEntries(Object.entries(headers)
-        .filter(([name]) => KEPT_REQUEST_HEADERS.has(name.toLowerCase()))),
+        .filter(([name]) => KEPT_REQUEST_HEADERS.includes(name.toLowerCase()))),
     };
   }
 

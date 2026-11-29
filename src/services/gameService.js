@@ -1192,16 +1192,28 @@ async function getResults(gameId, userId) {
   const game = await findResultsGame(gameId);
 
   // Allow access for players, guests (via host), and via share token
-  const isPlayer = game.players.some(p => p.userId === userId);
-  const isHost = game.hostId === userId;
-  if (!isPlayer && !isHost) throw new AppError("You are not in this game", 403);
+  if (!isInGame(game, userId)) throw new AppError("You are not in this game", 403);
 
   return resultsOf(game);
 }
 
-/** A game's results, as everyone in it is shown them, with no viewer to check: for its room. */
+/** Whether `userId` is in `game` (a row with its hostId and players): its host or a registered player. */
+function isInGame(game, userId) {
+  return game.hostId === userId || game.players.some((p) => p.userId === userId);
+}
+
+/** A game's results, as everyone in it is shown them, with no viewer to check: for its share link. */
 async function getGameResults(gameId) {
   return resultsOf(await findResultsGame(gameId));
+}
+
+/**
+ * A game's results for its room: { results, isInGame(userId) }, who in the room may be told them,
+ * from the one read of the game.
+ */
+async function getRoomResults(gameId) {
+  const game = await findResultsGame(gameId);
+  return { results: resultsOf(game), isInGame: (userId) => isInGame(game, userId) };
 }
 
 /** The game, as its results are built from: its bottle, and its players and guests with their guesses. */
@@ -1610,6 +1622,8 @@ module.exports = {
   endGameOnce,
   getResults,
   getGameResults,
+  getRoomResults,
+  isInGame,
   getResultsByShareToken,
   getGameHistory,
   queueOfflineGame,

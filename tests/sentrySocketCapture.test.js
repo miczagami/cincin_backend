@@ -57,6 +57,15 @@ afterEach(() => {
 
 const emit = (event, data) => socket.timeout(2000).emitWithAck(event, data);
 
+// Put the player's socket in the game's room, and record every game:ended it gets from now on. The
+// room is told before the server answers the event that ended the game.
+function joinRoomAndRecordEnds(gameId) {
+  io.in(socket.id).socketsJoin(`game:${gameId}`);
+  const ends = [];
+  socket.on("game:ended", (data) => ends.push(data));
+  return ends;
+}
+
 test("a fault in a Socket.io handler is reported, tagged with the event and the player's ID", async () => {
   prisma.game.findUnique.mockRejectedValue(new Error("Connection pool timed out"));
 
@@ -217,22 +226,30 @@ test("an end whose tries fail while another end completes the game is answered a
     .mockResolvedValueOnce(game) // the host's end finds the game in progress
     .mockResolvedValue({ ...game, status: "COMPLETED" }); // by the time both tries have failed, it has ended
   prisma.$transaction.mockImplementation(() => Promise.reject(new Error("Connection pool timed out")));
+  const ends = joinRoomAndRecordEnds("game-1");
 
   const ack = await emit("game:end", { gameId: "game-1" });
 
   expect(ack).toEqual({ success: true, ended: true });
   expect(await sentry.events()).toEqual([]);
   expect(consoleOut.output()).not.toContain("left in progress");
+  // The other end told the room
+  expect(ends).toEqual([]);
 });
 
-test("a fault that clears when the end is tried again is not reported", async () => {
-  prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id, status: "IN_PROGRESS" });
-  prisma.$transaction.mockRejectedValueOnce(new Error("Connection pool timed out")).mockResolvedValue(0);
+test("a fault that clears when the end is tried again is not reported, and the room is told once", async () => {
+  prisma.game.findUnique.mockResolvedValue({
+    id: "game-1", hostId: USER.id, status: "IN_PROGRESS",
+    bottle: { category: "WINE", tastingNotes: [] }, players: [], guestPlayers: [],
+  });
+  prisma.$transaction.mockRejectedValueOnce(new Error("Connection pool timed out")).mockResolvedValue(1);
+  const ends = joinRoomAndRecordEnds("game-1");
 
   const ack = await emit("game:end", { gameId: "game-1" });
 
   expect(ack).toEqual({ success: true, ended: true });
   expect(await sentry.events()).toEqual([]);
+  expect(ends).toEqual([expect.objectContaining({ gameId: "game-1", reason: "HOST_ENDED" })]);
 });
 
 test("a fault recording palate stats after the game has ended is reported, and the host is told the game ended", async () => {

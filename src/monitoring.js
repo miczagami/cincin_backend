@@ -151,16 +151,19 @@ const MARKER = `(?:${[FILTERED, ...TEXT_PATTERNS.map(([, replacement]) => replac
 const KEY_WORD = String.raw`\w[\w-]*`;
 const NEXT_WORD = String.raw`[ \t]+[A-Za-z_][\w-]*`;
 // An index or a key in brackets after a key, as a query string or a flattened object writes it
-// ("guestPlayerNames[]=", "names.1:", "name[first]=", "user[phone]="). A key doesn't start at an
-// index's digits, so a long run of indexes is read once.
+// ("guestPlayerNames[]=", "names.1:", "name[first]=", "user[phone]="). A key can start after a
+// dot ("card.number", "user.2fa_secret"), the path before it read with it (parentPath), but not at
+// an index's digits alone, so a long run of indexes is read once.
 const INDEX = String.raw`(?:\[[\w-]*\]|\.\d+)*`;
+// In quotes, a dotted path is one key ('"card.number"')
+const QUOTED_INDEX = String.raw`(?:\[[\w-]*\]|\.[\w-]+)*`;
 // A quote: ", ' or `, or one escaped with a backslash, as JSON inside a string writes it
 const QUOTE = String.raw`\\?["'\`]`;
 // The value's opening quote is not read with the key, so a quoted key straight after a key that
 // isn't sensitive ('Unknown arg: "name": ...') is read from its own quote
 const KEY_IN_TEXT = new RegExp(
-  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_WORD})*)(${INDEX})\1|\[-*(${KEY_WORD}(?:${NEXT_WORD}){0,2})\]|` +
-  String.raw`(?<![\w-])(?!(?<=\.)\d)-*(${KEY_WORD}(?:${NEXT_WORD}){0,2})(${INDEX}))` +
+  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_WORD})*)(${QUOTED_INDEX})\1|\[-*(${KEY_WORD}(?:${NEXT_WORD}){0,2})\]|` +
+  String.raw`(?<![\w-])(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,2})(${INDEX}))` +
   String.raw`(?:\s*[:=][^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+)(?=\+?\d))`, "g");
 /**
  * The keys a key written in text can be: its words run together ("Phone number", "PIN num",
@@ -250,6 +253,16 @@ function valueReader({ keys, lastTwoWords }, { noSeparator, quoted }) {
   return kind.oneWord && !quoted ? [ONE_WORD, TO_LINE_END] : [TO_LINE_END];
 }
 
+// The path a key after a dot is in ("card." of "card.number", "cards[0]." of "cards[0].number"): its
+// parts are keys of it too. Read back a fixed way at most, so each key reads a fixed amount.
+const PATH_LENGTH = 128;
+function parentPath(text, keyAt) {
+  if (text[keyAt - 1] !== ".") return "";
+  let from = keyAt - 1;
+  while (from > 0 && keyAt - from < PATH_LENGTH && /[\w.[\]-]/.test(text[from - 1])) from -= 1;
+  return text.slice(from, keyAt);
+}
+
 function scrubText(text) {
   // Each sensitive key's value is read once, by its kind: as the first of its readers that reads it
   let out = "";
@@ -258,7 +271,7 @@ function scrubText(text) {
   for (let key = KEY_IN_TEXT.exec(text); key; key = KEY_IN_TEXT.exec(text)) {
     const [match, , quotedKey, quotedIndex, keyInBrackets, bareKey, bareIndex, openingQuote, noSeparator] = key;
     const written = quotedKey ?? keyInBrackets ?? bareKey;
-    const readers = valueReader(keysWritten(written, quotedIndex ?? bareIndex ?? ""), {
+    const readers = valueReader(keysWritten(written, `${parentPath(text, key.index)}${quotedIndex ?? bareIndex ?? ""}`), {
       noSeparator: noSeparator !== undefined, quoted: Boolean(openingQuote),
     });
     if (!readers) continue;

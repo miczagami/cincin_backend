@@ -246,6 +246,26 @@ test.each([
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
+// A key in a dotted path is sensitive when any part of the path is ("card.number"), and a key can
+// start with a digit after a dot ("user.2fa_secret")
+test.each([
+  ["user.2fa_secret=abc123", "user.2fa_secret=[Filtered]"],
+  ["config.3ds_token: tok_abc", "config.3ds_token: [Filtered]"],
+  ["x.12fa_secret=abc123", "x.12fa_secret=[Filtered]"],
+  ["card.number: 4242 4242 4242 4242", "card.number: [Filtered]"],
+  ["cards[0].number=4242424242424242", "cards[0].number=[Filtered]"],
+  ["bank.account.number=12345678", "bank.account.number=[Filtered]"],
+  ["phone.number: 0412 345 678", "phone.number: [Filtered]"],
+  ["address.line1=12 Vine St", "address.line1=[Filtered]"],
+  ["user.address.street=12 Vine St", "user.address.street=[Filtered]"],
+  ["dob.year=1990", "dob.year=[Filtered]"],
+  ["name.first=Jane&name.last=Citizen", "name.first=[Filtered]"],
+  ["password.value=hunter2", "password.value=[Filtered]"],
+  ['{"card.number": "4242 4242"}', '{"card.number": "[Filtered]'],
+])("scrubbing removes the value under a key in a dotted path in %s", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
 // A token is one word, so a URL's query after it stays
 test("a token written as one word ends there, and the text after it stays", () => {
   expect(scrubEvent({ message: "GET /games?token=abc123&next=/home failed" }).message).toBe("GET /games?token=[Filtered]&next=/home failed");

@@ -346,6 +346,7 @@ async function startSocketGame(names) {
     bottleId,
     gameId,
     hostToken,
+    friendToken,
     hostSocket,
     friendSocket,
     // Each player's score by display name, and the game's status
@@ -571,6 +572,48 @@ describe("the host ending a game over the API while another end is running", () 
       await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
       expect(friendEnds).toEqual([]);
     } finally {
+      game.close();
+    }
+  });
+});
+
+describe("the last player opting out over the API", () => {
+  test("ends the game and tells the room once", async () => {
+    const game = await startSocketGame("Exit");
+    try {
+      const hostEnds = recordEnds(game.hostSocket);
+      const friendEnds = recordEnds(game.friendSocket);
+      expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.hostToken })).status).toBe(200);
+
+      expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.friendToken })).status).toBe(200);
+
+      await emitAck(game.hostSocket, "game:ping", { gameId: game.gameId });
+      await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
+      const told = [expect.objectContaining({ gameId: game.gameId, reason: "ALL_OPTED_OUT" })];
+      expect(hostEnds).toEqual(told);
+      expect(friendEnds).toEqual(told);
+      expect(await game.status()).toBe("COMPLETED");
+    } finally {
+      game.close();
+    }
+  });
+
+  test("while the host's End is ending the game tells the room nothing more", async () => {
+    const game = await startSocketGame("Overlap");
+    try {
+      expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.hostToken })).status).toBe(200);
+      await slowBonusWrites(game.bottleId, 0.3);
+      const friendEnds = recordEnds(game.friendSocket);
+
+      const hostEnd = game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.friendToken })).status).toBe(200);
+
+      expect(await hostEnd).toEqual({ success: true, ended: true });
+      await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
+      expect(friendEnds).toEqual([expect.objectContaining({ reason: "HOST_ENDED" })]);
+    } finally {
+      await stopFailingBonusWrites();
       game.close();
     }
   });

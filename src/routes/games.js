@@ -152,7 +152,18 @@ router.post("/:gameId/opt-out", async (req, res, next) => {
         guestPlayerId: req.body.guestPlayerId || null,
       }
     );
-    if (result.allOut) await gameService.endGameOnce(req.params.gameId, "ALL_OPTED_OUT");
+    if (result.allOut) {
+      const { endedNow } = await gameService.endGameOnce(req.params.gameId, "ALL_OPTED_OUT");
+      // As the host's End does: only the end that ended the game tells the room
+      const io = req.app.get("io");
+      if (io && endedNow) {
+        const { broadcastToGame } = require("../config/socketServer");
+        broadcastToGame(req.params.gameId, "game:ended", {
+          gameId: req.params.gameId,
+          reason: "ALL_OPTED_OUT",
+        });
+      }
+    }
     res.json(result);
   } catch (err) { next(err); }
 });

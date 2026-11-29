@@ -266,6 +266,26 @@ describe("sponsored bonus points", () => {
     expect(snapshot).toMatchObject({ totalGuesses: 1 });
   });
 
+  test("a game left in progress after everyone opted out ends when the host advances it", async () => {
+    const { bottleId } = await createSponsoredTasting();
+    const host = await createUser({ name: "Advance Host" });
+    const { gameId, hostToken } = await createGameInLobby(host, bottleId);
+    await startGame(gameId, hostToken);
+    const guest = (await api.get(`/games/${gameId}/state`, { token: hostToken })).body.players.find((p) => p.type === "guest");
+
+    await failBonusWrites(bottleId);
+    try {
+      expect((await api.post(`/games/${gameId}/opt-out`, {}, { token: hostToken })).status).toBe(200);
+      expect((await api.post(`/games/${gameId}/opt-out`, { isGuest: true, guestPlayerId: guest.id }, { token: hostToken })).status).toBe(500);
+    } finally {
+      await stopFailingBonusWrites();
+    }
+
+    const advanced = await api.post(`/games/${gameId}/advance`, undefined, { token: hostToken });
+    expect(advanced.status).toBe(200);
+    expect(advanced.body).toMatchObject({ id: gameId, status: "COMPLETED", endReason: "ALL_OPTED_OUT" });
+  });
+
   test("a bottle whose sponsored tasting is not live earns no bonus", async () => {
     const draft = await createSponsoredTasting({ reviewStatus: "DRAFT", abacReference: null });
     const inactive = await createSponsoredTasting({ isActive: false });

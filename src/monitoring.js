@@ -90,21 +90,6 @@ const keyInTextPattern = (rule) => {
   return `${rule.startsWith("*") ? String.raw`\w*` : ""}${spelled}${rule.endsWith("*") ? String.raw`\w*` : ""}`;
 };
 
-// Those keys inside text: JSON, JS object literals (Prisma echoes its arguments) and key=value.
-// A value is a quoted string (to its closing quote: an escaped one doesn't close it), a Date as
-// Prisma prints it, an object (one level of nesting inside), a list, a "Bearer <token>", or a bare
-// value. A Date or list that is never closed runs to the end of the text: were its ")" or "]"
-// required, each key before it would read on to the end and fail, which is quadratic.
-const VALUE_IN_TEXT = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:new\s+)?Date\([^)]*\)?|\{(?:[^{}]|\{[^{}]*\})*\}|\[[^\]]*\]?|Bearer\s+[^\s,&}\]]+`;
-const keyInText = (rules, bareValue) => new RegExp(
-  String.raw`(["']?)\b(${rules.map(keyInTextPattern).join("|")})\1(\s*[:=]\s*)(${VALUE_IN_TEXT}|${bareValue})`,
-  "gi"
-);
-// A bare name can hold spaces ("name=Jane Doe"), so it runs on to a delimiter that plainly ends a
-// value, or the end of the line: the rest of a sentence may go with it, but never a surname
-const PERSONAL_IN_TEXT = keyInText([...PERSONAL_KEYS, ...NAME_KEYS], String.raw`[^&,;})\n]+`);
-// A bare secret is one word
-const KEY_IN_TEXT = keyInText(SENSITIVE_KEYS, String.raw`[^\s,&}\]]+`);
 const TEXT_PATTERNS = [
   // The lookbehind starts a match only where an address can start, so a long run of word
   // characters is read once, not once from every position in it
@@ -115,6 +100,27 @@ const TEXT_PATTERNS = [
   [/\b(?:sk|rk|pk)_(?:live|test)_\w+/g, "[stripe key]"],
   [/\bwhsec_\w+/g, "[stripe key]"],
 ];
+
+// What scrubbing leaves in place of a value. Scrubbed again (an error can wrap a scrubbed message),
+// a marker after a key stays as it is.
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const MARKER = `(?:${[FILTERED, ...TEXT_PATTERNS.map(([, replacement]) => replacement)].map(escapeRegExp).join("|")})`;
+
+// Those keys inside text: JSON, JS object literals (Prisma echoes its arguments) and key=value.
+// A value is a quoted string (to its closing quote: an escaped one doesn't close it), a Date as
+// Prisma prints it, an object (one level of nesting inside), a list, a "Bearer <token>", or a bare
+// value. A Date or list that is never closed runs to the end of the text: were its ")" or "]"
+// required, each key before it would read on to the end and fail, which is quadratic.
+const VALUE_IN_TEXT = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:new\s+)?Date\([^)]*\)?|\{(?:[^{}]|\{[^{}]*\})*\}|\[[^\]]*\]?|Bearer\s+[^\s,&}\]]+`;
+const keyInText = (rules, bareValue) => new RegExp(
+  String.raw`(["']?)\b(${rules.map(keyInTextPattern).join("|")})\1(\s*[:=](?!\s*(?:Bearer\s+)?${MARKER})\s*)(${VALUE_IN_TEXT}|${bareValue})`,
+  "gi"
+);
+// A bare name can hold spaces ("name=Jane Doe"), so it runs on to a delimiter that plainly ends a
+// value, or the end of the line: the rest of a sentence may go with it, but never a surname
+const PERSONAL_IN_TEXT = keyInText([...PERSONAL_KEYS, ...NAME_KEYS], String.raw`[^&,;})\n]+`);
+// A bare secret is one word
+const KEY_IN_TEXT = keyInText(SENSITIVE_KEYS, String.raw`[^\s,&}\]]+`);
 
 function scrubText(text) {
   const filterValue = (_m, quote, key, sep) => `${quote}${key}${quote}${sep}${FILTERED}`;

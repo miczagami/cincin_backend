@@ -201,6 +201,14 @@ test.each([
   expect(JSON.stringify(scrubEvent({ extra }).extra)).not.toContain(secret);
 });
 
+// An event can be scrubbed again (an error that wraps a scrubbed message); what was replaced stays as it is
+test.each([
+  ["a bearer token", "Authorization: Bearer [token]"],
+  ["an email", "email: [email]"],
+])("scrubbing again keeps the marker left for %s", (_kind, text) => {
+  expect(scrubEvent({ message: text }).message).toBe(text);
+});
+
 test("scrubbing keeps the names Sentry itself records about the runtime and SDK", () => {
   const event = scrubEvent({
     contexts: { runtime: { name: "node" }, os: { name: "Linux" } },

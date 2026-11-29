@@ -173,7 +173,6 @@ const failBonusWrites = (bottleId, { times, afterSeconds } = {}) =>
 // an end that comes meanwhile overlaps the one writing it
 const slowBonusWrites = (bottleId, seconds) =>
   faultWrites({ ...bonusWritesFor(bottleId), afterSeconds: seconds, refuse: false });
-const stopFailingBonusWrites = clearWriteFault;
 
 describe("sponsored bonus points", () => {
   test("a player's first completed game with a sponsored bottle earns the flat bonus", async () => {
@@ -232,7 +231,7 @@ describe("sponsored bonus points", () => {
     try {
       expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(200);
     } finally {
-      await stopFailingBonusWrites();
+      await clearWriteFault();
     }
 
     expect((await scoresIn(gameId, hostToken))["Blip API Host"]).toBe(10);
@@ -250,7 +249,7 @@ describe("sponsored bonus points", () => {
     try {
       expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(500);
     } finally {
-      await stopFailingBonusWrites();
+      await clearWriteFault();
     }
     expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(200);
 
@@ -271,7 +270,7 @@ describe("sponsored bonus points", () => {
       expect((await api.post(`/games/${gameId}/opt-out`, {}, { token: hostToken })).status).toBe(200);
       expect((await api.post(`/games/${gameId}/opt-out`, { isGuest: true, guestPlayerId: guest.id }, { token: hostToken })).status).toBe(200);
     } finally {
-      await stopFailingBonusWrites();
+      await clearWriteFault();
     }
 
     const advanced = await api.post(`/games/${gameId}/advance`, undefined, { token: hostToken });
@@ -347,7 +346,7 @@ describe("the host ending a game over sockets while the bonus write fails", () =
       expect(await game.status()).toBe("COMPLETED");
       expect(await game.scores()).toEqual({ "Blip Host": 10, "Blip Friend": 10 });
     } finally {
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       game.close();
     }
   });
@@ -370,13 +369,13 @@ describe("the host ending a game over sockets while the bonus write fails", () =
       expect(await game.status()).toBe("IN_PROGRESS");
 
       // The room is still there, so once the database recovers, ending again ends it for everyone
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       const friendSeesEnd = nextEvent(game.friendSocket, "game:ended");
       expect(await game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId })).toEqual({ success: true, ended: true });
       await friendSeesEnd;
       expect(await game.scores()).toEqual({ "Outage Host": 10, "Outage Friend": 10 });
     } finally {
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       game.close();
     }
   });
@@ -423,10 +422,10 @@ describe("ends of one game that come together while the bonus write fails", () =
       expect(await game.status()).toBe("IN_PROGRESS");
 
       // Once the database recovers, ending again ends it
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       expect(await game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId })).toEqual({ success: true, ended: true });
     } finally {
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       game.close();
     }
   });
@@ -455,10 +454,10 @@ describe("ends of one game that come together while the bonus write fails", () =
       expect(friendEnds).toEqual([]);
       expect(await game.status()).toBe("IN_PROGRESS");
 
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       expect((await api.post(`/games/${game.gameId}/end`, undefined, { token: game.hostToken })).status).toBe(200);
     } finally {
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       game.close();
     }
   });
@@ -483,7 +482,7 @@ describe("the host ending a game over the API while another end is running", () 
       await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
       expect(friendEnds).toEqual([expect.objectContaining({ gameId: game.gameId, reason: "HOST_ENDED" })]);
     } finally {
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       game.close();
     }
   });
@@ -503,7 +502,7 @@ describe("the host ending a game over the API while another end is running", () 
       await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
       expect(friendEnds).toHaveLength(1);
     } finally {
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       game.close();
     }
   });
@@ -523,7 +522,7 @@ describe("the host ending a game over the API while another end is running", () 
       expect(await game.status()).toBe("IN_PROGRESS");
       expect((await endOverApi(game)).status).toBe(200);
     } finally {
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       game.close();
     }
   });
@@ -592,10 +591,10 @@ describe("the last player opting out over the API", () => {
         back.forEach((s) => s.close());
       }
 
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       expect((await api.post(`/games/${game.gameId}/end`, undefined, { token: game.hostToken })).status).toBe(200);
     } finally {
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       game.close();
     }
   });
@@ -615,7 +614,7 @@ describe("the last player opting out over the API", () => {
       await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
       expect(friendEnds).toEqual([expect.objectContaining({ reason: "HOST_ENDED" })]);
     } finally {
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       game.close();
     }
   });
@@ -631,7 +630,7 @@ describe("the host advancing a game over the API", () => {
       for (const token of [game.hostToken, game.friendToken]) {
         expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token })).status).toBe(200);
       }
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       const friendEnds = record(game.friendSocket, "game:ended");
 
       const advanced = await advance(game);
@@ -641,7 +640,7 @@ describe("the host advancing a game over the API", () => {
       await emitAck(game.friendSocket, "game:ping", { gameId: game.gameId });
       expect(friendEnds).toEqual([expect.objectContaining({ gameId: game.gameId, reason: "ALL_OPTED_OUT" })]);
     } finally {
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       game.close();
     }
   });
@@ -681,7 +680,7 @@ describe("the last player opting out over sockets while the bonus write fails", 
       expect(await game.status()).toBe("COMPLETED");
       expect(await game.scores()).toEqual({ "Fold Host": 10, "Fold Friend": 10 });
     } finally {
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       game.close();
     }
   });
@@ -704,13 +703,13 @@ describe("the last player opting out over sockets while the bonus write fails", 
       expect(await game.status()).toBe("IN_PROGRESS");
 
       // The host ends it from End Game, over REST
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       const friendSeesEnd = nextEvent(game.friendSocket, "game:ended");
       expect((await api.post(`/games/${game.gameId}/end`, undefined, { token: game.hostToken })).status).toBe(200);
       await friendSeesEnd;
       expect(await game.scores()).toEqual({ "Stall Host": 10, "Stall Friend": 10 });
     } finally {
-      await stopFailingBonusWrites();
+      await clearWriteFault();
       game.close();
     }
   });

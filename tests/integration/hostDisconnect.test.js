@@ -15,9 +15,8 @@ beforeAll(async () => {
 });
 afterAll(() => server.close());
 
-// The database refuses to complete `gameId`, as a dropped connection would, until stopFailingEnds
+// The database refuses to complete `gameId`, as a dropped connection would, until clearWriteFault
 const failEnds = (gameId) => faultWrites({ op: "UPDATE", table: "games", where: `NEW.id = '${gameId}' AND NEW.status = 'COMPLETED'` });
-const stopFailingEnds = clearWriteFault;
 
 /** A started multi-device game with the host and a friend in its room over sockets. */
 async function startSocketGame() {
@@ -54,11 +53,11 @@ describe("the host gone from a game whose end then fails", () => {
       expect(await comeBack(server.url, hostToken, gameId, sockets)).toEqual([{ gameId, error: expect.any(String) }]);
 
       // Once a later end succeeds, coming back tells them nothing
-      await stopFailingEnds();
+      await clearWriteFault();
       expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(200);
       expect(await comeBack(server.url, hostToken, gameId, sockets)).toEqual([]);
     } finally {
-      await stopFailingEnds();
+      await clearWriteFault();
       sockets.forEach((s) => s.close());
     }
   });
@@ -67,7 +66,7 @@ describe("the host gone from a game whose end then fails", () => {
 describe("coming back to a game whose end failed", () => {
   const sockets = [];
   afterEach(async () => {
-    await stopFailingEnds();
+    await clearWriteFault();
     sockets.splice(0).forEach((s) => s.close());
   });
 
@@ -101,7 +100,7 @@ describe("coming back to a game whose end failed", () => {
   test("once the game has ended after all, nobody is told, even should it be in progress again", async () => {
     const { gameId, hostToken } = await hostGoneAndEndFailed();
     // An end committed though its answer was lost, so the server never saw it complete the game
-    await stopFailingEnds();
+    await clearWriteFault();
     await prisma.game.update({ where: { id: gameId }, data: { status: "COMPLETED", endedAt: new Date() } });
 
     expect(await comeBack(server.url, hostToken, gameId, sockets)).toEqual([]);

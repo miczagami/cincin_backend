@@ -27,6 +27,11 @@ async function clubWithSeason() {
   return { clubId: created.body.id, inviteCode: created.body.inviteCode, seasonId: detail.body.activeSeason.id };
 }
 
+/** Mark the club's season ended, with these awards stored as an earlier API (or a hand edit) left them. */
+async function endSeasonWithAwards({ seasonId }, awards) {
+  await prisma.season.update({ where: { id: seasonId }, data: { status: "ENDED", endDate: new Date(), awards } });
+}
+
 /** Club games the player played, one per score: approved and finished this season unless `game` says otherwise. */
 async function playGames({ clubId }, player, scores, game = {}) {
   const games = [];
@@ -173,29 +178,17 @@ test("the rename migration stores an earlier season's Iron Stomach award as Stea
   const winner = { userId: host.id, displayName: "Test Host", value: 210 };
   const mostGames = { userId: host.id, displayName: "Test Host", value: 7 };
   const club = await clubWithSeason();
-  await prisma.season.update({
-    where: { id: club.seasonId },
-    data: { status: "ENDED", endDate: new Date(), awards: { champion: winner, ironStomach: mostGames } },
-  });
+  await endSeasonWithAwards(club, { champion: winner, ironStomach: mostGames });
   // Seasons without an Iron Stomach award are left as they were
   const otherClub = await clubWithSeason();
-  await prisma.season.update({
-    where: { id: otherClub.seasonId },
-    data: { status: "ENDED", endDate: new Date(), awards: { champion: winner } },
-  });
+  await endSeasonWithAwards(otherClub, { champion: winner });
   // A hand-edited row can hold the old key with no award in it: the migration drops the key
   const nullClub = await clubWithSeason();
-  await prisma.season.update({
-    where: { id: nullClub.seasonId },
-    data: { status: "ENDED", endDate: new Date(), awards: { champion: winner, ironStomach: null } },
-  });
+  await endSeasonWithAwards(nullClub, { champion: winner, ironStomach: null });
   const listClub = await clubWithSeason(); // not an awards object at all: left as it is
-  await prisma.season.update({ where: { id: listClub.seasonId }, data: { status: "ENDED", endDate: new Date(), awards: ["ironStomach"] } });
+  await endSeasonWithAwards(listClub, ["ironStomach"]);
   const textClub = await clubWithSeason();
-  await prisma.season.update({
-    where: { id: textClub.seasonId },
-    data: { status: "ENDED", endDate: new Date(), awards: { champion: winner, ironStomach: "most games" } },
-  });
+  await endSeasonWithAwards(textClub, { champion: winner, ironStomach: "most games" });
 
   const migration = path.join(__dirname, "../../prisma/migrations/20261128000000_rename_iron_stomach_award/migration.sql");
   await prisma.$executeRawUnsafe(fs.readFileSync(migration, "utf8"));
@@ -214,10 +207,7 @@ test("a season that ended with an Iron Stomach award after the rename migration 
   // While a deploy is under way, the old API can still end a season after the migration has run
   const club = await clubWithSeason();
   const winner = { userId: host.id, displayName: "Test Host", value: 210 };
-  await prisma.season.update({
-    where: { id: club.seasonId },
-    data: { status: "ENDED", endDate: new Date(), awards: { champion: winner, ironStomach: { userId: host.id, displayName: "Test Host", value: 7 } } },
-  });
+  await endSeasonWithAwards(club, { champion: winner, ironStomach: { userId: host.id, displayName: "Test Host", value: 7 } });
 
   const history = await api.get(`/clubs/${club.clubId}/seasons`, { token: hostToken });
 
@@ -227,7 +217,7 @@ test("a season that ended with an Iron Stomach award after the rename migration 
 test("season history leaves awards without an Iron Stomach award as they are", async () => {
   const club = await clubWithSeason();
   const winner = { userId: host.id, displayName: "Test Host", value: 210 };
-  await prisma.season.update({ where: { id: club.seasonId }, data: { status: "ENDED", endDate: new Date(), awards: { champion: winner } } });
+  await endSeasonWithAwards(club, { champion: winner });
 
   const history = await api.get(`/clubs/${club.clubId}/seasons`, { token: hostToken });
 
@@ -239,7 +229,7 @@ test("season history drops an Iron Stomach key that holds no award", async () =>
   const seasons = [];
   for (const ironStomach of [null, "most games", ["Test Host"]]) {
     const club = await clubWithSeason();
-    await prisma.season.update({ where: { id: club.seasonId }, data: { status: "ENDED", endDate: new Date(), awards: { champion: winner, ironStomach } } });
+    await endSeasonWithAwards(club, { champion: winner, ironStomach });
     seasons.push((await api.get(`/clubs/${club.clubId}/seasons`, { token: hostToken })).body[0].awards);
   }
 

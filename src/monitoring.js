@@ -17,8 +17,7 @@ function sentryOptions(env = process.env) {
   return {
     dsn,
     environment: env.SENTRY_ENVIRONMENT || env.NODE_ENV || "development",
-    // Unset: the SDK looks for a commit SHA in the usual CI/platform variables
-    release: env.SENTRY_RELEASE || undefined,
+    // release: the SDK reads SENTRY_RELEASE itself, else a commit SHA from the usual platform variables
     // Errors and cron check-ins only: no tracesSampleRate, so no spans are recorded or billed
     dataCollection: {
       userInfo: false, // no client IP

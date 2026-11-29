@@ -116,10 +116,11 @@ describe("the retired doublePoints column", () => {
 });
 
 /**
- * Play a game with `bottleId` to completion: the host, plus `joiners` (registered players who join
- * by code) or, without joiners, one guest. Returns each player's final score by display name.
+ * A game with `bottleId` in its lobby: the host, plus `joiners` (registered players who join by
+ * code, making it multi-device) or, without joiners, one guest. Returns its ID and each player's
+ * token, in the order given.
  */
-async function playGame(host, bottleId, { joiners = [] } = {}) {
+async function createGameInLobby(host, bottleId, { joiners = [] } = {}) {
   const hostToken = await api.login(host.email);
   const created = await api.post("/games", {
     bottleId,
@@ -127,18 +128,36 @@ async function playGame(host, bottleId, { joiners = [] } = {}) {
     guestPlayerNames: joiners.length ? [] : ["Guesty"],
   }, { token: hostToken });
   expect(created.status).toBe(201);
-  const gameId = created.body.id;
 
+  const joinerTokens = [];
   for (const joiner of joiners) {
-    const joined = await api.post("/games/join", { gameCode: created.body.gameCode }, { token: await api.login(joiner.email) });
-    expect(joined.status).toBe(200);
+    const token = await api.login(joiner.email);
+    expect((await api.post("/games/join", { gameCode: created.body.gameCode }, { token })).status).toBe(200);
+    joinerTokens.push(token);
   }
-  expect((await api.post(`/games/${gameId}/start`, undefined, { token: hostToken })).status).toBe(200);
-  expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(200);
+  return { gameId: created.body.id, hostToken, joinerTokens };
+}
 
-  const results = await api.get(`/games/${gameId}/results`, { token: hostToken });
+async function startGame(gameId, hostToken) {
+  expect((await api.post(`/games/${gameId}/start`, undefined, { token: hostToken })).status).toBe(200);
+}
+
+/** Each player's score in the game's results, by display name. */
+async function scoresIn(gameId, token) {
+  const results = await api.get(`/games/${gameId}/results`, { token });
   expect(results.status).toBe(200);
   return Object.fromEntries(results.body.leaderboard.map((p) => [p.displayName, p.totalScore]));
+}
+
+/**
+ * Play a game with `bottleId` to completion, with the players createGameInLobby takes. Returns each
+ * player's final score by display name.
+ */
+async function playGame(host, bottleId, { joiners = [] } = {}) {
+  const { gameId, hostToken } = await createGameInLobby(host, bottleId, { joiners });
+  await startGame(gameId, hostToken);
+  expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(200);
+  return scoresIn(gameId, hostToken);
 }
 
 // The database refuses the next `times` sponsored bonuses written for `bottleId` (every one, without
@@ -195,12 +214,7 @@ describe("sponsored bonus points", () => {
     const { bottleId } = await createSponsoredTasting();
     const host = await createUser({ name: "Lobby Host" });
     const friend = await createUser({ name: "Lobby Friend" });
-    const hostToken = await api.login(host.email);
-
-    const created = await api.post("/games", { bottleId, multiplayerType: "MULTI_DEVICE", guestPlayerNames: [] }, { token: hostToken });
-    expect(created.status).toBe(201);
-    const gameId = created.body.id;
-    expect((await api.post("/games/join", { gameCode: created.body.gameCode }, { token: await api.login(friend.email) })).status).toBe(200);
+    const { gameId, hostToken } = await createGameInLobby(host, bottleId, { joiners: [friend] });
 
     const socket = await connectSocket(server.url, hostToken);
     try {
@@ -218,10 +232,8 @@ describe("sponsored bonus points", () => {
   test("a game whose bonus write fails is left in progress, so ending it again records the bonus and palate stats", async () => {
     const { bottleId } = await createSponsoredTasting();
     const host = await createUser({ name: "Retry Host" });
-    const hostToken = await api.login(host.email);
-    const created = await api.post("/games", { bottleId, multiplayerType: "PASS_THE_PHONE", guestPlayerNames: ["Guesty"] }, { token: hostToken });
-    const gameId = created.body.id;
-    expect((await api.post(`/games/${gameId}/start`, undefined, { token: hostToken })).status).toBe(200);
+    const { gameId, hostToken } = await createGameInLobby(host, bottleId);
+    await startGame(gameId, hostToken);
     const guess = await api.post(`/games/${gameId}/guess`, { guessText: "vanilla" }, { token: hostToken });
     expect(guess.status).toBe(200);
 
@@ -233,8 +245,7 @@ describe("sponsored bonus points", () => {
     }
     expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(200);
 
-    const results = await api.get(`/games/${gameId}/results`, { token: hostToken });
-    expect(results.body.leaderboard.find((p) => p.displayName === "Retry Host").totalScore).toBe(guess.body.pointsAwarded + 10);
+    expect((await scoresIn(gameId, hostToken))["Retry Host"]).toBe(guess.body.pointsAwarded + 10);
     const snapshot = await prisma.palateSnapshot.findUnique({ where: { userId_gameId: { userId: host.id, gameId } } });
     expect(snapshot).toMatchObject({ totalGuesses: 1 });
   });
@@ -270,18 +281,14 @@ async function startSocketGame(names) {
   const { bottleId } = await createSponsoredTasting();
   const host = await createUser({ name: `${names} Host` });
   const friend = await createUser({ name: `${names} Friend` });
-  const hostToken = await api.login(host.email);
-  const friendToken = await api.login(friend.email);
-  const created = await api.post("/games", { bottleId, multiplayerType: "MULTI_DEVICE", guestPlayerNames: [] }, { token: hostToken });
-  expect(created.status).toBe(201);
-  const gameId = created.body.id;
-  expect((await api.post("/games/join", { gameCode: created.body.gameCode }, { token: friendToken })).status).toBe(200);
+  const { gameId, hostToken, joinerTokens: [friendToken] } = await createGameInLobby(host, bottleId, { joiners: [friend] });
 
+  // The sockets join the room in the lobby: a game in progress takes no new joins
   const hostSocket = await connectSocket(server.url, hostToken);
   const friendSocket = await connectSocket(server.url, friendToken);
   await emitAck(hostSocket, "game:join", { gameId });
   await emitAck(friendSocket, "game:join", { gameId });
-  expect((await api.post(`/games/${gameId}/start`, undefined, { token: hostToken })).status).toBe(200);
+  await startGame(gameId, hostToken);
 
   return {
     bottleId,
@@ -290,10 +297,7 @@ async function startSocketGame(names) {
     hostSocket,
     friendSocket,
     // Each player's score by display name, and the game's status
-    scores: async () => {
-      const results = await api.get(`/games/${gameId}/results`, { token: hostToken });
-      return Object.fromEntries(results.body.leaderboard.map((p) => [p.displayName, p.totalScore]));
-    },
+    scores: () => scoresIn(gameId, hostToken),
     status: async () => (await api.get(`/games/${gameId}/state`, { token: hostToken })).body.game.status,
     close: () => { hostSocket.close(); friendSocket.close(); },
   };

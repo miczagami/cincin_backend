@@ -58,14 +58,21 @@ const PERSONAL_KEYS = [
   "displayname", "firstname", "lastname", "fullname", "username", "customername",
   "dob", "dateofbirth", "birthdate", "address", "addresses", "phone",
 ];
+// Card and bank account numbers, passwords and secrets: written bare in text, they can hold spaces
+// too ("cardNumber=4242 4242 4242 4242", "iban=DE89 3704 0044", "password=two words"). A token
+// stays one word.
+const SPACED_SECRET_KEYS = [
+  "card", "cardnumber", "cvc", "cvv", "iban", "bsb", "*accountnumber", "routingnumber", "sortcode",
+  "password*", "*password", "*secret",
+];
 const SENSITIVE_KEYS = [
-  ...PERSONAL_KEYS, "email",
-  "password*", "*password", "authorization", "cookie", "cookies", "setcookie", "signature",
-  "stripesignature", "xsha2signature", "apikey", "*secret", "*token",
+  ...PERSONAL_KEYS, ...SPACED_SECRET_KEYS, "email",
+  "authorization", "cookie", "cookies", "setcookie", "signature",
+  "stripesignature", "xsha2signature", "apikey", "*token",
   // Provider payloads: Onfido applicants, documents and reports; Stripe customers and raw errors
   "applicant", "applicants", "document", "documents", "report", "reports", "breakdown", "properties",
   "idnumbers", "documentnumbers", "raw", "payload", "customeremail", "customerdetails", "billingdetails",
-  "shipping", "shippingdetails", "receiptemail", "paymentmethoddetails", "card",
+  "shipping", "shippingdetails", "receiptemail", "paymentmethoddetails",
 ];
 // People's names: name, playerName, guestName, guestPlayerNames. Not applied under object keys where
 // Sentry itself records names (contexts, sdk, modules), which are runtime, OS and package names.
@@ -119,16 +126,17 @@ const keyInText = (rules, bareValue) => new RegExp(
   String.raw`(["']?)\b(${rules.map(keyInTextPattern).join("|")})\1(\s*[:=](?!\s*(?:Bearer\s+)?${MARKER})\s*)(${VALUE_IN_TEXT}|${bareValue})`,
   "gi"
 );
-// A bare name can hold spaces ("name=Jane Doe"), so it runs on to a delimiter that plainly ends a
-// value, or the end of the line: the rest of a sentence may go with it, but never a surname
-const PERSONAL_IN_TEXT = keyInText([...PERSONAL_KEYS, ...NAME_KEYS], String.raw`[^&,;})\n]+`);
+// A bare name, card number or password can hold spaces ("name=Jane Doe"), so it runs on to a
+// delimiter that plainly ends a value, or the end of the line: the rest of a sentence may go with
+// it, but never a surname or the rest of a card number
+const SPACED_IN_TEXT = keyInText([...PERSONAL_KEYS, ...NAME_KEYS, ...SPACED_SECRET_KEYS], String.raw`[^&,;})\n]+`);
 // A bare secret is one word
 const KEY_IN_TEXT = keyInText(SENSITIVE_KEYS, String.raw`[^\s,&}\]]+`);
 
 function scrubText(text) {
   const filterValue = (_m, quote, key, sep) => `${quote}${key}${quote}${sep}${FILTERED}`;
-  // Personal values first: read as one word, a name would leave its surname behind
-  let out = text.replace(PERSONAL_IN_TEXT, filterValue).replace(KEY_IN_TEXT, filterValue);
+  // Values that can hold spaces first: read as one word, a name would leave its surname behind
+  let out = text.replace(SPACED_IN_TEXT, filterValue).replace(KEY_IN_TEXT, filterValue);
   for (const [pattern, replacement] of TEXT_PATTERNS) out = out.replace(pattern, replacement);
   return out;
 }

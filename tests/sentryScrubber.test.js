@@ -157,6 +157,16 @@ test.each([
   ["a bare date of birth holding spaces", "age check failed: dateOfBirth=12 April 1990", ["April", "1990"]],
   ["a bare address holding spaces", "Stripe 400: address=12 Vine St", ["Vine St"]],
   ["a bare phone number holding spaces", "SMS failed: phone=+61 400 123 456", ["400 123 456"]],
+  ["a bare card number holding spaces", "Stripe 402: cardNumber=4242 4242 4242 4242 end", ["4242"]],
+  ["a bare IBAN holding spaces", "payout failed: iban=DE89 3704 0044 0532 0130 00", ["3704", "0130"]],
+  ["a bare account number holding spaces", "payout failed: accountNumber=12 3456 7890", ["3456", "7890"]],
+  ["a bare bank account number holding spaces", "payout failed: bank_account_number=12 3456 7890", ["3456", "7890"]],
+  ["a bare card holding spaces", "Stripe 402: card=4242 4242 4242 4242", ["4242"]],
+  ["a card's security code", "Stripe 402: cvc=123, cvv=456", ["123", "456"]],
+  ["a bare routing number or sort code holding spaces", "payout failed: routingNumber=110 000 000; sort_code=12 34 56", ["110", "34 56"]],
+  ["a bare BSB holding a space", "payout failed: bsb=062 914", ["914"]],
+  ["a bare password holding a space", "login failed: password=hunter2 hunter3", ["hunter3"]],
+  ["a bare secret holding a space", "Onfido 401: client_secret=s3cr3t s4lt", ["s4lt"]],
 ])("scrubbing removes %s from message text", (_shape, text, secrets) => {
   const { message } = scrubEvent({ message: text });
 
@@ -174,6 +184,12 @@ test.each([
   ["the end of the line", "name=Jane Doe\nUnknown argument `nickname`.", "name=[Filtered]\nUnknown argument `nickname`."],
 ])("a bare name ends at %s, and the text after it stays", (_delimiter, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
+// A token is one word, so the text after it stays
+test("a bare token ends at the first space, and the text after it stays", () => {
+  expect(scrubEvent({ message: "refresh failed: refresh_token=abc123 for user-7f3a" }).message)
+    .toBe("refresh failed: refresh_token=[Filtered] for user-7f3a");
 });
 
 test("scrubbing removes names and document numbers held under object keys", () => {
@@ -213,6 +229,8 @@ test.each([
 test.each([
   ["a key that starts with password", { passwordResetCode: "481516" }, "481516"],
   ["a key that ends in names", { nicknames: ["JJ"] }, "JJ"],
+  ["a card number", { cardNumber: "4242 4242 4242 4242" }, "4242"],
+  ["an IBAN", { iban: "DE89 3704 0044 0532 0130 00" }, "3704"],
 ])("scrubbing removes %s under an object key, as it does in text", (_kind, extra, secret) => {
   expect(JSON.stringify(scrubEvent({ extra }).extra)).not.toContain(secret);
 });
@@ -221,6 +239,7 @@ test.each([
 test.each([
   ["a bearer token", "Authorization: Bearer [token]"],
   ["an email", "email: [email]"],
+  ["a card number", "cardNumber=[Filtered]"],
 ])("scrubbing again keeps the marker left for %s", (_kind, text) => {
   expect(scrubEvent({ message: text }).message).toBe(text);
 });
@@ -275,6 +294,7 @@ test.each([
   ["many quoted values, each never closed on its line", 'displayName: "a\\\n'.repeat(LONG / 18)],
   ["many escaped quotes in one quoted name", 'name: "' + '\\"'.repeat(LONG / 2) + '"'],
   ["many bare names, each running to the end of its line", "name=Jane Doe\n".repeat(LONG / 14)],
+  ["many bare card numbers, each running to the end of its line", "cardNumber=4242 4242\n".repeat(LONG / 21)],
   ["many addresses joined with no space between them", "a@b.co+".repeat(LONG / 7)],
 ])("scrubbing %s finishes well under a second", (_shape, text) => {
   const started = Date.now();

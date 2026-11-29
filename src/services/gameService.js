@@ -780,7 +780,13 @@ Does the guess match any note? Consider:
 //  OPT OUT (Section 4.5)
 // ═══════════════════════════════════════════
 
-async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null, endWhenAllOut = true } = {}) {
+/**
+ * Lock a player's score (registered, or a guest with `guestPlayerId`). Resolves to their final
+ * score and `allOut`: whether every player, registered or guest, has now opted out, which ends the
+ * game (Section 4.8). The caller ends it, so a REST caller and the socket server can each end it
+ * their own way.
+ */
+async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null } = {}) {
   let player;
 
   if (isGuest && guestPlayerId) {
@@ -805,8 +811,6 @@ async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null, e
     });
   }
 
-  // Check if ALL players have opted out → end game (Section 4.8). A caller that ends the game
-  // itself (the socket server, which tries a failed end again) passes endWhenAllOut: false.
   const activeRegistered = await prisma.gamePlayer.count({
     where: { gameId, status: "ACTIVE" },
   });
@@ -814,11 +818,7 @@ async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null, e
     where: { gameId, status: "ACTIVE" },
   });
 
-  if (endWhenAllOut && activeRegistered + activeGuests === 0) {
-    await endGame(gameId, "ALL_OPTED_OUT");
-  }
-
-  return { message: "Score locked", finalScore: player.totalScore };
+  return { message: "Score locked", finalScore: player.totalScore, allOut: activeRegistered + activeGuests === 0 };
 }
 
 // ═══════════════════════════════════════════

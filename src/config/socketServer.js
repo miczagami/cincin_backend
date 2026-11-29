@@ -365,7 +365,6 @@ async function handleOptOut(socket, gameId) {
   const result = await gameService.optOut(gameId, socket.userId, {
     isGuest: false,
     guestPlayerId: null,
-    endWhenAllOut: false,
   });
 
   // Increment submission count (opt-out counts as a submission for the round)
@@ -382,7 +381,7 @@ async function handleOptOut(socket, gameId) {
 
   // Check if all active players submitted or opted out
   const activePlayers = game.players.filter((p) => p.status === "ACTIVE");
-  if (activePlayers.length === 0) {
+  if (result.allOut) {
     await endGame(gameId, "ALL_OPTED_OUT", { userId: socket.userId });
   } else if (game.roundSubmissions >= activePlayers.length + 1) {
     // +1 because the opt-out player was active when we queried but just opted out

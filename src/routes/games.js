@@ -152,6 +152,7 @@ router.post("/:gameId/opt-out", async (req, res, next) => {
         guestPlayerId: req.body.guestPlayerId || null,
       }
     );
+    if (result.allOut) await gameService.endGame(req.params.gameId, "ALL_OPTED_OUT");
     res.json(result);
   } catch (err) { next(err); }
 });

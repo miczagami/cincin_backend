@@ -68,4 +68,17 @@ async function startApi(env) {
   };
 }
 
-module.exports = { startIngest, startApi };
+/**
+ * Run a script with the start command's preloads (everything in CMD before the entry file)
+ * and wait for it to exit. Resolves to { code, output }.
+ */
+function runPreloaded(script, env) {
+  const preloads = args.slice(0, -1);
+  const child = spawn(command, [...preloads, "-e", script], { cwd: ROOT, env: { PATH: process.env.PATH, ...env } });
+  let output = "";
+  child.stdout.on("data", (chunk) => { output += chunk; });
+  child.stderr.on("data", (chunk) => { output += chunk; });
+  return new Promise((resolve) => child.once("exit", (code) => resolve({ code, output })));
+}
+
+module.exports = { startIngest, startApi, runPreloaded };

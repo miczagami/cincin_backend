@@ -3,7 +3,7 @@
  * Runs the real command in a child process, with a local stand-in for Sentry's ingest
  * endpoint and an unreachable database, so any query fails with a 500.
  */
-const { startIngest, startApi } = require("./startedApi");
+const { startIngest, startApi, runPreloaded } = require("./startedApi");
 
 const NO_DATABASE = { DATABASE_URL: "postgresql://cincin:cincin@127.0.0.1:1/unreachable?connect_timeout=2" };
 
@@ -59,5 +59,29 @@ describe("with SENTRY_DSN unset", () => {
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "Internal server error" });
     expect(api.output()).not.toContain("Sentry");
+  }, 15000);
+});
+
+describe("an unhandled promise rejection (a round timer or disconnect callback failing)", () => {
+  const REJECT = "setTimeout(() => {}, 5000); Promise.reject(new Error('round timer failed'));";
+
+  test("without Sentry, Node stops the process", async () => {
+    const { code } = await runPreloaded(REJECT, {});
+
+    expect(code).toBe(1);
+  }, 15000);
+
+  test("with Sentry, it is reported and the process still stops, as it would without Sentry", async () => {
+    const ingest = await startIngest();
+    try {
+      const { code } = await runPreloaded(REJECT, { SENTRY_DSN: ingest.dsn });
+
+      expect(code).toBe(1);
+      expect(ingest.events()).toEqual([
+        expect.objectContaining({ exception: { values: [expect.objectContaining({ value: "round timer failed" })] } }),
+      ]);
+    } finally {
+      ingest.close();
+    }
   }, 15000);
 });

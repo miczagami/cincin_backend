@@ -13,6 +13,8 @@ const config = require("./index");
 const prisma = require("./database");
 const { getRedisClient, isRedisConnected } = require("./redis");
 const { authenticateAccessToken } = require("../middleware/auth");
+const { AppError } = require("../utils/helpers");
+const { reportError } = require("../monitoring");
 
 let io = null;
 
@@ -71,75 +73,36 @@ function initSocketServer(httpServer) {
   io.on("connection", (socket) => {
     console.log(`[WS] Connected: ${socket.userId} (${socket.id})`);
 
-    // ── Join game room (lobby or in-progress) ──
-    socket.on("game:join", async (data, ack) => {
+    // Each handler acks { success: true, ...result } or { success: false, error }.
+    // Faults (anything but an expected 4xx rejection) go to error monitoring.
+    const on = (event, handler) => socket.on(event, async (data, ack) => {
       try {
-        const { gameId } = data;
-        const result = await handleJoinRoom(socket, gameId);
+        const result = await handler(data);
         if (ack) ack({ success: true, ...result });
       } catch (err) {
-        console.error("[WS] game:join error:", err.message);
+        console.error(`[WS] ${event} error:`, err.message);
+        reportError(err, { userId: socket.userId, tags: { ws_event: event } });
         if (ack) ack({ success: false, error: err.message });
       }
     });
+
+    // ── Join game room (lobby or in-progress) ──
+    on("game:join", ({ gameId }) => handleJoinRoom(socket, gameId));
 
     // ── Leave game room ──
-    socket.on("game:leave", async (data) => {
-      try {
-        const { gameId } = data;
-        await handleLeaveRoom(socket, gameId);
-      } catch (err) {
-        console.error("[WS] game:leave error:", err.message);
-      }
-    });
+    on("game:leave", ({ gameId }) => handleLeaveRoom(socket, gameId));
 
     // ── Host starts game ──
-    socket.on("game:start", async (data, ack) => {
-      try {
-        const { gameId } = data;
-        const result = await handleStartGame(socket, gameId);
-        if (ack) ack({ success: true, ...result });
-      } catch (err) {
-        console.error("[WS] game:start error:", err.message);
-        if (ack) ack({ success: false, error: err.message });
-      }
-    });
+    on("game:start", ({ gameId }) => handleStartGame(socket, gameId));
 
     // ── Submit guess (multi-device simultaneous) ──
-    socket.on("game:guess", async (data, ack) => {
-      try {
-        const { gameId, guessText } = data;
-        const result = await handleGuess(socket, gameId, guessText);
-        if (ack) ack({ success: true, ...result });
-      } catch (err) {
-        console.error("[WS] game:guess error:", err.message);
-        if (ack) ack({ success: false, error: err.message });
-      }
-    });
+    on("game:guess", ({ gameId, guessText }) => handleGuess(socket, gameId, guessText));
 
     // ── Opt out (multi-device) ──
-    socket.on("game:opt-out", async (data, ack) => {
-      try {
-        const { gameId } = data;
-        const result = await handleOptOut(socket, gameId);
-        if (ack) ack({ success: true, ...result });
-      } catch (err) {
-        console.error("[WS] game:opt-out error:", err.message);
-        if (ack) ack({ success: false, error: err.message });
-      }
-    });
+    on("game:opt-out", ({ gameId }) => handleOptOut(socket, gameId));
 
     // ── Host ends game ──
-    socket.on("game:end", async (data, ack) => {
-      try {
-        const { gameId } = data;
-        const result = await handleHostEnd(socket, gameId);
-        if (ack) ack({ success: true, ...result });
-      } catch (err) {
-        console.error("[WS] game:end error:", err.message);
-        if (ack) ack({ success: false, error: err.message });
-      }
-    });
+    on("game:end", ({ gameId }) => handleHostEnd(socket, gameId));
 
     // ── Heartbeat / ping ──
     socket.on("game:ping", async (data) => {
@@ -156,7 +119,12 @@ function initSocketServer(httpServer) {
     // ── Disconnect handling ──
     socket.on("disconnect", async (reason) => {
       console.log(`[WS] Disconnected: ${socket.userId} (${reason})`);
-      await handleDisconnect(socket, reason);
+      try {
+        await handleDisconnect(socket, reason);
+      } catch (err) {
+        console.error("[WS] disconnect error:", err.message);
+        reportError(err, { userId: socket.userId, tags: { ws_event: "disconnect" } });
+      }
     });
   });
 
@@ -181,7 +149,7 @@ async function handleJoinRoom(socket, gameId) {
     },
   });
 
-  if (!game) throw new Error("Game not found");
+  if (!game) throw new AppError("Game not found", 404);
 
   // Check if reconnecting to an in-progress game
   const reconnectKey = `${gameId}:${socket.userId}`;
@@ -234,10 +202,10 @@ async function handleJoinRoom(socket, gameId) {
 
   if (game.status === "IN_PROGRESS") {
     // Late join not allowed for in-progress games (except reconnection above)
-    throw new Error("Game already in progress");
+    throw new AppError("Game already in progress", 409);
   }
 
-  throw new Error("Game is not joinable");
+  throw new AppError("Game is not joinable", 409);
 }
 
 /**
@@ -420,7 +388,7 @@ async function handleOptOut(socket, gameId) {
 async function handleHostEnd(socket, gameId) {
   const game = await prisma.game.findUnique({ where: { id: gameId } });
   if (!game || game.hostId !== socket.userId) {
-    throw new Error("Only the host can end the game");
+    throw new AppError("Only the host can end the game", 403);
   }
 
   await endGame(gameId, "HOST_ENDED");

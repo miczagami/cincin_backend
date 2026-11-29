@@ -34,6 +34,8 @@ function sentryOptions(env = process.env) {
     integrations: [
       // The error handler reports faults itself (reportError), with the 4xx rule the API answers by
       Sentry.expressIntegration({ shouldHandleError: false }),
+      // Report, then stop the process as Node does without Sentry (the SDK's default keeps it running)
+      Sentry.onUnhandledRejectionIntegration({ mode: "strict" }),
     ],
   };
 }

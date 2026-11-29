@@ -293,10 +293,10 @@ async function sendPushNotification(userId, { title, body, data, type }) {
   for (const tokenRecord of tokens) {
     try {
       if (tokenRecord.platform === "ios") {
-        await sendAPNS(tokenRecord.token, { title, body, data });
+        await sendAPNS(tokenRecord, { title, body, data, type });
       } else {
         // web and android use FCM
-        await sendFCM(tokenRecord.token, { title, body, data });
+        await sendFCM(tokenRecord, { title, body, data, type });
       }
       anySent = true;
     } catch (err) {
@@ -318,13 +318,14 @@ async function sendPushNotification(userId, { title, body, data, type }) {
 }
 
 /**
- * Send via Firebase Cloud Messaging (FCM).
- * Handles Web (PWA) and Android push notifications.
+ * Send via Firebase Cloud Messaging (FCM) to a device's push token record.
+ * Handles Web (PWA) and Android push notifications. Logs name the device by its record's ID and
+ * the notification by its type: the token is a secret, and a title can name a player.
  */
-async function sendFCM(token, { title, body, data }) {
+async function sendFCM({ id: tokenId, token }, { title, body, data, type }) {
   // Development mock
   if (config.env === "development" && !config.push.fcmServiceAccount) {
-    console.log(`[FCM Mock] → ${token.slice(0, 20)}... | ${title}`);
+    console.log(`[FCM Mock] → token ${tokenId} | ${type}`);
     return true;
   }
 
@@ -368,18 +369,18 @@ async function sendFCM(token, { title, body, data }) {
   };
 
   const response = await admin.messaging().send(message);
-  console.log(`[FCM] Sent to ${token.slice(0, 20)}... | messageId: ${response}`);
+  console.log(`[FCM] Sent to token ${tokenId} | messageId: ${response}`);
   return true;
 }
 
 /**
- * Send via Apple Push Notification Service (APNs).
- * Handles iOS native push notifications.
+ * Send via Apple Push Notification Service (APNs) to a device's push token record.
+ * Handles iOS native push notifications. Logs as sendFCM's do.
  */
-async function sendAPNS(token, { title, body, data }) {
+async function sendAPNS({ id: tokenId, token }, { title, body, data, type }) {
   // Development mock
   if (config.env === "development" && !config.push.apnsKeyPath) {
-    console.log(`[APNs Mock] → ${token.slice(0, 20)}... | ${title}`);
+    console.log(`[APNs Mock] → token ${tokenId} | ${type}`);
     return true;
   }
 
@@ -426,7 +427,7 @@ async function sendAPNS(token, { title, body, data }) {
     throw error;
   }
 
-  console.log(`[APNs] Sent to ${token.slice(0, 20)}... | ${title}`);
+  console.log(`[APNs] Sent to token ${tokenId} | ${type}`);
   return true;
 }
 
@@ -546,12 +547,13 @@ function isTimeSensitive(type) {
 
 /**
  * Send an email notification using SendGrid with designed HTML templates.
- * Logs name the recipient by `userId`, never by address.
+ * Logs name the recipient by `userId`, never by address, and the email by its type, not its
+ * title, which can name a player.
  */
 async function sendEmailNotification(email, { userId, title, body, data, type }) {
   // Development mock
   if (config.env === "development" && !config.email.sendgridApiKey) {
-    console.log(`[Email Mock] → user ${userId} | ${title}`);
+    console.log(`[Email Mock] → user ${userId} | ${type}`);
     return true;
   }
 
@@ -602,7 +604,7 @@ async function sendEmailNotification(email, { userId, title, body, data, type })
     }
 
     await sgMail.send(msg);
-    console.log(`[Email] Sent to user ${userId} | ${type} | ${title}`);
+    console.log(`[Email] Sent to user ${userId} | ${type}`);
     return true;
   } catch (err) {
     console.error(`[Email] ${type} send to user ${userId} failed:`, err.message);

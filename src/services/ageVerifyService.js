@@ -265,9 +265,12 @@ const onfidoProvider = {
       body: body ? JSON.stringify(body) : undefined,
     });
 
+    // The request and Onfido's answer on a line of their own, with no ":" or "=", so no word of the
+    // path ("applicants", "reports") is read as a key whose value the scrubber filters: the body,
+    // which can echo the applicant's fields, comes last, under a key of its own
     if (!res.ok) {
       const err = await res.text();
-      throw new AppError(`Onfido ${method} ${path} failed: ${err}`, 502);
+      throw new AppError(`Onfido ${res.status} (${method} ${path}) ${res.statusText}\nresponse: ${err}`, 502);
     }
     return res.json();
   },

@@ -11,17 +11,30 @@ const { initSocketServer } = require("../../src/config/socketServer");
 
 const PASSWORD = "TestPass1";
 
-// `options` go to the socket server (initSocketServer), e.g. a shorter reconnect window
+// `options` go to the socket server (initSocketServer), e.g. a shorter reconnect window.
+// comeBack(token, gameId): a player opens the game again on a new socket (a reload, or the app
+// reopened) and joins its room. Resolves to the game:end-failed events it is told on joining. Its
+// sockets stay open until closeComeBacks().
 async function startServer(options) {
   const httpServer = http.createServer(app);
   const io = initSocketServer(httpServer, options);
   app.set("io", io);
   await new Promise((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${httpServer.address().port}`;
+  const cameBack = [];
 
   return {
     url,
+    async comeBack(token, gameId) {
+      const socket = await connectSocket(url, token);
+      cameBack.push(socket);
+      const told = record(socket, "game:end-failed");
+      await socket.timeout(10000).emitWithAck("game:join", { gameId });
+      return told;
+    },
+    closeComeBacks: () => cameBack.splice(0).forEach((socket) => socket.close()),
     close: () => new Promise((resolve) => {
+      cameBack.splice(0).forEach((socket) => socket.close());
       io.close();
       httpServer.closeAllConnections();
       httpServer.close(() => resolve());
@@ -133,19 +146,6 @@ function record(socket, event) {
 }
 
 /**
- * A player opens the game again on a new socket (a reload, or the app reopened) and joins its room.
- * Resolves to the game:end-failed events it is told on joining. The socket is added to `sockets`,
- * for the caller to close.
- */
-async function comeBack(url, token, gameId, sockets) {
-  const socket = await connectSocket(url, token);
-  sockets.push(socket);
-  const told = record(socket, "game:end-failed");
-  await socket.timeout(10000).emitWithAck("game:join", { gameId });
-  return told;
-}
-
-/**
  * Make the database slow to write, or refuse writes, as a slow or dropped connection would, until
  * clearWriteFault(). Each write of `op` ("INSERT" or "UPDATE") to `table` (e.g. "sponsored_bonuses") of
  * a row that matches `where` (SQL on NEW) is refused after `afterSeconds`: the first `times` of them
@@ -201,6 +201,6 @@ async function clearWriteFault() {
 }
 
 module.exports = {
-  startServer, client, createUser, newGameCode, connectSocket, emitAck, nextEvent, record, comeBack, faultWrites, faultedWriteStarted,
+  startServer, client, createUser, newGameCode, connectSocket, emitAck, nextEvent, record, faultWrites, faultedWriteStarted,
   clearWriteFault, prisma, PASSWORD,
 };

@@ -1036,9 +1036,23 @@ class OverlappingEndFailed extends AppError {
  * run one at a time: an end that comes while another is running waits for it and is answered by
  * how it went: never endedNow, and if the game did not end, an OverlappingEndFailed (with
  * waitedOnAnotherEnd set). So of several ends, only the one that ended the game says so.
- * `userId`, the player whose action ended it, if any, names them on a fault that is reported.
+ * `userId`, the player whose action ended it, if any, names them on a fault that is reported. A
+ * failure is tagged for its report (reportTags) with game_end, the end's `reason`, so every caller
+ * reports it alike.
  */
 async function endGameOnce(gameId, reason, { userId } = {}) {
+  try {
+    return await endOrWaitOnEnd(gameId, reason, { userId });
+  } catch (err) {
+    throw taggedWithEnd(err, reason);
+  }
+}
+
+/** `err`, tagged for its report with the end it came from: game_end, the end's reason. */
+const taggedWithEnd = (err, reason) => Object.assign(err, { reportTags: { ...err.reportTags, game_end: reason } });
+
+/** endGameOnce, but a failure is not tagged with the end. */
+async function endOrWaitOnEnd(gameId, reason, { userId }) {
   const running = endsRunning.get(gameId);
   if (running) {
     await running.catch(() => {}); // its own caller hears why it failed
@@ -1139,7 +1153,7 @@ async function runEnd(gameId, reason, { userId }) {
   if (endedNow) {
     await updatePalateStats(game).catch((err) => {
       console.error(`[Game] palate stats for ended game ${gameId} not recorded: ${err.message}`);
-      reportError(err, { userId, tags: { game_end: reason } });
+      reportError(taggedWithEnd(err, reason), { userId });
     });
   }
 
@@ -1164,9 +1178,8 @@ async function hostEndGame(gameId, hostId) {
   if (game.hostId !== hostId) throw new AppError("Only the host can end the game", 403);
   if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
 
-  // A failed end reaches the error handler, which reports it tagged as the socket's ends are
-  const { game: ended, endedNow, waited } = await endGameOnce(gameId, "HOST_ENDED", { userId: hostId })
-    .catch((err) => { throw Object.assign(err, { reportTags: { game_end: "HOST_ENDED" } }); });
+  // A failed end reaches the error handler, which reports it tagged as endGameOnce tags it
+  const { game: ended, endedNow, waited } = await endGameOnce(gameId, "HOST_ENDED", { userId: hostId });
   if (!endedNow && !waited) throw new AppError("Game is not in progress", 400);
   return { game: ended, endedNow };
 }
@@ -1330,9 +1343,8 @@ async function getResultsByShareToken(shareToken) {
   if (!game) throw new AppError("Shared results not found", 404);
   if (game.status !== "COMPLETED") throw new AppError("Game is not yet completed", 400);
 
-  // Use a simplified version of getResults that doesn't require auth
-  // Fetch same data but return it without userId for privacy
-  return getResults(game.id, game.hostId);
+  // A shared link shows the results to anyone who has it, so there is no viewer to check
+  return getGameResults(game.id);
 }
 
 // ═══════════════════════════════════════════

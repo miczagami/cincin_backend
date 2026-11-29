@@ -140,6 +140,32 @@ test("scrubbing an address at the end of a sentence keeps the full stop after it
   expect(scrubEvent({ message: "Sent to jane@ex.com. Retrying" }).message).toBe("Sent to [email]. Retrying");
 });
 
+// A phone number or an IBAN goes wherever it is written, by its shape: a "+" or "0" and then 8 to 12
+// digits, with single spaces or dashes between them, or an area code in brackets; two capitals, two
+// digits and 11 to 30 capitals or digits
+test.each([
+  ["Call guest on 0412 345 678", "Call guest on [phone]"],
+  ["Call guest on +61 412 345 678 now", "Call guest on [phone] now"],
+  ["phone0412345678", "phone[phone]"],
+  ["sms to +61412345678 failed", "sms to [phone] failed"],
+  ["reached (02) 9876 5432 late", "reached [phone] late"],
+  ["dial 0412-345-678", "dial [phone]"],
+  ["payout to DE89370400440532013000 failed", "payout to [iban] failed"],
+  ["payout to GB33BUKB20201555555555", "payout to [iban]"],
+])("scrubbing removes a phone number or IBAN by its shape in %s", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
+test.each([
+  ["an ID", "game cmx2a0pze01wexgl8tvbncas3 ended"],
+  ["a time in milliseconds", "at 1764400000000 ms"],
+  ["a long number holding a 0", "order 17640012345678 shipped"],
+  ["a date", "on 2026-11-29 at 09:30"],
+  ["a short number after 0", "retry 0 of 3, step 0123"],
+])("scrubbing keeps %s that only holds digits", (_kind, text) => {
+  expect(scrubEvent({ message: text }).message).toBe(text);
+});
+
 // Personal data written inside an error message, in the shapes Prisma echoes its arguments and logs use
 test.each([
   ["a date of birth Prisma echoes as a Date", 'data: {\n  dateOfBirth: new Date("1990-02-03T00:00:00.000Z"),\n}', ["1990-02-03"]],
@@ -219,9 +245,22 @@ test.each([
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
+// After any value, the lines after it that start with a space, a tab or a "-" go with it, past any
+// blank lines, as an address or a YAML block written over lines does
 test.each([
-  ["a value that doesn't run on", "name=Jane Citizen\n    at lookup (/app/src/x.js:1:2)", "name=[Filtered]\n    at lookup (/app/src/x.js:1:2)"],
+  ["an address over lines", "address: 1 Main St\n  Sydney NSW 2000\nretrying", "address: [Filtered]\nretrying"],
+  ["names over lines", "names: Jane Citizen\n  Bob Smith", "names: [Filtered]"],
+  ["a line after a blank line", "address: 1 Main St\n\n  Sydney NSW 2000\nretrying", "address: [Filtered]\nretrying"],
+  ["a stack after a value", "name=Jane Citizen\n    at lookup (/app/src/x.js:1:2)", "name=[Filtered]"],
+  ["a stack after a number with no separator", "phone 2FA setup failed\n    at setup (/app/src/x.js:1:2)", "phone [Filtered]"],
+  ...["|", ">", "|-", ">-"].map((block) => [`a YAML block ${block}`, `secret: ${block}\n  line1 s3cr3t\nnext: 1`, "secret: [Filtered]\nnext: 1"]),
+])("the indented lines after a value go with it: %s", (_shape, text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
+test.each([
   ["a blank line after a list", "names=Jane,\n\nretrying", "names=[Filtered]\nretrying"],
+  ["a line that isn't indented after blank lines", "names=Jane\n\nretrying", "names=[Filtered]\n\nretrying"],
 ])("the lines after %s stay", (_shape, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
@@ -242,13 +281,37 @@ test.each([
   ["name[first]=Jane&name[last]=Citizen", "name[first]=[Filtered]"],
   ["phone[0]=+61 412 345 678", "phone[0]=[Filtered]"],
   ["user[phone]=+61 412 345 678", "user[phone]=[Filtered]"],
+  ["names[ 1 ]=Bob Smith", "names[ 1 ]=[Filtered]"],
+  ["user['first name']=Jane", "user['first name']=[Filtered]"],
+  ["guestPlayerNames%5B%5D=Jane%20Citizen", "guestPlayerNames%5B%5D=[Filtered]"],
+  ["guestPlayerNames%5b0%5d=Jane%20Citizen", "guestPlayerNames%5b0%5d=[Filtered]"],
+  ["user%5Bphone%5D=0412345678", "user%5Bphone%5D=[Filtered]"],
+  ["name%3DJane%20Citizen", "name%3D[Filtered]"],
+  ["password%3dhunter2", "password%3d[Filtered]"],
+  ["displayName%3A%20Jane", "displayName%3A[Filtered]"],
+  ["user%5Bcell%5D=abc", "user%5Bcell%5D=[Filtered]"],
 ])("scrubbing removes the value after an indexed key in %s", (text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
-// A token is one word, so a URL's query after it stays
-test("a token written as one word ends there, and the text after it stays", () => {
-  expect(scrubEvent({ message: "GET /games?token=abc123&next=/home failed" }).message).toBe("GET /games?token=[Filtered]&next=/home failed");
+// A key in a dotted path is sensitive when any part of the path is ("card.number"), and a key can
+// start with a digit after a dot ("user.2fa_secret")
+test.each([
+  ["user.2fa_secret=abc123", "user.2fa_secret=[Filtered]"],
+  ["config.3ds_token: tok_abc", "config.3ds_token: [Filtered]"],
+  ["x.12fa_secret=abc123", "x.12fa_secret=[Filtered]"],
+  ["card.number: 4242 4242 4242 4242", "card.number: [Filtered]"],
+  ["cards[0].number=4242424242424242", "cards[0].number=[Filtered]"],
+  ["bank.account.number=12345678", "bank.account.number=[Filtered]"],
+  ["phone.number: 0412 345 678", "phone.number: [Filtered]"],
+  ["address.line1=12 Vine St", "address.line1=[Filtered]"],
+  ["user.address.street=12 Vine St", "user.address.street=[Filtered]"],
+  ["dob.year=1990", "dob.year=[Filtered]"],
+  ["name.first=Jane&name.last=Citizen", "name.first=[Filtered]"],
+  ["password.value=hunter2", "password.value=[Filtered]"],
+  ['{"card.number": "4242 4242"}', '{"card.number": "[Filtered]'],
+])("scrubbing removes the value under a key in a dotted path in %s", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
 // Command-line options and keys that start with a digit, as a failed command or a provider writes them
@@ -278,6 +341,7 @@ const SPELLINGS = [
   ["mobileNumber", "+61 412 345 678"],
   ["mobile_phone", "+61 412 345 678"],
   ["telephone", "+61 412 345 678"],
+  ["cell", "+61 412 345 678"],
   ["contactNumber", "+61 412 345 678"],
   ["contactMobile", "+61 412 345 678"],
   ["Mobile Number", "+61 412 345 678"],
@@ -322,6 +386,9 @@ const SPELLINGS = [
   ["nicknames", "Jane Doe"],
   ["nickname", "Jane Doe"],
   ["guestplayernames", "Jane Doe"],
+  ["adminName", "Jane Doe"],
+  ["contactName", "Jane Doe"],
+  ["club_owner_name", "Jane Doe"],
   ["passcode", "1234"],
   ["userPasscode", "two words"],
   ["otp", "123456"],
@@ -367,7 +434,7 @@ test.each(SPELLINGS)("scrubbing removes a value under the object key %s", (key, 
 // Keys that only look like a sensitive one keep their values, in text and under an object key, as
 // the app's own scrubber keeps them
 const KEPT_KEYS = ["mobileApp", "mobile_os", "phoneModel", "cellular", "telemetry", "spin", "spinner", "pinot", "accountType",
-  "fileName", "modelName", "eventName", "hotpot", "bottleNames", "fileNames", "modelNames", "eventNames", "namespace",
+  "fileName", "modelName", "eventName", "bottleName", "hotpot", "bottleNames", "fileNames", "modelNames", "eventNames", "namespace",
   "errorCode", "statusCode", "httpCode", "gameCode", "countryCode", "keyCode", "primaryKey", "foreignKey", "sortKey", "cacheKey",
   "statusCodes", "Status code", "Error code"];
 
@@ -397,6 +464,63 @@ test.each([
 
   for (const secret of secrets) expect(message).not.toContain(secret);
   expect(message).toContain("[Filtered]");
+});
+
+// A quoted key straight after another key's separator is read from its own quote, as Prisma's
+// "Unknown arg" errors write it; a quote can be escaped (JSON inside a string) or a backtick, and a
+// key can be in brackets
+test.each([
+  ['Unknown arg: "name": "Jane Citizen"', 'Unknown arg: "name": "[Filtered]'],
+  ["error: 'password': hunter2", "error: 'password': [Filtered]"],
+  ['reason: "Bank Account Number": 12 3456', 'reason: "Bank Account Number": [Filtered]'],
+  ['{\\"password\\":\\"hunter2\\"}', '{\\"password\\":\\"[Filtered]'],
+  ['"body":"{\\"guestName\\":\\"Jane Citizen\\"}"', '"body":"{\\"guestName\\":\\"[Filtered]'],
+  ["`password`: hunter2", "`password`: [Filtered]"],
+  ["[password]=hunter2", "[password]=[Filtered]"],
+])("scrubbing removes the value under the key quoted or in brackets in %s", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
+// A key of up to five words before its separator, one of them in brackets, is sensitive when any
+// word is, or any two words side by side run together
+test.each([
+  ["Your password is: hunter2", ["hunter2"]],
+  ["password was: hunter2", ["hunter2"]],
+  ["Card holder: Jane Citizen", ["Jane"]],
+  ["Invalid phone format: 0412 345 678", ["345"]],
+  ["Username taken: janecitizen", ["janecitizen"]],
+  ["Password attempt: hunter2", ["hunter2"]],
+  ["Token value: abc123", ["abc123"]],
+  ["Password for jane@x.com: hunter2", ["hunter2", "jane"]],
+  ["Password (old): hunter2", ["hunter2"]],
+  ["Name of guest: Jane", ["Jane"]],
+  ["Error in name field: Jane", ["Jane"]],
+  ["Guest name already taken: Jane", ["Jane"]],
+  ["The first user name given here: Jane", ["Jane"]],
+  ["Password for the old user: hunter2", ["hunter2"]],
+  ["The sort code we got: 12 34 56", ["34 56"]],
+  ["x failed: payment method details=hunter2", ["hunter2"]],
+  ['{"Billing Details": "12 Vine St"}', ["Vine"]],
+])("scrubbing removes the value after a key of many words: %s", (text, secrets) => {
+  const { message } = scrubEvent({ message: text });
+
+  for (const secret of secrets) expect(message).not.toContain(secret);
+  expect(message).toContain("[Filtered]");
+});
+
+// After a key, "is", "was", "on", "=>" or "->" parts it from its value as ":" or "=" do
+test.each([
+  ["pin was 1234", "pin was [Filtered]"],
+  ["password was hunter2", "password was [Filtered]"],
+  ["PIN code is 1234", "PIN code is [Filtered]"],
+  ["the token is: abc123", "the token is: [Filtered]"],
+  ["my phone is 0412 345 678", "my phone is [Filtered]"],
+  ["phone number is 0412 345 678", "phone number is [Filtered]"],
+  ["Call guest name on 0412 345 678", "Call guest name on [Filtered]"],
+  ["password -> hunter2", "password -> [Filtered]"],
+  ["password => hunter2", "password => [Filtered]"],
+])("scrubbing removes the value after a key and a word or arrow that parts it: %s", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
 // Words before a ":" are a key when any of them, or all of them run together, is a key, so a
@@ -443,7 +567,8 @@ test("a key of two words whose second word is a name filters the whole name", ()
 });
 
 // Written with no separator, a number straight after its key is still the number: from it to the end
-// of the line goes
+// of the line goes. After a phone word any number does ("mobile 5G" goes too), after an "iPhone"
+// only a phone number; an IBAN starts with letters
 test.each([
   ["an account number", "payout failed: account number 12 3456 7890 with no separator", "payout failed: account number [Filtered]"],
   ["a phone number", "SMS failed: Mobile Number +61 412 345 678 unreachable", "SMS failed: Mobile Number [Filtered]"],
@@ -461,6 +586,32 @@ test.each([
   ["a number after phones", "SMS failed: phones 0412 345 678 unreachable", "SMS failed: phones [Filtered]"],
   ["a number after a document number", "check failed: document number 12345678 rejected", "check failed: document number [Filtered]"],
   ["any number after a phone number key", "SMS failed: phone number 1234 (attempt 2)", "SMS failed: phone number [Filtered]"],
+  ["a short number after phone", "phone 12345", "phone [Filtered]"],
+  ["a short number after mobile phone", "mobile phone 1234 (attempt 2)", "mobile phone [Filtered]"],
+  ["a count after phone", "phone 12345 retries", "phone [Filtered]"],
+  ["a second factor after phone", "phone 2FA setup failed", "phone [Filtered]"],
+  ["a network after mobile", "slow on mobile 5G network", "slow on mobile [Filtered]"],
+  ["a network after Mobile", "Mobile 4G lost", "Mobile [Filtered]"],
+  ["a browser's version after mobile", "Safari mobile 17.2 crashed", "Safari mobile [Filtered]"],
+  ["a count after phone and a full stop", "Called phone. 3 retries", "Called phone. [Filtered]"],
+  ["a phone number with its area code in brackets", "phone (02) 9876 5432", "phone [Filtered]"],
+  ["a number after cell", "cell 0412 345 678", "cell [Filtered]"],
+  ["a number after phone nr", "phone nr 0412", "phone nr [Filtered]"],
+  ["a number after acct", "acct 12 3456", "acct [Filtered]"],
+  ["a number after card", "card 4242 4242 4242 4242", "card [Filtered]"],
+  ["a number after cvv", "cvv 123", "cvv [Filtered]"],
+  ["a number after cvc", "cvc 123", "cvc [Filtered]"],
+  ["a number after bsb", "bsb 062 000", "bsb [Filtered]"],
+  ["an IBAN after iban", "iban DE89370400440532013000", "iban [Filtered]"],
+  ["an IBAN holding spaces after iban", "iban DE89 3704", "iban [Filtered]"],
+  ["an IBAN after IBAN", "IBAN GB33BUKB20201555555555", "IBAN [Filtered]"],
+  ["an IBAN after account", "account DE89370400440532013000", "account [Filtered]"],
+  ["a one-time code after otp", "otp 482913", "otp [Filtered]"],
+  ["a code after code", "code 482913", "code [Filtered]"],
+  ["a code after verification code", "verification code 482913", "verification code [Filtered]"],
+  ["a code after security code", "security code 123", "security code [Filtered]"],
+  ["a code after auth code", "auth code 4821", "auth code [Filtered]"],
+  ["a PIN after pin code", "pin code 1234", "pin code [Filtered]"],
 ])("scrubbing removes %s written straight after its key, and the rest of its line", (_kind, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
@@ -472,13 +623,10 @@ test.each([
   ["a word before a key", "the room 12 is free"],
   ["a user agent's version after a word", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"],
   ["a phone's model number", "crash on iPhone 15 Pro"],
-  ["a network after mobile", "slow on mobile 5G network"],
-  ["a second factor after phone, and the stack after it", "phone 2FA setup failed\n    at setup (/app/src/x.js:1:2)"],
-  ["a count of five digits after phone", "phone 12345 retries"],
-  ["a network after Mobile", "Mobile 4G lost"],
-  ["a browser's version after mobile", "Safari mobile 17.2 crashed"],
-  ["a count after phone and a full stop", "Called phone. 3 retries"],
+  ["a phone's model number, and the line after it", "crash on iPhone 15 Pro\nretrying in 5s"],
   ["a count after a word that only holds pin", "ping 3 times"],
+  ["a status code", "Request failed with status code 500"],
+  ["an error code", "Prisma error code 2002 raised"],
   ["a version after a full stop", "upgraded to v. 18 today"],
 ])("scrubbing keeps %s", (_kind, text) => {
   expect(scrubEvent({ message: text }).message).toBe(text);
@@ -516,8 +664,42 @@ test("a key with nothing after it filters the rest of its line, keys after it wi
   expect(scrubEvent({ message: "login failed: name=&password=hunter2" }).message).toBe("login failed: name=[Filtered]");
 });
 
-test("a key with nothing after it on its line stays, and the line after it is read", () => {
-  expect(scrubEvent({ message: "login failed: name=\npassword=hunter2" }).message).toBe("login failed: name=\npassword=[Filtered]");
+// A key with nothing after it on its line has its value on the next line that has text, whatever
+// that line holds, as a key written over lines does ("password:\nhunter2"): a key there goes with it
+test("a key with nothing after it on its line filters the next line, a key there with it", () => {
+  expect(scrubEvent({ message: "login failed: name=\npassword=hunter2" }).message).toBe("login failed: name=[Filtered]");
+});
+
+test.each([
+  ["password:\nhunter2", "password:[Filtered]"],
+  ["password=\nhunter2", "password=[Filtered]"],
+  ["password:\r\nhunter2", "password:[Filtered]"],
+  ['"password":\n"hunter2"', '"password":[Filtered]'],
+  ["phone:\n0412 345 678", "phone:[Filtered]"],
+  ["phone:\r\n+61 412 345 678", "phone:[Filtered]"],
+  ["name:\n\nJane Doe", "name:[Filtered]"],
+  ["token:\n\nabc123", "token:[Filtered]"],
+  ["address:\n12 Vine St", "address:[Filtered]"],
+  ["password:\n\n\n  hunter2", "password:[Filtered]"],
+])("a value on the line after its key goes: %j", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
+test("a name on the line after its key in an error goes", () => {
+  const { message } = scrubEvent({ message: "Error: invalid displayName:\nJane Citizen\n    at check (/app/src/x.js:1:2)" });
+
+  expect(message).toContain("[Filtered]");
+  expect(message).not.toContain("Jane");
+});
+
+// The separator can come on the line after the key, and any space after it, a no-break space too
+test.each([
+  ["password\n= hunter2", "password\n= [Filtered]"],
+  ["phone \n: 0412 345 678", "phone \n: [Filtered]"],
+  ["password:\u00a0hunter2", "password:\u00a0[Filtered]"],
+  ["password =\u00a0hunter2", "password =\u00a0[Filtered]"],
+])("a separator after a line break, or before a no-break space, still parts a key from its value: %j", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
 // Card and bank values run on as a name does
@@ -529,15 +711,19 @@ test.each([
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
-// A token or a one-time code is one word, so the text after it stays; digits in groups are one word
+// A token or a one-time code runs to the end of its line, as any other value does: it can be
+// written with spaces ("otp: 123 456")
 test.each([
-  ["refresh failed: refresh_token=abc123 for user-7f3a", "refresh failed: refresh_token=[Filtered] for user-7f3a"],
-  ["Sign-in failed (otp=123456 expired)", "Sign-in failed (otp=[Filtered] expired)"],
-  ["Sign-in failed (otp=4242 4242 4242 4242 expired)", "Sign-in failed (otp=[Filtered] expired)"],
-  ["Sign-in failed: otp_code=123-456 for user-7f3a", "Sign-in failed: otp_code=[Filtered] for user-7f3a"],
-  ["refresh failed: token=12 ab", "refresh failed: token=[Filtered] ab"],
-  ["Sign-in failed (otp=12ab34 expired)", "Sign-in failed (otp=[Filtered] expired)"],
-])("a bare token ends at the first space, and the text after it stays: %s", (text, expected) => {
+  ["refresh failed: refresh_token=abc123 for user-7f3a", "refresh failed: refresh_token=[Filtered]"],
+  ["Sign-in failed (otp=123456 expired)", "Sign-in failed (otp=[Filtered]"],
+  ["Sign-in failed: otp_code=123-456 for user-7f3a", "Sign-in failed: otp_code=[Filtered]"],
+  ["token: abc def", "token: [Filtered]"],
+  ["apiKey=abc def", "apiKey=[Filtered]"],
+  ["otp: 123 456; then", "otp: [Filtered]"],
+  ["otp code: 1234 5678;", "otp code: [Filtered]"],
+  ["tokens=abc123, def456", "tokens=[Filtered]"],
+  ["GET /games?token=abc123&next=/home failed", "GET /games?token=[Filtered]"],
+])("a bare token runs to the end of its line: %s", (text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
@@ -603,6 +789,9 @@ test.each([
   ["a list under a token key", 'token: ["abc", "def"]'],
   ["a JWT", `refreshed with Bearer ${JWT}`],
   ["a key with nothing after it", "login failed: name=\npassword=hunter2"],
+  ["an email after an index", "user[]jane@ex.com=x"],
+  ["a JWT in a key", "account-eyJa.b.c: v"],
+  ["a phone number in a sentence", "Call guest on 0412 345 678"],
 ])("scrubbing %s again leaves it as scrubbing it once did", (_kind, text) => {
   const once = scrubEvent({ message: text }).message;
   expect(once).not.toBe(text);
@@ -650,46 +839,74 @@ test("scrubbing keeps what diagnosing the error needs", () => {
 // runs on the event loop, so its time must grow with the text's length, never with its square
 const LONG = 1_000_000;
 test.each([
-  ["a long run of word characters", "a".repeat(LONG)],
-  ["many lists after a key that are never closed", "name: [a ".repeat(LONG / 9)],
-  ["many Dates after a key that are never closed", "dob: new Date(".repeat(LONG / 14)],
-  ["many dash-joined starts of a token", "eyJa-".repeat(LONG / 5)],
-  ["a quoted name that is never closed", 'name: "' + "Jane ".repeat(LONG / 5)],
-  ["a quoted value that is never closed, holding a run of backslashes", 'password: "' + "\\".repeat(LONG)],
-  ["many quoted values, each never closed on its line", 'displayName: "a\\\n'.repeat(LONG / 18)],
-  ["many escaped quotes in one quoted name", 'name: "' + '\\"'.repeat(LONG / 2) + '"'],
-  ["many bare names, each running to the end of its line", "name=Jane Doe\n".repeat(LONG / 14)],
-  ["many bare card numbers, each running to the end of its line", "cardNumber=4242 4242\n".repeat(LONG / 21)],
-  ["many bare passwords, each a word and then more to the end of its line", "password=hun;ter2 x\n".repeat(LONG / 20)],
-  ["many addresses joined with no space between them", "a@b.co+".repeat(LONG / 7)],
-  ["many words that start a two-word key", "account ".repeat(LONG / 8)],
-  ["many keys that aren't sensitive", "x: ".repeat(LONG / 3)],
-  ["many words that could be the first of a two-word key", "Mobile ".repeat(LONG / 7)],
-  ["many numbers that could follow a key with no separator", "phone 1 ".repeat(LONG / 8)],
-  ["a long run of spaces after a word", "phone" + " ".repeat(LONG) + "x"],
-  ["many hyphen-joined words before a separator", "a-".repeat(LONG / 2) + "key=1"],
-  ["a long run of dashes", "-".repeat(LONG) + "x"],
-  ["a long run of dashes before a key", "-".repeat(LONG) + "password=hunter2"],
-  ["a long run of digits", "1".repeat(LONG) + " x"],
-  ["a token of digits in many groups, ending in a letter", "otp=" + "1 ".repeat(LONG / 2) + "x"],
-  ["many tokens of digits in groups", "otp=1 2 3 x ".repeat(LONG / 12)],
-  ["many dashed options that aren't sensitive", "--x ".repeat(LONG / 4)],
-  ["many keys that start with a digit", "2x: ".repeat(LONG / 4)],
-  ["a long key that ends in a phone key's words", "a".repeat(LONG) + "_phone_number=1"],
-  ["many keys of words, none of them a phone key", "phone_x: ".repeat(LONG / 9)],
-  ["a quoted key of many words that is never closed", '"' + "Mobile ".repeat(LONG / 7)],
-  ["many quoted keys of many words, none closed", '"a b c d '.repeat(LONG / 9)],
-  ["a quoted key of very many words", '"' + "a ".repeat(LONG / 2) + 'b": 1'],
-  ["many keys with brackets and indexes after them, none of them sensitive", "x[a][b].1: ".repeat(LONG / 11)],
-  ["a key with a long run of brackets after it", "phone" + "[]".repeat(LONG / 2) + "x"],
-  ["a quoted key with a long run of indexes after it, never closed", '"phone' + ".1".repeat(LONG / 2)],
-  ["a list running on over many lines", "names:\n" + "  - Jane\n".repeat(LONG / 9)],
-  ["many keys, each with a list on the line after it", "names:\n  - Jane\n".repeat(LONG / 16)],
-  ["many values ending in a comma, each line a key", "names=a,\n".repeat(LONG / 9)],
-  ["a value ending in a comma, then a long line of spaces", "names=a," + " ".repeat(LONG) + "\nx"],
-])("scrubbing %s finishes well under a second", (_shape, text) => {
-  const started = Date.now();
-  scrubEvent({ message: text });
+  ["a long run of word characters", (n) => "a".repeat(n)],
+  ["many lists after a key that are never closed", (n) => "name: [a ".repeat(n / 9)],
+  ["many Dates after a key that are never closed", (n) => "dob: new Date(".repeat(n / 14)],
+  ["many dash-joined starts of a token", (n) => "eyJa-".repeat(n / 5)],
+  ["a quoted name that is never closed", (n) => 'name: "' + "Jane ".repeat(n / 5)],
+  ["a quoted value that is never closed, holding a run of backslashes", (n) => 'password: "' + "\\".repeat(n)],
+  ["many quoted values, each never closed on its line", (n) => 'displayName: "a\\\n'.repeat(n / 18)],
+  ["many escaped quotes in one quoted name", (n) => 'name: "' + '\\"'.repeat(n / 2) + '"'],
+  ["many bare names, each running to the end of its line", (n) => "name=Jane Doe\n".repeat(n / 14)],
+  ["many bare card numbers, each running to the end of its line", (n) => "cardNumber=4242 4242\n".repeat(n / 21)],
+  ["many bare passwords, each a word and then more to the end of its line", (n) => "password=hun;ter2 x\n".repeat(n / 20)],
+  ["many addresses joined with no space between them", (n) => "a@b.co+".repeat(n / 7)],
+  ["many words that start a two-word key", (n) => "account ".repeat(n / 8)],
+  ["many keys that aren't sensitive", (n) => "x: ".repeat(n / 3)],
+  ["many words that could be the first of a two-word key", (n) => "Mobile ".repeat(n / 7)],
+  ["many numbers that could follow a key with no separator", (n) => "phone 1 ".repeat(n / 8)],
+  ["a long run of spaces after a word", (n) => "phone" + " ".repeat(n) + "x"],
+  ["many hyphen-joined words before a separator", (n) => "a-".repeat(n / 2) + "key=1"],
+  ["a long run of dashes", (n) => "-".repeat(n) + "x"],
+  ["a long run of dashes before a key", (n) => "-".repeat(n) + "password=hunter2"],
+  ["a long run of digits", (n) => "1".repeat(n) + " x"],
+  ["a token of digits in many groups, ending in a letter", (n) => "otp=" + "1 ".repeat(n / 2) + "x"],
+  ["many tokens of digits in groups", (n) => "otp=1 2 3 x ".repeat(n / 12)],
+  ["many dashed options that aren't sensitive", (n) => "--x ".repeat(n / 4)],
+  ["many keys that start with a digit", (n) => "2x: ".repeat(n / 4)],
+  ["a long key that ends in a phone key's words", (n) => "a".repeat(n) + "_phone_number=1"],
+  ["many keys of words, none of them a phone key", (n) => "phone_x: ".repeat(n / 9)],
+  ["a quoted key of many words that is never closed", (n) => '"' + "Mobile ".repeat(n / 7)],
+  ["many quoted keys of many words, none closed", (n) => '"a b c d '.repeat(n / 9)],
+  ["a quoted key of very many words", (n) => '"' + "a ".repeat(n / 2) + 'b": 1'],
+  ["many keys with brackets and indexes after them, none of them sensitive", (n) => "x[a][b].1: ".repeat(n / 11)],
+  ["a key with a long run of brackets after it", (n) => "phone" + "[]".repeat(n / 2) + "x"],
+  ["a quoted key with a long run of indexes after it, never closed", (n) => '"phone' + ".1".repeat(n / 2)],
+  ["a list running on over many lines", (n) => "names:\n" + "  - Jane\n".repeat(n / 9)],
+  ["many keys, each with a list on the line after it", (n) => "names:\n  - Jane\n".repeat(n / 16)],
+  ["many values ending in a comma, each line a key", (n) => "names=a,\n".repeat(n / 9)],
+  ["a value ending in a comma, then a long line of spaces", (n) => "names=a," + " ".repeat(n) + "\nx"],
+  ["a long run of zeros", (n) => "0".repeat(n)],
+  ["many zeros apart by spaces", (n) => "0 ".repeat(n / 2)],
+  ["many area codes never closed", (n) => "(0".repeat(n / 2)],
+  ["many phone numbers", (n) => "+61 412 345 678, ".repeat(n / 17)],
+  ["a long dotted path", (n) => "a.".repeat(n / 2) + "name=x"],
+  ["many keys in dotted paths", (n) => "card.number=1 ".repeat(n / 14)],
+  ["many keys after a dot, none sensitive", (n) => "a.b=1 ".repeat(n / 6)],
+  ["many words, none of them a key", (n) => "ab cd ef gh ".repeat(n / 12)],
+  ["many words in brackets", (n) => "(ab) ".repeat(n / 5)],
+  ["many brackets never closed after a word", (n) => "ab (cd ".repeat(n / 7)],
+  ["many parting words", (n) => "x is ".repeat(n / 5)],
+  ["many keys and parting words", (n) => "phone is on ".repeat(n / 12)],
+  ["many arrows", (n) => "a -> ".repeat(n / 5)],
+  ["a key with a long run of encoded brackets after it", (n) => "phone" + "%5B%5D".repeat(n / 6) + "x"],
+  ["a quoted key with a long run of encoded indexes, never closed", (n) => '"phone' + "%5B0%5D".repeat(n / 7)],
+  ["many brackets never closed", (n) => "a[ b ".repeat(n / 5)],
+  ["many encoded brackets never closed", (n) => "a%5Bb%20".repeat(n / 8)],
+  ["a long run of blank lines after a value", (n) => "password: x" + "\n".repeat(n) + "y"],
+  ["many values, each with a blank line and then a line after it", (n) => "name: a\n\nb\n".repeat(n / 12)],
+  ["many empty values, each with blank lines after it", (n) => "name:\n \n\n".repeat(n / 10)],
+])("scrubbing %s takes time in proportion to its length", (_shape, textOf) => {
+  // The quickest of two scrubs, so a pause of the event loop elsewhere in the suite counts once
+  const timeOf = (text) => Math.min(...[1, 2].map(() => {
+    const started = performance.now();
+    scrubEvent({ message: text });
+    return performance.now() - started;
+  }));
+  const quarter = timeOf(textOf(LONG / 4));
+  const whole = timeOf(textOf(LONG));
 
-  expect(Date.now() - started).toBeLessThan(1000);
+  // Four times the text takes about four times as long; sixteen times would be its square. A
+  // quarter too quick to time well counts as 10 ms.
+  expect(whole / Math.max(quarter, 10)).toBeLessThan(10);
 });

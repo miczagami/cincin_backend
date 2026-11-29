@@ -1,11 +1,13 @@
 /**
  * Email sends log the recipient's user ID, never their email address, so
- * addresses stay out of host logs and error-monitoring breadcrumbs.
+ * addresses stay out of host logs and error-monitoring breadcrumbs. Push and email
+ * logs carry no device token and no title, which can name a player.
  */
 jest.mock("@sendgrid/mail", () => ({ setApiKey: jest.fn(), send: jest.fn(async () => [{ statusCode: 202 }]) }));
 jest.mock("../src/config/database", () => ({
   user: { findUnique: jest.fn() },
   notification: { create: jest.fn(async () => ({ id: "notif-1" })), update: jest.fn() },
+  pushToken: { findMany: jest.fn() },
 }));
 
 const prisma = require("../src/config/database");
@@ -122,5 +124,39 @@ describe("delivering a notification", () => {
     expect(result.emailSent).toBe(true);
     expect(captured.output()).toContain(`user ${USER.id}`);
     expect(captured.output()).not.toContain(USER.email);
+  });
+});
+
+// A title can name a player ("Jane Citizen joined your club"); a device token is a secret
+const NAMED = { type: "club_join", title: "Jane Citizen joined your club", body: "Say hello.", data: {} };
+
+describe("logs of a notification", () => {
+  test("a push logs the device's token record, not its token or the title", async () => {
+    config.env = "development";
+    const tokens = [
+      { id: "push-token-1", platform: "web", token: "fcm-7Hq2LmZx9Pw3Rt5Vb8Nc1Kd4Fg6Jh0" },
+      { id: "push-token-2", platform: "ios", token: "apns-3Df5Gh7Jk9Lm1Np3Qr5St7Uv9Wx1Yz" },
+    ];
+    prisma.pushToken.findMany.mockResolvedValue(tokens);
+
+    await expect(notificationService.sendPushNotification(USER.id, NAMED)).resolves.toBe(true);
+
+    for (const { id } of tokens) expect(captured.output()).toContain(id);
+    for (const { token } of tokens) expect(captured.output()).not.toContain(token.slice(0, 8));
+    expect(captured.output()).toContain("club_join");
+    expect(captured.output()).not.toContain("Jane");
+  });
+
+  test.each([
+    ["sent", "production", "SG.test"],
+    ["logged without SendGrid in development", "development", undefined],
+  ])("an email %s logs its type, not the title", async (_how, env, key) => {
+    config.env = env;
+    config.email.sendgridApiKey = key;
+
+    await expect(notificationService.sendEmailNotification(USER.email, { ...NAMED, userId: USER.id })).resolves.toBe(true);
+
+    expect(captured.output()).toContain("club_join");
+    expect(captured.output()).not.toContain("Jane");
   });
 });

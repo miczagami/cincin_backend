@@ -5,7 +5,7 @@
  * database, the way an operator does today.
  */
 const {
-  startServer, client, createUser, connectSocket, emitAck, nextEvent, record, comeBack, faultWrites, faultedWriteStarted, clearWriteFault,
+  startServer, client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, faultedWriteStarted, clearWriteFault,
   prisma,
 } = require("./helpers");
 
@@ -584,11 +584,10 @@ describe("the last player opting out over the API", () => {
       expect(await game.status()).toBe("IN_PROGRESS");
 
       // A player who comes back is told too
-      const back = [];
       try {
-        expect(await comeBack(server.url, game.friendToken, game.gameId, back)).toEqual([{ gameId: game.gameId, error: expect.any(String) }]);
+        expect(await server.comeBack(game.friendToken, game.gameId)).toEqual([{ gameId: game.gameId, error: expect.any(String) }]);
       } finally {
-        back.forEach((s) => s.close());
+        server.closeComeBacks();
       }
 
       await clearWriteFault();

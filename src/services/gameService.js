@@ -1170,10 +1170,22 @@ async function hostEndGame(gameId, hostId) {
 }
 
 /**
- * Get full game results (Section 4.10).
+ * Get full game results (Section 4.10), for `userId`, a player or the host.
  * Includes tasting note reveal, per-player breakdown, and comparison overlay.
  */
 async function getResults(gameId, userId) {
+  const game = await findResultsGame(gameId);
+
+  // Allow access for players, guests (via host), and via share token
+  const isPlayer = game.players.some(p => p.userId === userId);
+  const isHost = game.hostId === userId;
+  if (!isPlayer && !isHost) throw new AppError("You are not in this game", 403);
+
+  return resultsOf(game);
+}
+
+/** The game, as its results are built from: its bottle, and its players and guests with their guesses. */
+async function findResultsGame(gameId) {
   const game = await prisma.game.findUnique({
     where: { id: gameId },
     include: {
@@ -1209,12 +1221,11 @@ async function getResults(gameId, userId) {
   });
 
   if (!game) throw new AppError("Game not found", 404);
+  return game;
+}
 
-  // Allow access for players, guests (via host), and via share token
-  const isPlayer = game.players.some(p => p.userId === userId);
-  const isHost = game.hostId === userId;
-  if (!isPlayer && !isHost) throw new AppError("You are not in this game", 403);
-
+/** A game's results, from findResultsGame's game. The same for everyone shown them. */
+function resultsOf(game) {
   // Build note reveal
   const allGuesses = [
     ...game.players.flatMap(p => p.guesses),

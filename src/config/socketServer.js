@@ -172,9 +172,11 @@ async function handleJoinRoom(socket, gameId) {
   // A player coming back to a game whose end failed (the host gone too long, the last opt-out) has
   // missed the room's game:end-failed, so they are told now, even if the game takes no new joins:
   // the app offers the host End Game, and shows the others a message to wait. Only the game's own
-  // players are told.
-  const isPlayer = game.players.some((p) => p.userId === socket.userId);
-  if (isPlayer && gamesToldEndFailed.has(gameId)) {
+  // players are told, and only while it is in progress: a game seen ended (by an end whose answer
+  // was lost) is forgotten.
+  if (game.status !== "IN_PROGRESS") {
+    gamesToldEndFailed.delete(gameId);
+  } else if (gamesToldEndFailed.has(gameId) && game.players.some((p) => p.userId === socket.userId)) {
     socket.emit("game:end-failed", { gameId, error: END_FAILED });
   }
 

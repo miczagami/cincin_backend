@@ -114,4 +114,16 @@ describe("coming back to a game whose end failed", () => {
 
     expect(await comeBack(await api.login(stranger.email), gameId)).toEqual([]);
   });
+
+  test("once the game has ended after all, nobody is told, even should it be in progress again", async () => {
+    const { gameId, hostToken } = await hostGoneAndEndFailed();
+    // An end committed though its answer was lost, so the server never saw it complete the game
+    await stopFailingEnds();
+    await prisma.game.update({ where: { id: gameId }, data: { status: "COMPLETED", endedAt: new Date() } });
+
+    expect(await comeBack(hostToken, gameId)).toEqual([]);
+    // Nothing is left to tell: the failed end was forgotten when the game was seen ended
+    await prisma.game.update({ where: { id: gameId }, data: { status: "IN_PROGRESS", endedAt: null } });
+    expect(await comeBack(hostToken, gameId)).toEqual([]);
+  });
 });

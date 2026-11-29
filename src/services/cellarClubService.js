@@ -746,7 +746,8 @@ async function calculateAwards(clubId, season, leaderboard) {
   const byAverage = [...leaderboard].sort(
     (a, b) =>
       b.totalScore * a.gamesPlayed - a.totalScore * b.gamesPlayed ||
-      a.displayName.localeCompare(b.displayName)
+      a.displayName.localeCompare(b.displayName) ||
+      a.userId.localeCompare(b.userId)
   );
   if (byAverage[0]) {
     awards.sharpestPalate = {

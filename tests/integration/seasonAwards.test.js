@@ -212,6 +212,26 @@ test("Sharpest Palate tells averages apart exactly, not by their rounded value",
   expect(ended.body.awards.sharpestPalate).toEqual({ userId: zed.id, displayName: "Zed Taster", value: 50 });
 });
 
+test("a Sharpest Palate tie between two players of the same name has the same winner whichever of them played more", async () => {
+  const first = await clubWithSeason();
+  const second = await clubWithSeason();
+  const sam = await memberWithGames(first, "Sam Taster", [50, 50]);
+  const otherSam = await memberWithGames(first, "Sam Taster", [50, 50, 50, 50]);
+  for (const member of [sam, otherSam]) {
+    await api.post("/clubs/join", { inviteCode: second.inviteCode }, { token: await api.login(member.email) });
+  }
+  await playGames(second, sam, [50, 50, 50, 50]);
+  await playGames(second, otherSam, [50, 50]);
+
+  const winners = [];
+  for (const club of [first, second]) {
+    const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+    winners.push(ended.body.awards.sharpestPalate.userId);
+  }
+
+  expect(winners[1]).toBe(winners[0]);
+});
+
 test("the rename migration stores an earlier season's Iron Stomach award as Steady Palate", async () => {
   const winner = { userId: host.id, displayName: "Test Host", value: 210 };
   const mostGames = { userId: host.id, displayName: "Test Host", value: 7 };

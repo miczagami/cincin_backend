@@ -72,6 +72,7 @@ function initSocketServer(httpServer, { reconnectWindowMs: windowMs = RECONNECT_
       }
 
       socket.userId = user.id;
+      socket.data.userId = user.id; // as the room's sockets are read (fetchSockets)
       socket.displayName = user.displayName;
       socket.subscriptionTier = user.subscriptionTier;
       next();
@@ -210,6 +211,9 @@ async function handleJoinRoom(socket, gameId) {
   if (game.status === "LOBBY") {
     // Check if already joined via REST API (player record exists)
     const existingPlayer = game.players.find((p) => p.userId === socket.userId);
+    // If not yet a player, they need to join via REST first, then connect WS: the room is told
+    // the game's results when it ends
+    if (!existingPlayer && game.hostId !== socket.userId) throw new AppError("Join the game first", 403);
     if (existingPlayer) {
       // Update socket ID
       await prisma.gamePlayer.update({
@@ -217,7 +221,6 @@ async function handleJoinRoom(socket, gameId) {
         data: { socketId: socket.id },
       });
     }
-    // If not yet a player, they need to join via REST first, then connect WS
 
     socket.join(`game:${gameId}`);
     io.to(`game:${gameId}`).emit("game:player-joined", {
@@ -610,7 +613,9 @@ async function endGame(gameId, reason, { userId, answered = false } = {}) {
 
 /**
  * Tell the game's room it has ended, by `reason`: game:ended { gameId, reason, results }. Only the
- * end that ended the game calls this, over REST or a socket, so the room is told once.
+ * end that ended the game calls this, over REST or a socket, so the room is told once. The results
+ * go only to the game's players and host, as GET /results shows them only to those: a socket in the
+ * room whose user is neither (no longer in the game) is told with results null.
  */
 async function announceEnded(gameId, reason) {
   gamesToldEndFailed.delete(gameId);
@@ -618,8 +623,20 @@ async function announceEnded(gameId, reason) {
   const gameService = require("../services/gameService");
   // The results are part of the news, not the news: a fault reading them still tells the room
   const results = await gameService.getGameResults(gameId).catch(() => null);
-  io.to(`game:${gameId}`).emit("game:ended", { gameId, reason, results });
+  const inGame = await usersInGame(gameId).catch(() => new Set());
+  for (const socket of await io.in(`game:${gameId}`).fetchSockets()) {
+    socket.emit("game:ended", { gameId, reason, results: inGame.has(socket.data.userId) ? results : null });
+  }
   gameRooms.delete(gameId);
+}
+
+/** The IDs of the game's host and registered players. */
+async function usersInGame(gameId) {
+  const game = await prisma.game.findUnique({
+    where: { id: gameId },
+    select: { hostId: true, players: { select: { userId: true } } },
+  });
+  return new Set([game?.hostId, ...(game?.players ?? []).map((p) => p.userId)]);
 }
 
 // ═══════════════════════════════════════════

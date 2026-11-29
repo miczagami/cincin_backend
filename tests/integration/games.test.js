@@ -1,7 +1,7 @@
 /**
  * Smoke: scan → pass-the-phone game → results → palate profile, and a multi-device game over sockets.
  */
-const { startServer, client, connectSocket, emitAck, nextEvent, prisma } = require("./helpers");
+const { startServer, client, createUser, connectSocket, emitAck, nextEvent, record, prisma } = require("./helpers");
 
 const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz"; // tasting notes include blackberry, cedar, vanilla
 
@@ -197,5 +197,49 @@ describe("the room told a game has ended", () => {
       leaderboard: [{ rank: 1 }, { rank: 2 }],
     });
     expect(results.leaderboard.map((p) => p.displayName).sort()).toEqual(["Player Two", "Test Host"]);
+  });
+
+  // Results name every player and carry the game's share token: GET /results refuses anyone else
+  test("someone not in the game can't join its room, and isn't told its results", async () => {
+    const p2Token = await api.login("player2@test.com");
+    const created = await api.post("/games", { bottleId: BOTTLE_ID, multiplayerType: "MULTI_DEVICE" }, { token: hostToken });
+    const gameId = created.body.id;
+    expect((await api.post("/games/join", { gameCode: created.body.gameCode }, { token: p2Token })).status).toBe(200);
+    const host = await connectSocket(server.url, hostToken);
+    const outsider = await connectSocket(server.url, await api.login((await createUser({ name: "Nosy Outsider" })).email));
+    sockets.push(host, outsider);
+    await emitAck(host, "game:join", { gameId });
+    const outsiderTold = record(outsider, "game:ended");
+
+    expect(await outsider.timeout(10000).emitWithAck("game:join", { gameId })).toEqual({ success: false, error: expect.any(String) });
+
+    expect((await api.post(`/games/${gameId}/start`, undefined, { token: hostToken })).status).toBe(200);
+    const ended = nextEvent(host, "game:ended");
+    expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(200);
+    await ended;
+    await outsider.timeout(10000).emitWithAck("game:ping", { gameId }); // anything sent to it before has arrived
+    expect(outsiderTold).toEqual([]);
+  });
+
+  // A socket can still be in the room of a game its user is no longer in
+  test("a socket in the room whose user is no longer in the game is told the game ended, with no results", async () => {
+    const p3Token = await api.login("player3@test.com");
+    const created = await api.post("/games", { bottleId: BOTTLE_ID, multiplayerType: "MULTI_DEVICE" }, { token: hostToken });
+    const gameId = created.body.id;
+    for (const token of [await api.login("player2@test.com"), p3Token]) {
+      expect((await api.post("/games/join", { gameCode: created.body.gameCode }, { token })).status).toBe(200);
+    }
+    const host = await connectSocket(server.url, hostToken);
+    const gone = await connectSocket(server.url, p3Token);
+    sockets.push(host, gone);
+    await emitAck(host, "game:join", { gameId });
+    await emitAck(gone, "game:join", { gameId });
+    await prisma.gamePlayer.deleteMany({ where: { gameId, user: { email: "player3@test.com" } } });
+    const goneTold = nextEvent(gone, "game:ended");
+
+    expect((await api.post(`/games/${gameId}/start`, undefined, { token: hostToken })).status).toBe(200);
+    expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(200);
+
+    expect(await goneTold).toEqual({ gameId, reason: "HOST_ENDED", results: null });
   });
 });

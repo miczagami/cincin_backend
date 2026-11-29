@@ -184,6 +184,25 @@ test.each([
   expect(message).toContain("[Filtered]");
 });
 
+// Command-line options and keys that start with a digit, as a failed command or a provider writes them
+test.each([
+  ["--password=hunter2", ["hunter2"]],
+  ["-password=hunter2", ["hunter2"]],
+  ["pg_dump --password=hunter2 failed", ["hunter2"]],
+  ["--token=abc123", ["abc123"]],
+  ["--api-key=abc123", ["abc123"]],
+  ["--name=Jane Doe", ["Jane", "Doe"]],
+  ["--card-number=4242 4242", ["4242"]],
+  ["[--pin=1234]", ["1234"]],
+  ["2fa_secret=abc123", ["abc123"]],
+  ["3ds_token=tok_abc", ["tok_abc"]],
+])("scrubbing removes the value in %s", (text, secrets) => {
+  const { message } = scrubEvent({ message: text });
+
+  for (const secret of secrets) expect(message).not.toContain(secret);
+  expect(message).toContain("[Filtered]");
+});
+
 // Phone, account and PIN keys as they are spelled in the wild, in text and under object keys. A key
 // written as two words apart is read as one ("Phone number" is phonenumber).
 const SPELLINGS = [
@@ -341,6 +360,8 @@ test.each([
   ["a card number", "cardNumber=[Filtered]"],
   ["a number straight after its key", "account number [Filtered] with no separator"],
   ["a key of two words", "Phone number: [Filtered]"],
+  ["a command-line option", "pg_dump --password=[Filtered]"],
+  ["a key that starts with a digit", "2fa_secret=[Filtered]"],
 ])("scrubbing again keeps the marker left for %s", (_kind, text) => {
   expect(scrubEvent({ message: text }).message).toBe(text);
 });
@@ -404,6 +425,11 @@ test.each([
   ["many numbers that could follow a key with no separator", "phone 1 ".repeat(LONG / 8)],
   ["a long run of spaces after a word", "phone" + " ".repeat(LONG) + "x"],
   ["many hyphen-joined words before a separator", "a-".repeat(LONG / 2) + "key=1"],
+  ["a long run of dashes", "-".repeat(LONG) + "x"],
+  ["a long run of dashes before a key", "-".repeat(LONG) + "password=hunter2"],
+  ["a long run of digits", "1".repeat(LONG) + " x"],
+  ["many dashed options that aren't sensitive", "--x ".repeat(LONG / 4)],
+  ["many keys that start with a digit", "2x: ".repeat(LONG / 4)],
 ])("scrubbing %s finishes well under a second", (_shape, text) => {
   const started = Date.now();
   scrubEvent({ message: text });

@@ -111,12 +111,13 @@ const TEXT_PATTERNS = [
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const MARKER = `(?:${[FILTERED, ...TEXT_PATTERNS.map(([, replacement]) => replacement)].map(escapeRegExp).join("|")})`;
 
-// Keys inside text: JSON, JS object literals (Prisma echoes its arguments) and key=value. A key is a
-// word, or two words apart ("Phone number", "account  no"), joined with "_" or "-" as it likes, then
-// ":" or "=". It starts only where a run of word characters and "-" starts, so a long run is read
-// once, not once from every position in it. A number can also follow a phone, card or bank number
-// key straight after a space ("account number 12 3456").
-const KEY_IN_TEXT = new RegExp(String.raw`(["']?)(?<![\w-])([A-Za-z_][\w-]*)(?:[ \t]+([A-Za-z_][\w-]*))?\1` +
+// Keys inside text: JSON, JS object literals (Prisma echoes its arguments), key=value and
+// command-line options ("--password=..."). A key is a word, which can start with a digit
+// ("2fa_secret"), or two words apart ("Phone number", "account  no"), joined with "_" or "-" as it
+// likes, then ":" or "=". It starts only where a run of word characters and "-" starts, after any
+// "-" that start the run, so a long run is read once, not once from every position in it. A number
+// can also follow a phone, card or bank number key straight after a space ("account number 12 3456").
+const KEY_IN_TEXT = new RegExp(String.raw`(["']?)(?<![\w-])-*(\w[\w-]*)(?:[ \t]+([A-Za-z_][\w-]*))?\1` +
   String.raw`(?:\s*[:=](?!\s*(?:Bearer\s+)?${MARKER})\s*|([ \t]+)(?=\+?\d))`, "g");
 // The keys a written key can be: the two words as one, or the last word alone ("failed name=..."),
 // and that word from one of its last few "-" on ("x-api-key" is apikey too). A fixed few, so a

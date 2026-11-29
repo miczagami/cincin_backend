@@ -548,6 +548,22 @@ async function getPendingGames(clubId, adminUserId) {
 // ═══════════════════════════════════════════
 
 /**
+ * The games that count towards a season: the club's approved, finished games that ended
+ * within the season. The standings and every award read the same games.
+ */
+function seasonGamesWhere(clubId, season) {
+  return {
+    cellarClubId: clubId,
+    clubApprovalStatus: "APPROVED",
+    status: "COMPLETED",
+    endedAt: {
+      gte: season.startDate,
+      ...(season.endDate ? { lte: season.endDate } : {}),
+    },
+  };
+}
+
+/**
  * Calculate the cumulative season leaderboard.
  * Sum of scores across all APPROVED games for the active season.
  */
@@ -557,15 +573,7 @@ async function getSeasonLeaderboard(clubId, seasonId) {
 
   // Get all approved games for this club within the season date range
   const approvedGames = await prisma.game.findMany({
-    where: {
-      cellarClubId: clubId,
-      clubApprovalStatus: "APPROVED",
-      status: "COMPLETED",
-      endedAt: {
-        gte: season.startDate,
-        ...(season.endDate ? { lte: season.endDate } : {}),
-      },
-    },
+    where: seasonGamesWhere(clubId, season),
     include: {
       players: {
         include: { user: { select: { id: true, displayName: true, avatarUrl: true } } },
@@ -622,7 +630,7 @@ async function endSeason(clubId, seasonId, adminUserId) {
   }
 
   const leaderboard = await getSeasonLeaderboard(clubId, seasonId);
-  const awards = await calculateAwards(clubId, seasonId, leaderboard); // Phase 4: now async
+  const awards = await calculateAwards(clubId, season, leaderboard); // Phase 4: now async
 
   await prisma.season.update({
     where: { id: seasonId },
@@ -669,18 +677,9 @@ const STEADY_PALATE_MIN_GAMES = 3;
  * player with the higher average, then by name, so it never depends on how many games anyone
  * played. Returns null when nobody has played enough games.
  */
-async function findSteadiestPlayer(clubId, seasonId, leaderboard) {
-  const season = await prisma.season.findUnique({ where: { id: seasonId } });
+async function findSteadiestPlayer(clubId, season, leaderboard) {
   const approvedGames = await prisma.game.findMany({
-    where: {
-      cellarClubId: clubId,
-      clubApprovalStatus: "APPROVED",
-      status: "COMPLETED",
-      endedAt: {
-        gte: season.startDate,
-        ...(season.endDate ? { lte: season.endDate } : {}),
-      },
-    },
+    where: seasonGamesWhere(clubId, season),
     select: { players: { select: { userId: true, totalScore: true } } },
   });
 
@@ -726,7 +725,7 @@ async function findSteadiestPlayer(clubId, seasonId, leaderboard) {
  *   - Most Improved (score progression: 2nd-half avg − 1st-half avg)
  *   - Precision King (most specific variant bonuses across approved games)
  */
-async function calculateAwards(clubId, seasonId, leaderboard) {
+async function calculateAwards(clubId, season, leaderboard) {
   if (leaderboard.length === 0) return {};
 
   const awards = {};
@@ -752,7 +751,7 @@ async function calculateAwards(clubId, seasonId, leaderboard) {
 
   // Steady Palate — most consistent scores (it doesn't count how much anyone played)
   try {
-    const steadiest = await findSteadiestPlayer(clubId, seasonId, leaderboard);
+    const steadiest = await findSteadiestPlayer(clubId, season, leaderboard);
     if (steadiest) awards.steadyPalate = steadiest;
   } catch (err) {
     console.error("[CellarClub] Steady Palate calculation failed:", err.message);
@@ -761,17 +760,8 @@ async function calculateAwards(clubId, seasonId, leaderboard) {
   // ── Phase 4: Most Improved ──
   // Compares first-half vs second-half average scores across season games
   try {
-    const season = await prisma.season.findUnique({ where: { id: seasonId } });
     const approvedGames = await prisma.game.findMany({
-      where: {
-        cellarClubId: clubId,
-        clubApprovalStatus: "APPROVED",
-        status: "COMPLETED",
-        endedAt: {
-          gte: season.startDate,
-          ...(season.endDate ? { lte: season.endDate } : {}),
-        },
-      },
+      where: seasonGamesWhere(clubId, season),
       orderBy: { endedAt: "asc" },
       include: {
         players: { select: { userId: true, totalScore: true } },
@@ -825,23 +815,12 @@ async function calculateAwards(clubId, seasonId, leaderboard) {
   // ── Phase 4: Precision King ──
   // Player with the most specific variant bonuses (isSpecific=true correct guesses)
   try {
-    const season = await prisma.season.findUnique({ where: { id: seasonId } });
     const specificGuessAgg = await prisma.guess.groupBy({
       by: ["gamePlayerId"],
       where: {
         isSpecific: true,
         pointsAwarded: { gt: 0 },
-        round: {
-          game: {
-            cellarClubId: clubId,
-            clubApprovalStatus: "APPROVED",
-            status: "COMPLETED",
-            endedAt: {
-              gte: season.startDate,
-              ...(season.endDate ? { lte: season.endDate } : {}),
-            },
-          },
-        },
+        round: { game: seasonGamesWhere(clubId, season) },
       },
       _count: { id: true },
       orderBy: { _count: { id: "desc" } },

@@ -113,6 +113,8 @@ const isSensitiveKey = (key, { names = true, held = true, end = true } = {}) => 
   return (held && (holdsSensitive(k) || (names && holdsName(k)))) || (end && CODE_OR_KEY.test(singular(k)));
 };
 
+// A shape can start straight after a digit, where another shape (a phone number) can end, so a shape
+// gone leaves no shape after it whole for a second scrub to find ("0412345678eyJ...", "...678+61 ...")
 const TEXT_PATTERNS = [
   // The lookbehind starts a match only where an address can start, so a long run of word
   // characters is read once, not once from every position in it. It reads the text as it was,
@@ -120,17 +122,17 @@ const TEXT_PATTERNS = [
   // its own: the match goes on to the end of the run instead, up to its last ".tld". That tail
   // can't fail, so it reads the run once.
   [/(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}(?:[A-Z0-9._%+@-]*\.[A-Z]{2,})?/gi, "[email]"],
-  // JWTs: our access tokens, Onfido SDK tokens. The first part stops before a "-eyJ", where the
-  // next token can start, so no part is read again from each start inside it.
-  [/\beyJ(?:\w|-(?!eyJ))+\.[\w-]+\.[\w-]+/g, "[token]"],
-  [/\b(?:sk|rk|pk)_(?:live|test)_\w+/g, "[stripe key]"],
-  [/\bwhsec_\w+/g, "[stripe key]"],
+  // JWTs: our access tokens, Onfido SDK tokens. The first part stops before a "eyJ" after a "-" or a
+  // digit, where the next token can start, so no part is read again from each start inside it.
+  [/(?<![A-Za-z_])eyJ(?:[A-Za-z_]|(?:\d|-)(?!eyJ))+\.[\w-]+\.[\w-]+/g, "[token]"],
+  [/(?<![A-Za-z])(?:sk|rk|pk)_(?:live|test)_\w+/g, "[stripe key]"],
+  [/(?<![A-Za-z])whsec_\w+/g, "[stripe key]"],
   // IBANs: two capitals, two digits, then 11 to 30 capitals or digits
-  [/\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/g, "[iban]"],
+  [/(?<![A-Za-z])[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/g, "[iban]"],
   // Phone numbers: a "+" or "0" and then 8 to 12 digits, with single spaces or dashes between them,
   // or an area code in brackets ("(02) 9876 5432"), wherever they are written ("phone0412345678").
-  // Not inside a run of digits, so each digit starts a number at most once.
-  [/(?:(?<![\d+])(?:\+|0)|\(0\d{1,3}\)[ -]?)(?:[ -]?\d){8,12}(?!\d)/g, "[phone]"],
+  // A "0" not inside a run of digits, so each digit starts a number at most once.
+  [/(?:(?<!\+)\+|(?<![\d+])0|\(0\d{1,3}\)[ -]?)(?:[ -]?\d){8,12}(?!\d)/g, "[phone]"],
 ];
 
 // Keys inside text: JSON, JS object literals (Prisma echoes its arguments), key=value and

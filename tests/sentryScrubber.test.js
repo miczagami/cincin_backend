@@ -294,6 +294,17 @@ test.each([
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
+// A key can start straight after a URL-encoded character, as an encoded query string or message writes it
+test.each([
+  ["q=a%26password=hunter2", "q=a%26password=[Filtered]"],
+  ["msg=Reset%20failed%2C%20password=hunter2", "msg=Reset%20failed%2C%20password=[Filtered]"],
+  ["error=Invalid%20password: hunter2", "error=Invalid%20password: [Filtered]"],
+  ["GET /cb?next=%2Flogin%3Fpassword%3Dhunter2", "GET /cb?next=%2Flogin%3Fpassword%3D[Filtered]"],
+  ["a=1%26password%3Dhunter2", "a=1%26password%3D[Filtered]"],
+])("scrubbing removes the value after a key straight after a URL-encoded character in %s", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
 // A key in a dotted path is sensitive when any part of the path is ("card.number"), and a key can
 // start with a digit after a dot ("user.2fa_secret")
 test.each([
@@ -895,6 +906,7 @@ test.each([
   ["a quoted key with a long run of encoded indexes, never closed", (n) => '"phone' + "%5B0%5D".repeat(n / 7)],
   ["many brackets never closed", (n) => "a[ b ".repeat(n / 5)],
   ["many encoded brackets never closed", (n) => "a%5Bb%20".repeat(n / 8)],
+  ["many keys straight after encoded characters, none sensitive", (n) => "x%26a=1".repeat(n / 7)],
   ["a long run of blank lines after a value", (n) => "password: x" + "\n".repeat(n) + "y"],
   ["many values, each with a blank line and then a line after it", (n) => "name: a\n\nb\n".repeat(n / 12)],
   ["many empty values, each with blank lines after it", (n) => "name:\n \n\n".repeat(n / 10)],

@@ -139,8 +139,9 @@ const TEXT_PATTERNS = [
 // "Password (old)", "Guest name already taken"), or in quotes any number of words ("Bank Account
 // Number"), or in brackets ("[password]="), joined with "_" or "-" as it likes, then ":", "=", "=>",
 // "->" or a parting word ("is", "was", "on"). It starts only where a run of word characters and "-"
-// starts (not straight after a "%"), after any "-" that start the run, so a long run is read once,
-// not once from every position in it, and a quoted key is read only from its quote. A number can
+// starts, or straight after a URL-encoded character ("a%26password="), not inside one ("%2Fx"), after
+// any "-" that start the run, so a long run is read once, not once from every position in it, and a
+// quoted key is read only from its quote. A number can
 // also follow a phone, card or bank number key straight after a space ("account number 12 3456").
 const KEY_WORD = String.raw`\w[\w-]*`;
 // A word that parts a key from its value ("pin was 1234", "phone is 0412") is not a key's word, nor
@@ -169,7 +170,7 @@ const QUOTE = String.raw`\\?["'\`]`;
 // isn't sensitive ('Unknown arg: "name": ...') is read from its own quote
 const KEY_IN_TEXT = new RegExp(
   String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_WORD})*)(${QUOTED_INDEX})\1|\[-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})\]|` +
-  String.raw`(?<![\w%-])(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +
+  String.raw`(?:(?<=%[\dA-Fa-f]{2})|(?<![\w%-]))(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +
   String.raw`(?:${SEPARATOR}[^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+)(?=${NUMBER_STARTS}))`, "g");
 /**
  * The keys a key written in text can be: its words run together ("payment method details", and so

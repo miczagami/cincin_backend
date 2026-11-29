@@ -315,11 +315,22 @@ test.each([
   "Email delivery: failed",
   "Token refresh: 401",
   "Address lookup: no results",
+  "Card declined: insufficient funds",
   "card game: poker",
   "card type: visa",
   "dob check: passed",
 ])("scrubbing keeps %s", (text) => {
   expect(scrubEvent({ message: text }).message).toBe(text);
+});
+
+// The keys of two words the app's scrubber knows, each read as one key
+test.each([
+  "phone number", "cell number", "cell no", "tel number", "tel no", "card number", "account number", "sort code",
+  "routing number", "birth date", "api key", "pin code", "pin no", "pin number", "mobile no", "mobile number",
+  "account no", "acct no", "otp code", "player name", "guest name", "host name", "account name", "member name",
+  "player names", "guest names",
+])("scrubbing removes the value after the key of two words %s", (key) => {
+  expect(scrubEvent({ message: `lookup failed: ${key}: X7Q9` }).message).toBe(`lookup failed: ${key}: [Filtered]`);
 });
 
 // Read as its second word, a key of two words is a name, so the name's value runs to its delimiter

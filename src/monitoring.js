@@ -73,8 +73,10 @@ const byWords = (forms, spellings = []) => ({
 // name does. A PIN and an account are told by their words, so a "spin", a "pinot" and an
 // "accountType" stay.
 const PHONE_KEYS = [
-  byWords(["phone", "phone no", "phone number", "telephone", "telephone number", "tel", "tel no", "tel number"],
-    ["contactnumber", "mobilephone", "cellphone", "homephone", "contactphone"]),
+  byWords([
+    "phone", "phone no", "phone number", "telephone", "telephone number", "tel", "tel no", "tel number",
+    "cell no", "cell number",
+  ], ["contactnumber", "mobilephone", "cellphone", "homephone", "contactphone"]),
   byWords(["mobile", "mobile no", "mobile number"], ["contactmobile"]),
 ];
 const CARD_AND_BANK_KEYS = [

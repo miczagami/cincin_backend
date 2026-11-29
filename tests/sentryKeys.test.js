@@ -89,3 +89,60 @@ test.each([
 ])("scrubbing keeps %s", (text) => {
   expect(scrub(text)).toBe(text);
 });
+
+// With nothing between them, a word after a secret's key that has a digit in it or is six letters or
+// more starts its value, as a capitalised word or a quote after a name's key does: to the end of
+// the line
+test.each([
+  ["a token after invalid", "invalid token abc123def", ["abc123def"]],
+  ["a token before a word", "token abc123def expired", ["abc123def"]],
+  ["a token of two words", "access_token abc123 def456", ["abc123", "def456"]],
+  ["an API key", "apiKey abc123def rejected", ["abc123def"]],
+  ["an API key written with a dash", "api-key abc123def456", ["abc123def456"]],
+  ["a secret", "secret abc123def", ["abc123def"]],
+  ["a password", "password hunter2", ["hunter2"]],
+  ["a password after an option's dashes", "--password hunter2", ["hunter2"]],
+  ["a password after a word", "with password hunter2", ["hunter2"]],
+  ["a password in a sentence", "Wrong password hunter2 for this account", ["hunter2"]],
+  ["a token after a header's name", "X-Firebase-Token abc123def", ["abc123def"]],
+  ["a refresh token", "refresh_token abc123def", ["abc123def"]],
+  ["a token holding a colon", "token fcm_abc123:APA91bHk8sLm0pQr", ["fcm_abc123", "APA91"]],
+  ["a long password with no digit", "password correcthorsebattery", ["correcthorse"]],
+  ["a name", "name Jane Citizen", ["Jane", "Citizen"]],
+  ["a first name", "Name Jane", ["Jane"]],
+  ["a name among its key's words before a separator", "Guest name Jane: already taken", ["Jane"]],
+  ["a quoted password", 'password "hunter2"', ["hunter2"]],
+  ["a name after words", "lookup failed for guest name Jane Citizen today", ["Jane", "Citizen"]],
+  ["a quoted name", 'Invalid name "Jane Citizen"', ["Jane", "Citizen"]],
+  ["a quoted name before words", 'Display name "Jane Citizen" already taken', ["Jane", "Citizen"]],
+  ["a name in brackets", "Guest name (Jane Citizen) is already taken", ["Jane", "Citizen"]],
+  ["a secret's value among its key's words, on the line after", "pass word1:\nhunter2", ["hunter2"]],
+  ["who is signed in", "signed in as Jane Citizen", ["Jane", "Citizen"]],
+])("scrubbing removes %s written straight after its key", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+// A code written straight on to its key, or before the words that say what it is
+test.each([
+  ["a one-time code in capitals", "OTP482913", ["482913"]],
+  ["a PIN in capitals", "PIN1234", ["1234"]],
+  ["a one-time code", "otp482913", ["482913"]],
+  ["a code", "code482913", ["482913"]],
+  ["a code before what it is", "482913 is your verification code", ["482913"]],
+])("scrubbing removes %s", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+test.each([
+  "token expired", "password reset failed", "name taken", "Token refreshed for user-7f3a", "Invalid password length",
+  "the name of the game",
+])("scrubbing keeps %s", (text) => {
+  expect(scrub(text)).toBe(text);
+});
+
+// A value filtered after a key with no separator reads the same scrubbed again
+test.each(["secret key1 +61 412 345 678", "otp code 1990-05-14", "pin 4242 4242 4242 4242"])("scrubbing %s again leaves it as once", (text) => {
+  const once = scrub(text);
+  expect(once).toContain("[Filtered]");
+  expect(scrub(once)).toBe(once);
+});

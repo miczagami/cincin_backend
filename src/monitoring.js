@@ -118,7 +118,14 @@ const NOT_KEYS = new Set([
 
 const normaliseKey = (key) => key.toLowerCase().replace(/[-_\s]/g, "");
 // A key without a plural "s" or a number at its end
-const singular = (k) => k.replace(/(?:s|\d+)$/, "");
+// (read back from its end: a pattern anchored to the end would read a long run of digits once from
+// each of them)
+function singular(k) {
+  if (k.endsWith("s")) return k.slice(0, -1);
+  let end = k.length;
+  while (end > 0 && k[end - 1] >= "0" && k[end - 1] <= "9") end -= 1;
+  return k.slice(0, end);
+}
 // Words as one test of a key run together: a key with many of them is read once
 const holdsOneOf = (words, whole) => {
   const pattern = new RegExp(words.join("|"));
@@ -230,6 +237,12 @@ const TEXT_PATTERNS = [
   // end of the line
   [/\b([Nn]amed[ \t]+)\S[^\r\n]*/g, `$1${FILTERED}`],
   [/\b([Aa]\/[Cc](?:[ \t]*(?:[:#=]|no\.?))?[ \t]*)\d[^\r\n]*/g, `$1${FILTERED}`],
+  // Who is signed in ("signed in as Jane Citizen"), to the end of the line
+  [/\b([Ss]igned (?:in |up )?as[ \t]+)\S[^\r\n]*/g, `$1${FILTERED}`],
+  // A code written straight on to its key ("OTP482913", "pin1234"), or before the words that say what
+  // it is ("482913 is your verification code")
+  [/(?<![A-Za-z])(otp|pin|code|cvc|cvv)\d{3,}/gi, `$1${FILTERED}`],
+  [/(?<![\w.])\d{4,8}(?=[ \t]+is[ \t]+your[ \t]+(?:[\w-]+[ \t]+){0,2}(?:code|otp|pin|passcode|password)\b)/gi, FILTERED],
 ];
 
 // Keys inside text: JSON, JS object literals (Prisma echoes its arguments), key=value and
@@ -268,9 +281,9 @@ const IN_BRACKETS = String.raw`\[[^\][\r\n]{0,64}\]|%5[Bb](?:[^\r\n%[\]]|%2[\dA-
 const INDEX = String.raw`(?:${IN_BRACKETS}|\.\d+|\*|\([\w ,-]{0,32}\))*`;
 // In quotes, a dotted path is one key ('"card.number"')
 const QUOTED_INDEX = String.raw`(?:${IN_BRACKETS}|\.[\w-]+)*`;
-// How a number after a key with no separator starts (numberAfter), or a phone number or IBAN
-// already gone by its shape
-const NUMBER_STARTS = String.raw`[+(]?\d|[A-Za-z]{2}\d{2}|\[(?:phone|iban|card|date)\]`;
+// How a number after a key with no separator starts (numberAfter), or a phone, card or IBAN number or
+// a date already gone by its shape, or a value already filtered, so a text scrubbed again reads as it did
+const NUMBER_STARTS = String.raw`[+(]?\d|[A-Za-z]{2}\d{2}|\[(?:phone|iban|card|date|Filtered)\]`;
 // A quote: ", ' or `, or one escaped with a backslash, as JSON inside a string writes it
 const QUOTE = String.raw`\\?["'\`]`;
 // The value's opening quote is not read with the key, so a quoted key straight after a key that
@@ -278,7 +291,7 @@ const QUOTE = String.raw`\\?["'\`]`;
 const KEY_IN_TEXT = new RegExp(
   String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_QUOTED_WORD})*)(${QUOTED_INDEX})\1|[[(]-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})[\])]|` +
   String.raw`(?:(?<=%[\dA-Fa-f]{2})|(?<![\w%-]))(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +
-  String.raw`(?:${SEPARATOR}[^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+)(?=${NUMBER_STARTS}))`, "g");
+  String.raw`(?:${SEPARATOR}[^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+(?=\S)|[ \t]*(?=[\r\n]|$)))`, "g");
 /**
  * The keys a key written in text can be: its words run together ("payment method details", and so
  * any two side by side, as "sort code" or "cell no", since a key is sensitive by the words it
@@ -346,6 +359,11 @@ const PHONE_END = endsInOneOf([...PHONE_WORDS, ...WHOLE_PHONE_KEYS]);
 // A date straight after an expiry or a date of birth word is its value ("card expires 12/2029")
 const NUMBER_END = endsInOneOf([...NUMBERED_WORDS, ...WHOLE_NUMBERED_KEYS, ...WHOLE_DATE_KEYS, "expiry", "expire", "expiration", "dob", "birth", "birthday", "birthdate"]);
 const PHONE_NUMBER_AFTER_KEY = /(?:\[phone\]|\+\d|\(?0|\d(?:[ -]?\d){5})[^\r\n]*/y;
+const NUMBER_START = new RegExp(NUMBER_STARTS, "y");
+const startsNumber = (text, at) => {
+  NUMBER_START.lastIndex = at;
+  return NUMBER_START.test(text);
+};
 const NUMBER_AFTER_KEY = new RegExp(String.raw`(?:${NUMBER_STARTS})[^\r\n]*`, "y");
 function numberAfter(lastTwoWords, whole) {
   if (ONLY_WHOLE_PHONE_KEYS.includes(normaliseKey(whole))) return NUMBER_AFTER_KEY;
@@ -362,14 +380,70 @@ function numberAfter(lastTwoWords, whole) {
 const KEY_GOES_ON = new RegExp(
   String.raw`(?<rest>(?:${NUMBER_STARTS})[\w-]*(?:${NEXT_WORD}){0,3}${INDEX}${SEPARATOR}[^\S\r\n]*(?:${QUOTE})?)[^\r\n]*`, "y");
 
-// How the value after a written key is read, or null when the key isn't sensitive: to the end of
-// its line, or with no separator, as a number after the key, or past the rest of the key
-function valueReader({ keys, whole, lastTwoWords }, { noSeparator }) {
-  const sensitive = keys.some((key) => isSensitiveKey(key, { end: false, whole: false })) ||
-    isSensitiveKey(lastTwoWords, { held: false, whole: false }) || isSensitiveKey(whole, { held: false, end: false });
-  if (!sensitive) return null;
-  return noSeparator ? numberAfter(lastTwoWords, whole) ?? KEY_GOES_ON : TO_LINE_END;
+// Words a secret's value can follow with nothing between them ("password hunter2", "token abc123")
+const holdsSecret = holdsOneOf(["token", "secret", "password", "passwd", "pwd", "passcode", "credential", "apikey", "jwt"],
+  ["pass", "pw", "sid", "session"]);
+// Words after a secret's key that say what happened to it, not what it is ("token expired")
+const SAYS_WHAT_HAPPENED = String.raw`(?:expired|invalid|missing|required|revoked|rejected|refreshed|mismatch|incorrect|` +
+  String.raw`changed|updated|verified|created|deleted|provided|accepted|generated|unavailable|malformed|length|policy|` +
+  String.raw`strength|format)(?![\w-])`;
+// A secret's value with nothing between it and its key: a quote or a bracket, or a word with a digit
+// in it or of six letters or more, but for one that says what happened to the secret, and the rest
+// of the line after it
+const SECRET_VALUE_START = String.raw`(?:["'(]|(?!${SAYS_WHAT_HAPPENED})(?:[^\s"'(]*\d|[^\s"'(]{6}))`;
+const SECRET_AFTER_KEY = new RegExp(String.raw`${SECRET_VALUE_START}[^\r\n]*`, "iy");
+const SECRET_WORD = new RegExp(String.raw`^${SECRET_VALUE_START}`, "i");
+// A name's: a quote or a bracket, or a capitalised word ("name Jane Citizen", "Name Jane")
+const NAME_AFTER_KEY = /["'(A-Z][^\r\n]*/y;
+
+const isSensitiveWritten = ({ keys, whole, lastTwoWords }) =>
+  keys.some((key) => isSensitiveKey(key, { end: false, whole: false })) ||
+  isSensitiveKey(lastTwoWords, { held: false, whole: false }) || isSensitiveKey(whole, { held: false, end: false });
+
+/**
+ * Where the value after a sensitive key written in text is: { at, lineEnd }, where it starts and
+ * where its line's part of it ends, or null. `keyEnd`: where the key and any separator end;
+ * `writtenAt`: where its words start. After a separator the value runs to the end of the line, or
+ * starts among the key's words, after a secret's or a name's ("Guest name (Jane Citizen) is taken").
+ * With none, it is a number after the key (numberAfter), or what the key goes on to (KEY_GOES_ON),
+ * or the word after the key's last word that is a secret's or a name's (SECRET_AFTER_KEY,
+ * NAME_AFTER_KEY): the key's words can have run on into the value ("name Jane Citizen").
+ */
+function valueSpan(text, written, { noSeparator, writtenAt, keyEnd }) {
+  const words = [...written.whole.matchAll(/\S+/g)];
+  const read = (reader, at) => {
+    reader.lastIndex = at;
+    const value = reader.exec(text);
+    return value && { at: at + (value.groups?.rest.length ?? 0), lineEnd: at + value[0].length };
+  };
+  const afterWord = wordValue(text, words, { writtenAt, keyEnd }, read);
+  if (!noSeparator) return (afterWord?.inKey && afterWord) || read(TO_LINE_END, keyEnd) || { at: keyEnd, lineEnd: keyEnd };
+  for (const reader of [numberAfter(written.lastTwoWords, written.whole), KEY_GOES_ON]) {
+    const value = reader && read(reader, keyEnd);
+    if (value) return value;
+  }
+  return afterWord;
 }
+// The value after the key's last word that is a secret's or a name's, as `read` reads it. The key's
+// words can have run on into it, as they can before a separator too ("token fcm_abc:..."): then its
+// line is read from the key's end, as any value's (`from`).
+function wordValue(text, words, { writtenAt, keyEnd }, read) {
+  for (let i = words.length - 1; i >= 0; i -= 1) {
+    const k = normaliseKey(words[i][0]);
+    const secret = holdsSecret(k);
+    if (!secret && !(holdsName(k) && !NOT_KEYS.has(singular(k)))) continue;
+    if (i === words.length - 1) return read(secret ? SECRET_AFTER_KEY : NAME_AFTER_KEY, keyEnd);
+    const next = words[i + 1][0];
+    // A number a separator follows is the key's index ("password 2: ..."), not its value
+    const startsValue = /^["'(]/.test(next) || (secret ? !/^#?\d+$/.test(next) && SECRET_WORD.test(next) : /^[A-Z]/.test(next));
+    return startsValue ? { at: writtenAt + words[i + 1].index, from: keyEnd, lineEnd: lineEndOf(text, keyEnd), inKey: true } : null;
+  }
+  return null;
+}
+const lineEndOf = (text, at) => {
+  TO_LINE_END.lastIndex = at;
+  return TO_LINE_END.exec(text) ? TO_LINE_END.lastIndex : at;
+};
 
 // The path a key after a dot is in ("card." of "card.number", "cards[0]." of "cards[0].number"): its
 // parts are keys of it too. Read back a fixed way at most, so each key reads a fixed amount.
@@ -392,17 +466,24 @@ function scrubText(original) {
   KEY_IN_TEXT.lastIndex = 0;
   for (let key = KEY_IN_TEXT.exec(text); key; key = KEY_IN_TEXT.exec(text)) {
     const [match, , quotedKey, quotedIndex, keyInBrackets, bareKey, bareIndex, openingQuote, noSeparator] = key;
-    const written = quotedKey ?? keyInBrackets ?? bareKey;
-    const reader = valueReader(keysWritten(written, `${parentPath(text, key.index)}${quotedIndex ?? bareIndex ?? ""}`), {
-      noSeparator: noSeparator !== undefined,
-    });
-    if (!reader) continue;
+    const written = keysWritten(quotedKey ?? keyInBrackets ?? bareKey, `${parentPath(text, key.index)}${quotedIndex ?? bareIndex ?? ""}`);
+    // A key in brackets is one only with a separator or a number after it, so a marker ("[token] ...")
+    // isn't one
     const keyEnd = key.index + match.length + (openingQuote?.length ?? 0);
-    reader.lastIndex = keyEnd;
-    const value = reader.exec(text);
-    const valueAt = keyEnd + (value?.groups?.rest.length ?? 0);
-    const end = valueEnd(text, valueAt, keyEnd + (value?.[0].length ?? 0));
-    if (end === valueAt) continue;
+    const keyed = keyInBrackets === undefined || noSeparator === undefined || startsNumber(text, keyEnd);
+    const span = keyed && isSensitiveWritten(written) && valueSpan(text, written, {
+      noSeparator: noSeparator !== undefined,
+      writtenAt: key.index + match.indexOf(written.whole),
+      keyEnd,
+    });
+    const end = span && valueEnd(text, span.from ?? span.at, span.lineEnd);
+    if (!span || end === span.at) {
+      // A key with no separator and a word after it may have run on into words that start another
+      // key: try from its next word. One with a number after it is not sensitive ("status code 500").
+      if (noSeparator !== undefined && !startsNumber(text, key.index + match.length)) KEY_IN_TEXT.lastIndex = key.index + 1;
+      continue;
+    }
+    const valueAt = span.at;
     out += text.slice(kept, valueAt) + FILTERED;
     kept = end;
     KEY_IN_TEXT.lastIndex = kept;

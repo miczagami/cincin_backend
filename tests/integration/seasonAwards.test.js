@@ -236,6 +236,15 @@ test("season history drops an Iron Stomach key that holds no award", async () =>
   expect(seasons).toEqual([{ champion: winner }, { champion: winner }, { champion: winner }]);
 });
 
+test("season history passes on an awards column that isn't an object as it is", async () => {
+  const club = await clubWithSeason();
+  await endSeasonWithAwards(club, ["ironStomach"]);
+
+  const history = await api.get(`/clubs/${club.clubId}/seasons`, { token: hostToken });
+
+  expect(history.body[0].awards).toEqual(["ironStomach"]);
+});
+
 // ── Characterization: Most Improved and Precision King read the same season games as the standings ──
 
 /** One club game the player played, ending `minutesAgo` minutes ago: approved and finished unless `game` says otherwise. */

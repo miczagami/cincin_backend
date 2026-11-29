@@ -1206,8 +1206,9 @@ async function getResultsByShareToken(shareToken) {
 
 /**
  * Get game history for a user (Section 4.10, Appendix C — Pro only).
+ * With a `status`, only games in that status count towards `limit` and `offset`.
  */
-async function getGameHistory(userId, { limit = 20, offset = 0 } = {}) {
+async function getGameHistory(userId, { limit = 20, offset = 0, status } = {}) {
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: { subscriptionTier: true },
@@ -1218,7 +1219,7 @@ async function getGameHistory(userId, { limit = 20, offset = 0 } = {}) {
   }
 
   const games = await prisma.gamePlayer.findMany({
-    where: { userId },
+    where: { userId, ...(status && { game: { status } }) },
     include: {
       game: {
         include: {

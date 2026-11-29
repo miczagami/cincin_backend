@@ -1,4 +1,5 @@
-const { body, validationResult } = require("express-validator");
+const { body, query, validationResult } = require("express-validator");
+const { GameStatus } = require("@prisma/client");
 
 function validate(req, res, next) {
   const errors = validationResult(req);
@@ -104,6 +105,16 @@ const offlineSyncRules = [
     .isLength({ min: 1, max: 200 }),
 ];
 
+// GET /games/history: optional filter to games in one status (a repeated ?status= is refused too)
+const gameHistoryRules = [
+  query("status")
+    .optional()
+    .not().isArray()
+    .withMessage("Give at most one status")
+    .isIn(Object.values(GameStatus))
+    .withMessage(`Status must be one of ${Object.values(GameStatus).join(", ")}`),
+];
+
 module.exports = {
   validate,
   createGameRules,
@@ -111,4 +122,5 @@ module.exports = {
   submitGuessRules,
   guestPlayerRules,
   offlineSyncRules,
+  gameHistoryRules,
 };

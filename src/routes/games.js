@@ -13,7 +13,7 @@ const gameService = require("../services/gameService");
 const { requireAuth, requireAgeVerified } = require("../middleware/auth");
 const {
   validate, createGameRules, joinGameRules, submitGuessRules,
-  guestPlayerRules, offlineSyncRules,
+  guestPlayerRules, offlineSyncRules, gameHistoryRules,
 } = require("../validators/game");
 
 // ─── Public routes (no auth) ───
@@ -65,11 +65,11 @@ router.post("/join", joinGameRules, validate, async (req, res, next) => {
 });
 
 // GET /api/games/history — game history (Pro only, Phase 2)
-router.get("/history", async (req, res, next) => {
+router.get("/history", gameHistoryRules, validate, async (req, res, next) => {
   try {
     const limit = parseInt(req.query.limit) || 20;
     const offset = parseInt(req.query.offset) || 0;
-    const history = await gameService.getGameHistory(req.user.id, { limit, offset });
+    const history = await gameService.getGameHistory(req.user.id, { limit, offset, status: req.query.status });
     res.json(history);
   } catch (err) { next(err); }
 });

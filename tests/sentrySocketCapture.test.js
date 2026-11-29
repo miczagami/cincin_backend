@@ -1,0 +1,111 @@
+/**
+ * Faults in Socket.io handlers reach Sentry, tagged with the event name. Expected
+ * rejections (a game that isn't there, a player who isn't the host) don't.
+ */
+jest.mock("../src/config/database", () => ({
+  session: { findUnique: jest.fn() },
+  game: { findUnique: jest.fn() },
+  gamePlayer: { findMany: jest.fn(), updateMany: jest.fn() },
+}));
+
+const http = require("http");
+const jwt = require("jsonwebtoken");
+const { io: ioClient } = require("socket.io-client");
+const prisma = require("../src/config/database");
+const config = require("../src/config");
+const { startRecordingSentry } = require("./recordingSentry");
+const { captureConsole } = require("./captureConsole");
+
+const sentry = startRecordingSentry();
+const { initSocketServer } = require("../src/config/socketServer");
+
+const USER = { id: "user-7f3a", displayName: "Jane Doe", subscriptionTier: "FREE", ageVerified: true, deletedAt: null };
+
+let httpServer;
+let io;
+let url;
+beforeAll(async () => {
+  httpServer = http.createServer();
+  io = initSocketServer(httpServer);
+  await new Promise((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+  url = `http://127.0.0.1:${httpServer.address().port}`;
+});
+afterAll(async () => {
+  io.close();
+  await sentry.stop();
+});
+
+let consoleOut;
+let socket;
+beforeEach(async () => {
+  consoleOut = captureConsole();
+  prisma.session.findUnique.mockResolvedValue({ userId: USER.id, expiresAt: new Date(Date.now() + 60000), user: USER });
+  prisma.gamePlayer.findMany.mockResolvedValue([]);
+  const token = jwt.sign({ userId: USER.id, sid: "session-1", type: "access" }, config.jwt.secret);
+  socket = ioClient(url, { auth: { token }, transports: ["websocket"], reconnection: false });
+  await new Promise((resolve, reject) => { socket.once("connect", resolve); socket.once("connect_error", reject); });
+  await sentry.clear();
+});
+afterEach(() => {
+  socket.disconnect();
+  consoleOut.restore();
+  jest.resetAllMocks();
+});
+
+const emit = (event, data) => socket.timeout(2000).emitWithAck(event, data);
+
+test("a fault in a Socket.io handler is reported, tagged with the event and the player's ID", async () => {
+  prisma.game.findUnique.mockRejectedValue(new Error("Connection pool timed out"));
+
+  const ack = await emit("game:join", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: false, error: "Connection pool timed out" });
+  const events = await sentry.events();
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({
+    exception: { values: [{ value: "Connection pool timed out" }] },
+    tags: { ws_event: "game:join" },
+    user: { id: USER.id },
+  });
+});
+
+test("joining a game that isn't there is not reported", async () => {
+  prisma.game.findUnique.mockResolvedValue(null);
+
+  const ack = await emit("game:join", { gameId: "missing" });
+
+  expect(ack).toEqual({ success: false, error: "Game not found" });
+  expect(await sentry.events()).toEqual([]);
+});
+
+test.each([
+  ["IN_PROGRESS", "Game already in progress"],
+  ["COMPLETED", "Game is not joinable"],
+])("joining a game that is %s is not reported", async (status, error) => {
+  prisma.game.findUnique.mockResolvedValue({ id: "game-1", status, players: [], guestPlayers: [] });
+
+  const ack = await emit("game:join", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: false, error });
+  expect(await sentry.events()).toEqual([]);
+});
+
+test("a player who isn't the host ending the game is not reported", async () => {
+  prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: "someone-else" });
+
+  const ack = await emit("game:end", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: false, error: "Only the host can end the game" });
+  expect(await sentry.events()).toEqual([]);
+});
+
+test("a fault while handling a disconnect is reported", async () => {
+  prisma.gamePlayer.findMany.mockRejectedValue(new Error("Connection pool timed out"));
+
+  socket.disconnect();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+
+  const events = await sentry.events();
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({ tags: { ws_event: "disconnect" }, user: { id: USER.id } });
+});

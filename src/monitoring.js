@@ -1,0 +1,167 @@
+/**
+ * Error monitoring (Sentry, EU region, project `cincin-api`).
+ *
+ * src/instrument.js starts the SDK from these options before the app loads (`node --import`).
+ * With SENTRY_DSN unset nothing starts, and every function here is a no-op.
+ */
+const Sentry = require("@sentry/node");
+const { errorStatus } = require("./utils/errorStatus");
+
+/**
+ * SDK options from env, or null when SENTRY_DSN is unset (dev, tests, CI).
+ */
+function sentryOptions(env = process.env) {
+  const dsn = env.SENTRY_DSN?.trim();
+  if (!dsn) return null;
+
+  return {
+    dsn,
+    environment: env.SENTRY_ENVIRONMENT || env.NODE_ENV || "development",
+    // release: the SDK reads SENTRY_RELEASE itself, else a commit SHA from the usual platform variables
+    // Errors and cron check-ins only: no tracesSampleRate, so no spans are recorded or billed
+    dataCollection: {
+      userInfo: false, // no client IP
+      cookies: false,
+      httpBodies: [], // signup/login bodies, base64 scans, Stripe and Onfido webhook payloads
+      urlQueryParams: false, // reset and verification links carry tokens
+      httpHeaders: { request: { allow: ["user-agent", "content-type", "content-length"] }, response: false },
+      stackFrameVariables: false, // locals hold user rows and request objects
+      databaseQueryData: false,
+      genAI: { inputs: false, outputs: false }, // label photos and players' guesses
+    },
+    beforeSend: scrubEvent,
+    integrations: [
+      // The error handler reports faults itself (reportError), with the 4xx rule the API answers by
+      Sentry.expressIntegration({ shouldHandleError: false }),
+      // Report, then stop the process as Node does without Sentry (the SDK's default keeps it running)
+      Sentry.onUnhandledRejectionIntegration({ mode: "strict" }),
+    ],
+  };
+}
+
+// ─── Scrubbing (beforeSend) ───
+// Sentry's server-side scrubbers are the backstop; this keeps personal data from leaving at all.
+
+const FILTERED = "[Filtered]";
+
+// Keys whose values are personal data or secrets, compared lowercase without "_" or "-"
+const SENSITIVE_KEYS = new Set([
+  "email", "displayname", "firstname", "lastname", "fullname", "username",
+  "dob", "dateofbirth", "birthdate", "phone", "address", "addresses",
+  "password", "passwordhash", "authorization", "cookie", "cookies", "setcookie", "signature",
+  "stripesignature", "xsha2signature", "apikey", "secret",
+  // Provider payloads: Onfido applicants, documents and reports; Stripe customers and raw errors
+  "applicant", "applicants", "document", "documents", "report", "reports", "breakdown", "properties",
+  "idnumbers", "raw", "payload", "customeremail", "customername", "customerdetails", "billingdetails",
+  "shipping", "shippingdetails", "receiptemail", "paymentmethoddetails", "card",
+]);
+const SENSITIVE_KEY_SUFFIXES = ["token", "password", "secret"];
+const normaliseKey = (key) => key.toLowerCase().replace(/[-_]/g, "");
+const isSensitiveKey = (key) => {
+  const k = normaliseKey(key);
+  return SENSITIVE_KEYS.has(k) || SENSITIVE_KEY_SUFFIXES.some((suffix) => k.endsWith(suffix));
+};
+
+// The same keys written inside text: JSON, JS object literals (Prisma echoes its arguments) and key=value
+const KEY_IN_TEXT = new RegExp(
+  String.raw`(["']?)\b(email|password\w*|display_?name|first_?name|last_?name|full_?name|user_?name|dob|date_?of_?birth|birth_?date|phone|address|\w*token|\w*secret)\1(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,&}\]]+)`,
+  "gi"
+);
+const TEXT_PATTERNS = [
+  [/[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[email]"],
+  [/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[token]"], // JWTs: our access tokens, Onfido SDK tokens
+  [/\b(?:sk|rk|pk)_(?:live|test)_\w+/g, "[stripe key]"],
+  [/\bwhsec_\w+/g, "[stripe key]"],
+];
+
+function scrubText(text) {
+  let out = text.replace(KEY_IN_TEXT, (_m, quote, key, sep) => `${quote}${key}${quote}${sep}${FILTERED}`);
+  for (const [pattern, replacement] of TEXT_PATTERNS) out = out.replace(pattern, replacement);
+  return out;
+}
+
+function scrubValue(value) {
+  if (typeof value === "string") return scrubText(value);
+  if (Array.isArray(value)) return value.map(scrubValue);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) =>
+      [key, isSensitiveKey(key) ? FILTERED : scrubValue(inner)]));
+  }
+  return value;
+}
+
+const withoutQuery = (url) => (typeof url === "string" ? url.split(/[?#]/)[0] : url);
+const KEPT_REQUEST_HEADERS = new Set(["user-agent", "content-type", "content-length"]);
+
+/**
+ * Remove players' personal data from an event before it is sent. Keeps the user ID, the error,
+ * its stack and the request's method, path and harmless headers.
+ */
+function scrubEvent(event) {
+  if (event.user) event.user = { id: event.user.id };
+
+  if (event.request) {
+    const { method, url, headers } = event.request;
+    event.request = {
+      method,
+      url: withoutQuery(url),
+      headers: headers && Object.fromEntries(Object.entries(headers)
+        .filter(([name]) => KEPT_REQUEST_HEADERS.has(name.toLowerCase()))),
+    };
+  }
+
+  if (event.breadcrumbs) {
+    event.breadcrumbs = event.breadcrumbs
+      .filter((crumb) => crumb.category !== "console")
+      .map((crumb) => (crumb.data?.url ? { ...crumb, data: { ...crumb.data, url: withoutQuery(crumb.data.url) } } : crumb));
+  }
+
+  return scrubValue(event);
+}
+
+// ─── Reporting ───
+
+/**
+ * Report a fault: an error the API answers with a 5xx. Expected client errors (4xx) are skipped.
+ * The player is named by ID only. A no-op while the SDK isn't started.
+ */
+function reportError(err, { userId, tags } = {}) {
+  if (errorStatus(err) < 500) return;
+  Sentry.captureException(err, { user: userId ? { id: userId } : undefined, tags });
+}
+
+// ─── Cron monitors ───
+
+// node-cron runs on the process clock, so the monitor's schedule is read in the same zone
+const processTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/**
+ * Run one scheduled job under its Sentry cron monitor `slug`: checks in "in_progress",
+ * then "ok", or "error" if `run` rejects (the rejection is passed on). The schedule
+ * creates or updates the monitor, so Sentry alerts on a run that is missed or late.
+ * Without the SDK, it just runs the job.
+ */
+function monitorCronJob(slug, schedule, run) {
+  return Sentry.withMonitor(slug, run, {
+    schedule: { type: "crontab", value: schedule },
+    timezone: processTimeZone(),
+  });
+}
+
+// ─── Process ───
+
+/**
+ * Warn when SENTRY_DSN is set but the SDK isn't running: the API was started without
+ * the `--import ./src/instrument.js` preload, so nothing would be reported.
+ */
+function warnIfMonitoringNotStarted(env = process.env) {
+  if (sentryOptions(env) && !Sentry.isInitialized()) {
+    console.warn("[Sentry] SENTRY_DSN is set, but error monitoring isn't running: start the API with " +
+      "`node --import ./src/instrument.js src/server.js` (the Dockerfile's CMD, `npm start`).");
+  }
+}
+
+/** Send what is still queued before the process exits. Resolves within `timeoutMs`. */
+const flushReports = (timeoutMs = 2000) => Sentry.close(timeoutMs);
+
+module.exports = { sentryOptions, scrubEvent, reportError, monitorCronJob, warnIfMonitoringNotStarted, flushReports };

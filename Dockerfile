@@ -20,4 +20,5 @@ USER node
 # The platform sets PORT; 8080 is only the fallback for a plain `docker run`
 ENV PORT=8080
 EXPOSE 8080
-CMD ["node", "src/server.js"]
+# Preload error monitoring (src/instrument.js): the Sentry SDK must start before the app loads
+CMD ["node", "--import", "./src/instrument.js", "src/server.js"]

@@ -20,13 +20,19 @@ function freePort() {
   });
 }
 
-// Records every envelope the SDK sends, as Sentry's ingest endpoint would receive it
-async function startIngest() {
+// Records every envelope the SDK sends, as Sentry's ingest endpoint would receive it. An envelope
+// counts once the ingest has acknowledged it to the SDK; with `acknowledgeAfterMs`, that takes as
+// long, and one whose sender has gone by then (the API exited without waiting) doesn't count.
+async function startIngest({ acknowledgeAfterMs = 0 } = {}) {
   const envelopes = [];
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (chunk) => { body += chunk; });
-    req.on("end", () => { envelopes.push(body); res.end("{}"); });
+    req.on("end", () => setTimeout(() => {
+      if (req.socket.destroyed) return;
+      envelopes.push(body);
+      res.end("{}");
+    }, acknowledgeAfterMs));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const events = () => envelopeItems(envelopes, "event");

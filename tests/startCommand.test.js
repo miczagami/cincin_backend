@@ -40,10 +40,27 @@ describe("with SENTRY_DSN set", () => {
   test("the SDK starts with no warning about how it was loaded", () => {
     expect(api.output()).not.toContain("[Sentry]");
   });
+});
 
-  test("SIGTERM still shuts the API down cleanly, after flushing", async () => {
+describe("SIGTERM straight after a fault", () => {
+  let ingest;
+  let api;
+  beforeAll(async () => {
+    // A slow ingest: the event is still on its way when SIGTERM arrives
+    ingest = await startIngest({ acknowledgeAfterMs: 500 });
+    api = await startApi({ ...NO_DATABASE, SENTRY_DSN: ingest.dsn });
+  }, 20000);
+  afterAll(async () => {
+    await api?.stop();
+    ingest?.close();
+  });
+
+  test("sends the fault's event before the API exits, and exits cleanly", async () => {
+    expect((await login(api.base, CREDENTIALS)).status).toBe(500);
+
     expect(await api.stop()).toBe(0);
     expect(api.output()).toContain("[Server] HTTP server closed");
+    expect(ingest.events()).toHaveLength(1);
   }, 15000);
 });
 

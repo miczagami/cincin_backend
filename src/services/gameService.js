@@ -857,7 +857,7 @@ async function advanceRound(gameId, hostId) {
   // Filter to active players only
   const activePlayers = allPlayers.filter(p => p.status === "ACTIVE");
   if (activePlayers.length === 0) {
-    return endGame(gameId, "ALL_OPTED_OUT");
+    return (await endGameOnce(gameId, "ALL_OPTED_OUT")).game;
   }
 
   if (game.multiplayerType === "PASS_THE_PHONE") {
@@ -900,7 +900,7 @@ async function advanceToNextRound(game, activePlayers) {
 
   // Check max rounds (Section 4.8)
   if (nextRound > game.maxRounds) {
-    return endGame(game.id, "MAX_ROUNDS_REACHED");
+    return (await endGameOnce(game.id, "MAX_ROUNDS_REACHED")).game;
   }
 
   // Check all notes claimed in competitive mode (Section 4.8)
@@ -913,7 +913,7 @@ async function advanceToNextRound(game, activePlayers) {
       where: { isCorrect: true, round: { gameId: game.id } },
     });
     if (claimedRegular + claimedGuest >= totalNotes) {
-      return endGame(game.id, "ALL_NOTES_CLAIMED");
+      return (await endGameOnce(game.id, "ALL_NOTES_CLAIMED")).game;
     }
   }
 
@@ -999,18 +999,12 @@ async function autoSkipTurn(gameId, hostId, { isGuest = false, guestPlayerId = n
 // ═══════════════════════════════════════════
 
 /**
- * End the game with `reason` and resolve to it, with its players and guesses. `userId`, the player
- * whose action ended it, if any, names them on a fault that is reported.
+ * End the game with `reason`. Resolves to { game, endedNow }: the game, with its players and
+ * guesses, and whether this call ended it, so of several ends that ran together, only the one
+ * that ended the game says so. `userId`, the player whose action ended it, if any, names them on a
+ * fault that is reported.
  */
-async function endGame(gameId, reason, { userId } = {}) {
-  return (await completeGame(gameId, reason, { userId })).game;
-}
-
-/**
- * End the game as endGame does. Resolves to { game, endedNow }: endedNow is whether this call ended
- * it, so of several ends that ran together, only the one that ended the game says so.
- */
-async function completeGame(gameId, reason, { userId } = {}) {
+async function endGameOnce(gameId, reason, { userId } = {}) {
   // Only the call that actually completes the game records palate stats
   // (REST and socket paths can both try to end the same game). A game that was played is
   // completed first, so it's known whether this end finished a started game.
@@ -1099,7 +1093,7 @@ async function hostEndGame(gameId, hostId) {
   if (game.hostId !== hostId) throw new AppError("Only the host can end the game", 403);
   if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
 
-  return endGame(gameId, "HOST_ENDED");
+  return (await endGameOnce(gameId, "HOST_ENDED")).game;
 }
 
 /**
@@ -1434,7 +1428,7 @@ async function processOfflineGame(queueId) {
     }
 
     // End the game
-    await endGame(game.id, payload.endReason || "HOST_ENDED");
+    await endGameOnce(game.id, payload.endReason || "HOST_ENDED");
 
     await prisma.offlineSyncQueue.update({
       where: { id: queueId },
@@ -1510,8 +1504,7 @@ module.exports = {
   advanceRound,
   autoSkipTurn,
   hostEndGame,
-  endGame,
-  completeGame,
+  endGameOnce,
   getResults,
   getResultsByShareToken,
   getGameHistory,

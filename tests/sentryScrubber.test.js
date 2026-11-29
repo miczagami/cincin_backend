@@ -243,6 +243,13 @@ const SPELLINGS = [
   ["acct_no", "12 3456 7890"],
   ["acctNumber", "12 3456 7890"],
   ["savingsAccountNo", "12 3456 7890"],
+  ["playerName", "Jane Doe"],
+  ["guestName", "Jane Doe"],
+  ["guestPlayerNames", "Jane Doe"],
+  ["hostName", "Jane Doe"],
+  ["host_name", "Jane Doe"],
+  ["accountName", "Jane Doe"],
+  ["clubAccountName", "Jane Doe"],
 ];
 const lastPart = (value) => value.split(" ").at(-1);
 
@@ -260,7 +267,8 @@ test.each(SPELLINGS)("scrubbing removes a value under the object key %s", (key, 
 
 // Keys that only look like a sensitive one keep their values, in text and under an object key, as
 // the app's own scrubber keeps them
-const KEPT_KEYS = ["mobileApp", "mobile_os", "phoneModel", "cellular", "telemetry", "spin", "spinner", "pinot", "accountType"];
+const KEPT_KEYS = ["mobileApp", "mobile_os", "phoneModel", "cellular", "telemetry", "spin", "spinner", "pinot", "accountType",
+  "fileName", "modelName", "eventName"];
 
 test.each(KEPT_KEYS)("scrubbing keeps a value under %s, in text and under an object key", (key) => {
   expect(scrubEvent({ message: `Render (${key}=on, attempt 2)` }).message).toBe(`Render (${key}=on, attempt 2)`);

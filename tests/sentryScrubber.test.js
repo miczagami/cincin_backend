@@ -149,6 +149,7 @@ test.each([
   ["a single guest or player name", 'guestName: "Dave Grey", player_name=Erin', ["Dave Grey", "Erin"]],
   ["a bearer token after a colon", "Authorization: Bearer abcdef123456", ["abcdef123456"]],
   ["a bearer token after an equals sign", "authorization=Bearer abcdef123456", ["abcdef123456"]],
+  ["a bearer token under a token key", "access_token: Bearer abcdef123456 for user-7f3a", ["abcdef123456"]],
   ["Onfido document numbers", '{"document_numbers":[{"type":"passport","value":"PA1234567"}]}', ["PA1234567"]],
   ["a quoted name holding escaped quotes", 'data: {\n  displayName: "Jane \\"JJ\\" Doe",\n}', ["JJ", "Doe"]],
   ["a single-quoted name holding an escaped quote", "lastName: 'O\\'Brien Smith'", ["Brien", "Smith"]],
@@ -182,6 +183,36 @@ test.each([
 
   for (const secret of secrets) expect(message).not.toContain(secret);
   expect(message).toContain("[Filtered]");
+});
+
+// Where a value in text ends can't be told from the text, so a sensitive key's value is filtered to
+// the end of its line, whatever it holds: a list, a quoted name with more after it, brackets
+test.each([
+  ["a name after a bracketed prefix", "lookup failed: name=[guest] Jane Citizen", "lookup failed: name=[Filtered]"],
+  ["a quoted name with more names after it", 'guestPlayerNames="Jane Citizen", Bob Smith', 'guestPlayerNames="[Filtered]'],
+  ["a list holding a bracket in a quoted value", '{"guestPlayerNames":["Jane ] Citizen","Bob Smith"]}', '{"guestPlayerNames":[Filtered]'],
+  ["a list of quoted names", '"guestPlayerNames":["Jane Citizen","Bob Smith"]', '"guestPlayerNames":[Filtered]'],
+  ["a comma list of names", "guestPlayerNames=Jane Citizen,Bob Smith", "guestPlayerNames=[Filtered]"],
+  ["a comma list in parentheses", "create(guestPlayerNames: Jane Citizen, Bob Smith) failed", "create(guestPlayerNames: [Filtered]"],
+  ["a PIN with a bracketed note after it", "pin=1234 (attempt 2)", "pin=[Filtered]"],
+  ["a name holding brackets", "name=Jane (JC) Citizen", "name=[Filtered]"],
+  ["an object three deep", 'address: { home: { street: { line1: "12 Vine St" } }, city: "Sydney" }', "address: [Filtered]"],
+  ["a list under a token key", 'token: ["abc", "def ghi"]', "token: [Filtered]"],
+  ["a quoted token holding a space", 'token: "abc def"', 'token: "[Filtered]'],
+])("a sensitive key's value in text runs to the end of its line: %s", (_shape, text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
+test.each([
+  ["a newline", "name=Jane Doe\nretrying in 5s", "name=[Filtered]\nretrying in 5s"],
+  ["a carriage return", "name=Jane Doe\r\nretrying in 5s", "name=[Filtered]\r\nretrying in 5s"],
+])("a line after a sensitive key's line, after %s, stays", (_end, text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
+// A token is one word, so a URL's query after it stays
+test("a token written as one word ends there, and the text after it stays", () => {
+  expect(scrubEvent({ message: "GET /games?token=abc123&next=/home failed" }).message).toBe("GET /games?token=[Filtered]&next=/home failed");
 });
 
 // Command-line options and keys that start with a digit, as a failed command or a provider writes them
@@ -340,20 +371,21 @@ test.each([
 
 // Read as its second word, a key of two words is a name, so the name's value runs to its delimiter
 test("a key of two words whose second word is a name filters the whole name", () => {
-  expect(scrubEvent({ message: "session name: Jane Citizen, retrying" }).message).toBe("session name: [Filtered], retrying");
+  expect(scrubEvent({ message: "session name: Jane Citizen, retrying" }).message).toBe("session name: [Filtered]");
 });
 
-// Written with no separator, a number straight after its key is still the number
+// Written with no separator, a number straight after its key is still the number: from it to the end
+// of the line goes
 test.each([
-  ["an account number", "payout failed: account number 12 3456 7890 with no separator", "payout failed: account number [Filtered] with no separator"],
-  ["a phone number", "SMS failed: Mobile Number +61 412 345 678 unreachable", "SMS failed: Mobile Number [Filtered] unreachable"],
-  ["a number after a key of one word", "payout failed: accountNumber 12 3456 7890 now", "payout failed: accountNumber [Filtered] now"],
-  ["a number after phone", "SMS failed: phone 0412 345 678 unreachable", "SMS failed: phone [Filtered] unreachable"],
-  ["a number after tel", "SMS failed: tel +61 412 345 678 unreachable", "SMS failed: tel [Filtered] unreachable"],
-  ["a number after mobile", "SMS failed: Mobile 0412 345 678 unreachable", "SMS failed: Mobile [Filtered] unreachable"],
-  ["a number after mobile phone", "SMS failed: mobile phone 0412 345 678 unreachable", "SMS failed: mobile phone [Filtered] unreachable"],
-  ["a number after mobile no.", "SMS failed: mobile no. 0412 345 678 unreachable", "SMS failed: mobile no. [Filtered] unreachable"],
-])("scrubbing removes %s written straight after its key, and keeps the text after it", (_kind, text, expected) => {
+  ["an account number", "payout failed: account number 12 3456 7890 with no separator", "payout failed: account number [Filtered]"],
+  ["a phone number", "SMS failed: Mobile Number +61 412 345 678 unreachable", "SMS failed: Mobile Number [Filtered]"],
+  ["a number after a key of one word", "payout failed: accountNumber 12 3456 7890 now", "payout failed: accountNumber [Filtered]"],
+  ["a number after phone", "SMS failed: phone 0412 345 678 unreachable", "SMS failed: phone [Filtered]"],
+  ["a number after tel", "SMS failed: tel +61 412 345 678 unreachable", "SMS failed: tel [Filtered]"],
+  ["a number after mobile", "SMS failed: Mobile 0412 345 678 unreachable", "SMS failed: Mobile [Filtered]"],
+  ["a number after mobile phone", "SMS failed: mobile phone 0412 345 678 unreachable", "SMS failed: mobile phone [Filtered]"],
+  ["a number after mobile no.", "SMS failed: mobile no. 0412 345 678 unreachable", "SMS failed: mobile no. [Filtered]"],
+])("scrubbing removes %s written straight after its key, and the rest of its line", (_kind, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
@@ -369,44 +401,48 @@ test.each([
   expect(scrubEvent({ message: text }).message).toBe(text);
 });
 
-// A bare personal value runs to the first delimiter that ends a value in text, not past it
+// A bare personal value runs past any delimiter to the end of its line
 test.each([
-  ["an ampersand", "name=Jane Doe&club=club-77", "name=[Filtered]&club=club-77"],
-  ["a comma", "name=Jane Doe, in club-77", "name=[Filtered], in club-77"],
-  ["a semicolon", "name=Jane Doe; in club-77", "name=[Filtered]; in club-77"],
-  ["a closing brace", "{ name: Jane Doe } in club-77", "{ name: [Filtered]} in club-77"],
-  ["a closing parenthesis", "(name=Jane Doe) in club-77", "(name=[Filtered]) in club-77"],
+  ["an ampersand", "name=Jane Doe&club=club-77", "name=[Filtered]"],
+  ["a comma", "name=Jane Doe, in club-77", "name=[Filtered]"],
+  ["a semicolon", "name=Jane Doe; in club-77", "name=[Filtered]"],
+  ["a closing brace", "{ name: Jane Doe } in club-77", "{ name: [Filtered]"],
+  ["a closing parenthesis", "(name=Jane Doe) in club-77", "(name=[Filtered]"],
   ["the end of the line", "name=Jane Doe\nUnknown argument `nickname`.", "name=[Filtered]\nUnknown argument `nickname`."],
-  ["a semicolon straight after its first word", "name=Jane;club=club-77", "name=[Filtered];club=club-77"],
-])("a bare name ends at %s, and the text after it stays", (_delimiter, text, expected) => {
+  ["a semicolon straight after its first word", "name=Jane;club=club-77", "name=[Filtered]"],
+])("a bare name runs past %s to the end of its line", (_delimiter, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
-// A bare password reads its first word whole, then runs on as a name does
-test("a bare password ends at an ampersand, and the text after it stays", () => {
+// A bare password runs on as a name does
+test("a bare password runs past an ampersand to the end of its line", () => {
   expect(scrubEvent({ message: "login failed: password=hun;ter2&next=/home" }).message)
-    .toBe("login failed: password=[Filtered]&next=/home");
+    .toBe("login failed: password=[Filtered]");
 });
 
-// A bare password inside parentheses ends at its closing parenthesis, when a space follows it
+// A bare password inside parentheses runs on past them, as a ")" can be part of it
 test.each([
-  ["a one-word password", "login(password=hunter2) failed for user-7f3a", "login(password=[Filtered]) failed for user-7f3a"],
-  ["a password holding a space", "login(password=two words) failed for user-7f3a", "login(password=[Filtered]) failed for user-7f3a"],
-  ["a secret", "auth(client_secret=s3cr3t) failed for user-7f3a", "auth(client_secret=[Filtered]) failed for user-7f3a"],
-])("%s inside parentheses ends there, and the text after it stays", (_kind, text, expected) => {
+  ["a one-word password", "login(password=hunter2) failed for user-7f3a", "login(password=[Filtered]"],
+  ["a password holding a space", "login(password=two words) failed for user-7f3a", "login(password=[Filtered]"],
+  ["a secret", "auth(client_secret=s3cr3t) failed for user-7f3a", "auth(client_secret=[Filtered]"],
+])("%s inside parentheses runs to the end of its line", (_kind, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
-test("a key with nothing after it stays, and the keys after it are still read", () => {
-  expect(scrubEvent({ message: "login failed: name=&password=hunter2" }).message).toBe("login failed: name=&password=[Filtered]");
+test("a key with nothing after it filters the rest of its line, keys after it with it", () => {
+  expect(scrubEvent({ message: "login failed: name=&password=hunter2" }).message).toBe("login failed: name=[Filtered]");
 });
 
-// Card and bank values read as a name does, not a word first as a password does
+test("a key with nothing after it on its line stays, and the line after it is read", () => {
+  expect(scrubEvent({ message: "login failed: name=\npassword=hunter2" }).message).toBe("login failed: name=\npassword=[Filtered]");
+});
+
+// Card and bank values run on as a name does
 test.each([
-  ["card", "card=visa;club=club-77", "card=[Filtered];club=club-77"],
-  ["IBAN", "iban=DE89 3704;club=club-77", "iban=[Filtered];club=club-77"],
-  ["card number", "lookup(cardNumber=4242 4242) failed for user-7f3a", "lookup(cardNumber=[Filtered]) failed for user-7f3a"],
-])("a bare %s ends at the first delimiter, and the text after it stays", (_kind, text, expected) => {
+  ["card", "card=visa;club=club-77", "card=[Filtered]"],
+  ["IBAN", "iban=DE89 3704;club=club-77", "iban=[Filtered]"],
+  ["card number", "lookup(cardNumber=4242 4242) failed for user-7f3a", "lookup(cardNumber=[Filtered]"],
+])("a bare %s runs past its delimiter to the end of its line", (_kind, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
@@ -468,18 +504,26 @@ test.each([
   expect(JSON.stringify(scrubEvent({ extra }).extra)).not.toContain(secret);
 });
 
-// An event can be scrubbed again (an error that wraps a scrubbed message); what was replaced stays as it is
+// An event can be scrubbed again (an error that wraps a scrubbed message); scrubbed text stays as it is
 test.each([
-  ["a bearer token", "Authorization: Bearer [token]"],
-  ["an email", "email: [email]"],
-  ["a card number", "cardNumber=[Filtered]"],
-  ["a number straight after its key", "account number [Filtered] with no separator"],
-  ["a key of two words", "Phone number: [Filtered]"],
-  ["a command-line option", "pg_dump --password=[Filtered]"],
-  ["a key that starts with a digit", "2fa_secret=[Filtered]"],
-  ["a quoted key of many words", '{"Bank Account Number": [Filtered]}'],
-])("scrubbing again keeps the marker left for %s", (_kind, text) => {
-  expect(scrubEvent({ message: text }).message).toBe(text);
+  ["a bearer token", "Authorization: Bearer abcdef123456"],
+  ["a bearer token under a token key", "access_token: Bearer abcdef123456 for user-7f3a"],
+  ["an email", "email: jane@ex.com"],
+  ["an email in a sentence", "Sent to jane@ex.com, retrying"],
+  ["a card number", "cardNumber=4242 4242"],
+  ["a number straight after its key", "account number 12 3456 7890 with no separator"],
+  ["a key of two words", "Phone number: 0412 345 678"],
+  ["a command-line option", "pg_dump --password=hunter2 failed"],
+  ["a key that starts with a digit", "2fa_secret=abc123"],
+  ["a quoted key of many words", '{"Bank Account Number": "12 3456 7890"}'],
+  ["a token in one word", "refresh failed: refresh_token=abc123 for user-7f3a"],
+  ["a list under a token key", 'token: ["abc", "def"]'],
+  ["a JWT", `refreshed with Bearer ${JWT}`],
+  ["a key with nothing after it", "login failed: name=\npassword=hunter2"],
+])("scrubbing %s again leaves it as scrubbing it once did", (_kind, text) => {
+  const once = scrubEvent({ message: text }).message;
+  expect(once).not.toBe(text);
+  expect(scrubEvent({ message: once }).message).toBe(once);
 });
 
 test("scrubbing keeps the names Sentry itself records about the runtime and SDK", () => {
@@ -506,7 +550,7 @@ test("scrubbing keeps what diagnosing the error needs", () => {
   expect(event.exception.values[0].type).toBe("PrismaClientValidationError");
   expect(event.exception.values[0].value).toContain("Unknown argument `nickname`.");
   // A reader can see what was there: the key stays, its value is marked
-  expect(event.exception.values[0].value).toContain("displayName: [Filtered]");
+  expect(event.exception.values[0].value).toContain('{ data: { email: "[Filtered]');
   expect(event.exception.values[0].stacktrace.frames[0]).toMatchObject({ filename: "/app/src/services/authService.js", lineno: 42 });
   expect(event.request).toMatchObject({ method: "POST", url: "https://api.playcincin.com/api/auth/signup" });
   expect(event.request.headers).toEqual({

@@ -52,17 +52,30 @@ const FILTERED = "[Filtered]";
 // Keys whose values are personal data or secrets, under an object key or written in text.
 // Compared lowercase without "_", "-" or spaces, so "account number", "Card Number" and
 // "account_number" are each one key. A key matches whole, or with a "*", as the start ("password*"),
-// the end ("*token") or any part ("*phone*") of a longer key.
+// the end ("*token") or any part ("*x*") of a longer key, or by its words (byWords, below).
 // People's names, dates of birth and addresses: written bare in text, their values can hold spaces.
 const PERSONAL_KEYS = [
   "displayname", "firstname", "lastname", "fullname", "username", "customername",
   "dob", "dateofbirth", "birthdate", "address", "addresses",
 ];
+
+// Keys told by their words, as a short word is part of many longer ones that are no key (a
+// "phoneModel", a "mobileApp", a "spin"). A key is one when its last words are one of the forms
+// ("mobile_phone" ends in "phone", "contactMobile" in "mobile"), or when, run together in lower
+// case, it is a form or one of the other spellings ("phonenumber", "contactnumber").
+const byWords = (forms, spellings = []) => ({
+  forms: forms.map((form) => form.split(" ")),
+  spellings: [...forms.map((form) => form.replace(/ /g, "")), ...spellings],
+});
+
 // Phone numbers, card and bank account numbers and PINs: written bare in text, they can hold spaces
 // ("phone=+61 400 123 456", "cardNumber=4242 4242 4242 4242", "iban=DE89 3704 0044"), and end as a
-// name does. Any key with phone or mobile in it is a phone number (a "phoneModel" goes too). A PIN
-// is listed in full, so a "spin" or a "pinot" stays.
-const PHONE_KEYS = ["*phone*", "*mobile*", "tel", "contactnumber"];
+// name does. A PIN is listed in full, so a "spin" or a "pinot" stays.
+const PHONE_KEYS = [
+  byWords(["phone", "phone no", "phone number", "telephone", "telephone number", "tel", "tel no", "tel number"],
+    ["contactnumber", "mobilephone", "cellphone", "homephone", "contactphone"]),
+  byWords(["mobile", "mobile no", "mobile number"], ["contactmobile"]),
+];
 const CARD_AND_BANK_KEYS = [
   "card", "cardnumber", "cvc", "cvv", "iban", "bsb", "bankaccount", "*accountnumber", "accountno", "acct",
   "acctno", "acctnumber", "routingnumber", "sortcode", "pin", "pinnumber", "pinno", "pincode", "userpin",
@@ -85,12 +98,23 @@ const SENSITIVE_KEYS = [
 const NAME_KEYS = ["name", "*names", "*playername", "*guestname", "*membername"];
 
 const normaliseKey = (key) => key.toLowerCase().replace(/[-_\s]/g, "");
-const keyMatches = (k, rule) => {
-  if (rule.startsWith("*") && rule.endsWith("*")) return k.includes(rule.slice(1, -1));
-  if (rule.startsWith("*")) return k.endsWith(rule.slice(1));
-  if (rule.endsWith("*")) return k.startsWith(rule.slice(0, -1));
-  return k === rule;
+// Only a key's last words are matched to a form, so only its end is split into words, and a long
+// key costs no more than a short one. Longer than any form; the word it cuts into is left out.
+const KEY_END = 48;
+/** A key's words: apart at "-", "_", spaces and a capital after a small letter or digit ("homePhone"). */
+function keyWords(key) {
+  const end = key.slice(-KEY_END);
+  const words = end.replace(/([a-z\d])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z\d]+/).filter(Boolean);
+  return end.length < key.length ? words.slice(1) : words;
+}
+// How a rule with a "*" matches a key, worked out once for each rule
+const partMatcher = (rule) => {
+  const part = rule.replace(/^\*|\*$/g, "");
+  if (rule.startsWith("*") && rule.endsWith("*")) return (k) => k.includes(part);
+  if (rule.startsWith("*")) return (k) => k.endsWith(part);
+  return (k) => k.startsWith(part);
 };
+const endsWithForm = (words, form) => form.every((word, i) => words[words.length - form.length + i] === word);
 
 const TEXT_PATTERNS = [
   // The lookbehind starts a match only where an address can start, so a long run of word
@@ -148,13 +172,25 @@ const SPACED = String.raw`[^&,;})\n]`;
 // ")" inside it doesn't end it, then runs on to the same delimiters as a name. A ")" that ends the
 // word ends the password ("login(password=hunter2) failed"), so the text after it stays.
 const PASSWORD_WORD = String.raw`[^\s,&}\]]*[^\s,&}\])]`;
-// A key whole is looked up, and only the few rules with a "*" are tried in turn, so text with many
-// keys in it is read quickly
+// A key's rules as one test of a key, as readKey reads it. A key whole is looked up, and only the
+// few rules with a "*" and forms of words are tried in turn, so text with many keys in it is read
+// quickly. A key whose words end in a form ends in its words run together, which is quicker to
+// tell, so its words are split only then.
 const ruleMatcher = (rules) => {
-  const whole = new Set(rules.filter((rule) => !rule.includes("*")));
-  const parts = rules.filter((rule) => rule.includes("*"));
-  return (k) => whole.has(k) || parts.some((rule) => keyMatches(k, rule));
+  const named = rules.filter((rule) => typeof rule === "string");
+  const byWord = rules.filter((rule) => typeof rule !== "string");
+  const whole = new Set([...named.filter((rule) => !rule.includes("*")), ...byWord.flatMap((rule) => rule.spellings)]);
+  const parts = named.filter((rule) => rule.includes("*")).map(partMatcher);
+  const forms = byWord.flatMap((rule) => rule.forms).map((form) => ({ form, end: form.join("") }));
+  return ({ k, words }) => whole.has(k) || parts.some((matches) => matches(k)) ||
+    forms.some(({ form, end }) => k.endsWith(end) && endsWithForm(words(), form));
 };
+// A key as it is matched: run together in lower case, and its words, split only when asked for
+const readKey = (key) => {
+  let words;
+  return { k: normaliseKey(key), words: () => (words ??= keyWords(key)) };
+};
+
 // The kinds of sensitive key, in the order a key is tried, with how a bare value after each is read
 // in text. Every sensitive key is of one kind; a name key only where names are filtered.
 const KEY_KINDS = [
@@ -168,8 +204,8 @@ const KEY_KINDS = [
 ];
 /** The kind of a sensitive key, or undefined for any other key. */
 const kindOf = (key, { names = true } = {}) => {
-  const k = normaliseKey(key);
-  return KEY_KINDS.find((kind) => kind.matches(k) || (names && kind.matchesName?.(k)));
+  const read = readKey(key);
+  return KEY_KINDS.find((kind) => kind.matches(read) || (names && kind.matchesName?.(read)));
 };
 const isSensitiveKey = (key, keyRules) => kindOf(key, keyRules) !== undefined;
 

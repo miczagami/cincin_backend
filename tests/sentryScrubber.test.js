@@ -226,6 +226,12 @@ const SPELLINGS = [
   ["pin_no", "1234"],
   ["userPin", "1234"],
   ["PIN code", "1234"],
+  ["mobile_no", "+61 412 345 678"],
+  ["mobilenumber", "+61 412 345 678"],
+  ["contactmobile", "+61 412 345 678"],
+  ["homePhone", "+61 412 345 678"],
+  ["workPhone", "+61 412 345 678"],
+  ["guardianMobileNumber", "+61 412 345 678"],
 ];
 const lastPart = (value) => value.split(" ").at(-1);
 
@@ -239,6 +245,28 @@ test.each(SPELLINGS)("scrubbing removes a value written in text after %s", (key,
 
 test.each(SPELLINGS)("scrubbing removes a value under the object key %s", (key, value) => {
   expect(JSON.stringify(scrubEvent({ extra: { [key]: value } }).extra)).not.toContain(lastPart(value));
+});
+
+// Keys that only look like a sensitive one keep their values, in text and under an object key, as
+// the app's own scrubber keeps them
+const KEPT_KEYS = ["mobileApp", "mobile_os", "phoneModel", "cellular", "telemetry"];
+
+test.each(KEPT_KEYS)("scrubbing keeps a value under %s, in text and under an object key", (key) => {
+  expect(scrubEvent({ message: `Render (${key}=on, attempt 2)` }).message).toBe(`Render (${key}=on, attempt 2)`);
+  expect(scrubEvent({ extra: { [key]: "on" } }).extra).toEqual({ [key]: "on" });
+});
+
+// Only a long key's end is split into words: the word that end cuts into is not read as a word
+test("a long key that only ends like a phone key keeps its value, wherever its end is cut", () => {
+  for (let apart = 1; apart < 100; apart += 1) {
+    const key = `microphone${"_".repeat(apart)}number`;
+    expect(scrubEvent({ extra: { [key]: "on" } }).extra).toEqual({ [key]: "on" });
+  }
+});
+
+test("keys that only start with mobile keep their values, and each other's", () => {
+  const text = "Startup (mobileApp=v2 mobile_os=iOS cellular=4g)";
+  expect(scrubEvent({ message: text }).message).toBe(text);
 });
 
 // Written with no separator, a number straight after its key is still the number
@@ -430,6 +458,8 @@ test.each([
   ["a long run of digits", "1".repeat(LONG) + " x"],
   ["many dashed options that aren't sensitive", "--x ".repeat(LONG / 4)],
   ["many keys that start with a digit", "2x: ".repeat(LONG / 4)],
+  ["a long key that ends in a phone key's words", "a".repeat(LONG) + "_phone_number=1"],
+  ["many keys of words, none of them a phone key", "phone_x: ".repeat(LONG / 9)],
 ])("scrubbing %s finishes well under a second", (_shape, text) => {
   const started = Date.now();
   scrubEvent({ message: text });

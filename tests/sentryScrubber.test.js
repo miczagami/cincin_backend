@@ -213,6 +213,19 @@ test.each([
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
+// A key with an index or a key in brackets after it, as a query string or a flattened object writes it
+test.each([
+  ["guestPlayerNames[]=Jane&guestPlayerNames[]=Bob", "guestPlayerNames[]=[Filtered]"],
+  ["guestPlayerNames[1]=Bob Smith", "guestPlayerNames[1]=[Filtered]"],
+  ['guestPlayerNames.1: "Bob Smith"', 'guestPlayerNames.1: "[Filtered]'],
+  ['{"guestPlayerNames.1": "Bob Smith"}', '{"guestPlayerNames.1": "[Filtered]'],
+  ["name[first]=Jane&name[last]=Citizen", "name[first]=[Filtered]"],
+  ["phone[0]=+61 412 345 678", "phone[0]=[Filtered]"],
+  ["user[phone]=+61 412 345 678", "user[phone]=[Filtered]"],
+])("scrubbing removes the value after an indexed key in %s", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
 // A token is one word, so a URL's query after it stays
 test("a token written as one word ends there, and the text after it stays", () => {
   expect(scrubEvent({ message: "GET /games?token=abc123&next=/home failed" }).message).toBe("GET /games?token=[Filtered]&next=/home failed");
@@ -632,6 +645,9 @@ test.each([
   ["a quoted key of many words that is never closed", '"' + "Mobile ".repeat(LONG / 7)],
   ["many quoted keys of many words, none closed", '"a b c d '.repeat(LONG / 9)],
   ["a quoted key of very many words", '"' + "a ".repeat(LONG / 2) + 'b": 1'],
+  ["many keys with brackets and indexes after them, none of them sensitive", "x[a][b].1: ".repeat(LONG / 11)],
+  ["a key with a long run of brackets after it", "phone" + "[]".repeat(LONG / 2) + "x"],
+  ["a quoted key with a long run of indexes after it, never closed", '"phone' + ".1".repeat(LONG / 2)],
 ])("scrubbing %s finishes well under a second", (_shape, text) => {
   const started = Date.now();
   scrubEvent({ message: text });

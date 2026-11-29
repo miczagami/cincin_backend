@@ -145,25 +145,31 @@ const MARKER = `(?:${[FILTERED, ...TEXT_PATTERNS.map(([, replacement]) => replac
 // straight after a space ("account number 12 3456").
 const KEY_WORD = String.raw`\w[\w-]*`;
 const NEXT_WORD = String.raw`[ \t]+[A-Za-z_][\w-]*`;
+// An index or a key in brackets after a key, as a query string or a flattened object writes it
+// ("guestPlayerNames[]=", "names.1:", "name[first]=", "user[phone]="). A key doesn't start at an
+// index's digits, so a long run of indexes is read once.
+const INDEX = String.raw`(?:\[[\w-]*\]|\.\d+)*`;
 const KEY_IN_TEXT = new RegExp(
-  String.raw`(?:(["'])(?<![\w-])-*(${KEY_WORD}(?:${NEXT_WORD})*)\1|(?<![\w-])-*(${KEY_WORD}(?:${NEXT_WORD}){0,2}))` +
+  String.raw`(?:(["'])(?<![\w-])-*(${KEY_WORD}(?:${NEXT_WORD})*)(${INDEX})\1|(?<![\w-])(?!(?<=\.)\d)-*(${KEY_WORD}(?:${NEXT_WORD}){0,2})(${INDEX}))` +
   String.raw`(?:[ \t]*[:=][ \t]*(["']?)|(\.?[ \t]+)(?=\+?\d))`, "g");
 /**
  * The keys a key written in text can be: its words run together ("Phone number", "PIN num",
  * "Customer Phone Number Here"), each word alone ("failed name=...", "{"name of guest": ...}"), and
- * its last word from one of its last few "-" on ("x-name" is a name). A fixed few for each word, so a
+ * its last word from one of its last few "-" on ("x-name" is a name), and the keys in brackets after
+ * it ("user[phone]"). A fixed few for each word, so a
  * long run of "-" joined words is read a fixed number of times. A label whose first word is a key
  * goes too ("Password reset: link expired"), as would a "card holder: Jane Citizen". `end`: the key
  * whose end tells a code or a key, its last two words run together ("Security code", not the
  * "code" of "failed with status code").
  */
-function keysWritten(written) {
+function keysWritten(written, index) {
   const words = written.split(/[ \t]+/);
+  const inBrackets = index.match(/[A-Za-z_][\w-]*/g) ?? [];
   const parts = words.at(-1).split("-");
   const lastParts = parts.map((_, i) => (i === 0 || i >= parts.length - 3 ? parts.slice(i).join("-") : "")).filter(Boolean);
   // A word that only looks like a key is no part of one run together with others ("v2 mobile_os=")
   const joined = words.map((word) => (NOT_KEYS.has(normaliseKey(word)) ? "|" : word)).join("");
-  return { keys: [...new Set([joined, ...words, ...lastParts])], end: words.slice(-2).join("") };
+  return { keys: [...new Set([joined, ...words, ...lastParts, ...inBrackets])], end: words.slice(-2).join("") };
 }
 
 // Where a value written in text ends can't be told from the text (a name can hold brackets, commas
@@ -204,9 +210,9 @@ function scrubText(text) {
   let kept = 0;
   KEY_IN_TEXT.lastIndex = 0;
   for (let key = KEY_IN_TEXT.exec(text); key; key = KEY_IN_TEXT.exec(text)) {
-    const [match, , quotedKey, bareKey, openingQuote, noSeparator] = key;
+    const [match, , quotedKey, quotedIndex, bareKey, bareIndex, openingQuote, noSeparator] = key;
     const written = quotedKey ?? bareKey;
-    const readers = valueReader(keysWritten(written), {
+    const readers = valueReader(keysWritten(written, quotedIndex ?? bareIndex), {
       last: written.slice(written.search(/[^ \t]*$/)), noSeparator: noSeparator !== undefined, quoted: Boolean(openingQuote),
     });
     if (!readers) continue;

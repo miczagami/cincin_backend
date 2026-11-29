@@ -37,9 +37,10 @@ async function startIngest() {
   return { dsn: `http://publickey@127.0.0.1:${server.address().port}/1`, events, close: () => server.close() };
 }
 
-async function startApi(env) {
+// `preload: false` runs only the entry file, as a start command that drops the preloads would
+async function startApi(env, { preload = true } = {}) {
   const port = await freePort();
-  const child = spawn(command, args, {
+  const child = spawn(command, preload ? args : args.slice(-1), {
     cwd: ROOT,
     env: {
       PATH: process.env.PATH,

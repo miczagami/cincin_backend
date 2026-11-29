@@ -42,7 +42,7 @@ DNS stays on Cloudflare. Nothing changes for players until the DNS records are s
    - **Automatic deployment on commit: off.** Every deployment replaces the only API instance. That drops every multi-device game in progress, because game rooms and reconnect timers live in the process (see "Why one instance"). Deploy by hand at a quiet hour for Australia instead (step 9).
    - Location: Sydney, the same as the database.
    - Size: any size above **H1**. The H1 (Hobby) size can't have custom domains, and step 2.7 adds one.
-2. **Settings → Build strategy → Dockerfile.** Use path `Dockerfile` and context `.`. The image runs `node src/server.js` and listens on the `PORT` Sevalla provides.
+2. **Settings → Build strategy → Dockerfile.** Use path `Dockerfile` and context `.`. The image runs `node --import ./src/instrument.js src/server.js` (the preload starts error monitoring) and listens on the `PORT` Sevalla provides.
 3. **Networking → Connected services → Add internal connection:**
    - Select `cincin-db` and turn on **Add environment variables to the application**.
    - In the same sheet, **rename the key `DB_URL` to `DATABASE_URL`**, and keep it **available during runtime**. It holds the internal connection URL, with the password already percent-encoded. Delete the other `DB_*` rows, which the API doesn't read.
@@ -58,6 +58,8 @@ DNS stays on Cloudflare. Nothing changes for players until the DNS records are s
    | `CORS_ORIGIN` | `https://app.playcincin.com` |
    | `APP_URL` | `https://app.playcincin.com` |
    | `CLIENT_IP_HEADER` | `cf-connecting-ip` |
+   | `SENTRY_DSN` | The `cincin-api` project's DSN (Sentry, EU region): **Settings → Projects → cincin-api → Client Keys (DSN)**. Until the Sentry organisation exists, leave it unset: the API then runs without error monitoring. |
+   | `SENTRY_ENVIRONMENT` | `production`. Unset, it falls back to `NODE_ENV`, which the image also sets to `production`. |
    | `CRON_ENABLED` | `false` **until the API cutover is done** (the end of step 7's api checks turns them on). Once the rehearsal (step 5) restores a copy of production, the scheduled jobs would send real players emails and pushes that Railway is already sending. |
 
    Leave these out:
@@ -76,7 +78,7 @@ DNS stays on Cloudflare. Nothing changes for players until the DNS records are s
      - Instances: **1** (see "Why one instance" below).
      - Readiness probe: path `/health`, port `8080`, timeout **3 seconds** (`/health` waits up to 2 s for the database). It queries the database, so a wrong `DATABASE_URL` keeps the new version from going live.
      - Liveness probe: path `/health/live`, port `8080`. It never touches the database. Pointing liveness at `/health` would restart the API (dropping every live game, see "Why one instance") whenever the database is slow or briefly down, and a restart can't fix that.
-     - Start command: leave blank to use the Dockerfile's.
+     - Start command: leave blank to use the Dockerfile's. A custom one must keep `--import ./src/instrument.js`: without it nothing reaches Sentry, and the log says `[Sentry] SENTRY_DSN is set, but error monitoring isn't running`.
    - **Add process → Job**, start policy **Before deployment**, command:
      ```
      npx prisma migrate deploy
@@ -86,6 +88,7 @@ DNS stays on Cloudflare. Nothing changes for players until the DNS records are s
    - Check `https://<your-app>.sevalla.app/health` returns `{"status":"ok","database":"connected",...}`. A **503** with `"database":"unreachable"` means the API can't query the database (check `DATABASE_URL`); the API log line starting `[health]` says why.
    - Check the job's log shows "migrations applied", or "No pending migrations".
    - Open the application's **Web terminal** and run `printenv GOOGLE_CLIENT_IDS APPLE_CLIENT_IDS CORS_ORIGIN`. Each should print with its commas, exactly as you entered it.
+   - If `SENTRY_DSN` is set, check the boot log has no line starting `[Sentry]`.
 7. **Within 7 days of the cutover window, add the `api.playcincin.com` domain** (application → **Domains** → **Add domain**), and add only its `_acme-challenge` record in Cloudflare (DNS only). The CNAME has to wait for the cutover, because Railway's record still holds that name. With the challenge record already in place, the cutover only waits for the CNAME.
    - With Cloudflare's nameservers the CNAME is also the verification record, so the domain stays in **Verification** until the cutover. Sevalla gives up on a domain after 7 days in Verification (**Timed out**, which is final), and adding it again gives new record values. So don't add it earlier, and check it still says **Verification** just before step 6.1. If it timed out, delete it, add it again, and replace the `_acme-challenge` record with the new value.
 
@@ -219,7 +222,7 @@ Checks after each switch:
   - **Per-visitor rate limits (`CLIENT_IP_HEADER`):** request `https://api.playcincin.com/api/scan/taxonomy` from two different networks, for example Wi-Fi and phone data, with the app closed on both devices so only your requests count, and compare the `RateLimit-Remaining` response headers (the response itself is a 401 without a login, which is fine). Each network should count down on its own, by exactly 1 per request. If they share one count, the header isn't reaching the API, and every player shares one limit of 100 requests per 15 minutes.
   - Then work through the checklist's per-feature checks: push, the email sender, the Onfido webhook and the Stripe live webhook.
   - **Finish the cutover**, once `api` is **Active** and these checks pass:
-    1. **Turn the scheduled jobs on:** delete `CRON_ENABLED` on the application (it defaults to on), and deploy. Railway is stopped, so Sevalla is now the only API sending them.
+    1. **Turn the scheduled jobs on:** delete `CRON_ENABLED` on the application (it defaults to on), and deploy. Railway is stopped, so Sevalla is now the only API sending them. Within the hour, Sentry → **Crons** should show an **ok** check-in for `expire-seasons` (if `SENTRY_DSN` is set). Each job creates its monitor on its first run, so the monthly and quarterly ones only appear after their first date.
     2. **Take a manual backup:** `cincin-db` → **External backups** → under the target, **Create backup**, with the note "After the Railway restore". Taking it now keeps it out of the go/no-go time.
 
 Webhook URLs (Stripe, Onfido), Google/Apple sign-in origins and email links don't change, because the domains stay the same.

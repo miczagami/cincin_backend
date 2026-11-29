@@ -44,6 +44,23 @@ describe("with SENTRY_DSN set", () => {
   test("the SDK starts with no warning about how it was loaded", () => {
     expect(api.output()).not.toContain("[Sentry]");
   });
+
+  test("SIGTERM still shuts the API down cleanly, after flushing", async () => {
+    expect(await api.stop()).toBe(0);
+    expect(api.output()).toContain("[Server] HTTP server closed");
+  }, 15000);
+});
+
+describe("with SENTRY_DSN set, but started without the preload", () => {
+  let api;
+  beforeAll(async () => {
+    api = await startApi({ ...NO_DATABASE, SENTRY_DSN: "http://publickey@127.0.0.1:9/1" }, { preload: false });
+  }, 20000);
+  afterAll(() => api?.stop());
+
+  test("the API warns that error monitoring isn't running", () => {
+    expect(api.output()).toContain("[Sentry] SENTRY_DSN is set, but error monitoring isn't running");
+  });
 });
 
 describe("with SENTRY_DSN unset", () => {

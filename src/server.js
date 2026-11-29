@@ -11,6 +11,9 @@ const app = require("./app");
 const config = require("./config");
 const { initSocketServer } = require("./config/socketServer");
 const { initCronJobs } = require("./jobs/cronScheduler");
+const { warnIfMonitoringNotStarted, flushReports } = require("./monitoring");
+
+warnIfMonitoringNotStarted();
 
 const PORT = config.port || 4000;
 
@@ -46,8 +49,9 @@ process.on("SIGTERM", () => {
   io.close(() => {
     console.log("[Server] Socket.io closed");
   });
-  httpServer.close(() => {
+  httpServer.close(async () => {
     console.log("[Server] HTTP server closed");
+    await flushReports(2000); // events still queued for Sentry
     process.exit(0);
   });
 });

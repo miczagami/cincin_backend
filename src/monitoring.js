@@ -149,4 +149,20 @@ function monitorCronJob(slug, schedule, run) {
   });
 }
 
-module.exports = { sentryOptions, scrubEvent, reportError, monitorCronJob };
+// ─── Process ───
+
+/**
+ * Warn when SENTRY_DSN is set but the SDK isn't running: the API was started without
+ * the `--import ./src/instrument.js` preload, so nothing would be reported.
+ */
+function warnIfMonitoringNotStarted(env = process.env) {
+  if (sentryOptions(env) && !Sentry.isInitialized()) {
+    console.warn("[Sentry] SENTRY_DSN is set, but error monitoring isn't running: start the API with " +
+      "`node --import ./src/instrument.js src/server.js` (the Dockerfile's CMD, `npm start`).");
+  }
+}
+
+/** Send what is still queued before the process exits. Resolves within `timeoutMs`. */
+const flushReports = (timeoutMs = 2000) => Sentry.close(timeoutMs);
+
+module.exports = { sentryOptions, scrubEvent, reportError, monitorCronJob, warnIfMonitoringNotStarted, flushReports };

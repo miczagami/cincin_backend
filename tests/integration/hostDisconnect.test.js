@@ -3,7 +3,7 @@
  * server ends the game (#15). The reconnect window is shortened from 2 minutes.
  */
 const {
-  startServer, client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, clearWriteFault, prisma,
+  startServer, client, createUser, connectSocket, emitAck, nextEvent, comeBack, faultWrites, clearWriteFault, prisma,
 } = require("./helpers");
 
 let server;
@@ -51,20 +51,12 @@ describe("the host gone from a game whose end then fails", () => {
       await roomToldEndFailed;
 
       // The host comes back (a reload, or the app reopened), and is told, so the app can offer End Game
-      const back = await connectSocket(server.url, hostToken);
-      sockets.push(back);
-      const hostToldEndFailed = record(back, "game:end-failed");
-      await back.timeout(10000).emitWithAck("game:join", { gameId });
-      expect(hostToldEndFailed).toEqual([{ gameId, error: expect.any(String) }]);
+      expect(await comeBack(server.url, hostToken, gameId, sockets)).toEqual([{ gameId, error: expect.any(String) }]);
 
       // Once a later end succeeds, coming back tells them nothing
       await stopFailingEnds();
       expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(200);
-      const again = await connectSocket(server.url, hostToken);
-      sockets.push(again);
-      const toldAgain = record(again, "game:end-failed");
-      await again.timeout(10000).emitWithAck("game:join", { gameId });
-      expect(toldAgain).toEqual([]);
+      expect(await comeBack(server.url, hostToken, gameId, sockets)).toEqual([]);
     } finally {
       await stopFailingEnds();
       sockets.forEach((s) => s.close());
@@ -78,15 +70,6 @@ describe("coming back to a game whose end failed", () => {
     await stopFailingEnds();
     sockets.splice(0).forEach((s) => s.close());
   });
-
-  // A player opens the game again on a new socket; resolves to the game:end-failed it is told
-  async function comeBack(token, gameId) {
-    const socket = await connectSocket(server.url, token);
-    sockets.push(socket);
-    const told = record(socket, "game:end-failed");
-    await socket.timeout(10000).emitWithAck("game:join", { gameId });
-    return told;
-  }
 
   // The host's window passes, and the server's end of the game fails on both tries
   async function hostGoneAndEndFailed() {
@@ -105,14 +88,14 @@ describe("coming back to a game whose end failed", () => {
     await failEnds(gameId);
     expect(await hostSocket.timeout(10000).emitWithAck("game:end", { gameId })).toEqual({ success: false, error: expect.any(String) });
 
-    expect(await comeBack(hostToken, gameId)).toEqual([]);
+    expect(await comeBack(server.url, hostToken, gameId, sockets)).toEqual([]);
   });
 
   test("someone who is not in the game is told nothing", async () => {
     const { gameId } = await hostGoneAndEndFailed();
     const stranger = await createUser({ name: "Nosy Stranger" });
 
-    expect(await comeBack(await api.login(stranger.email), gameId)).toEqual([]);
+    expect(await comeBack(server.url, await api.login(stranger.email), gameId, sockets)).toEqual([]);
   });
 
   test("once the game has ended after all, nobody is told, even should it be in progress again", async () => {
@@ -121,9 +104,9 @@ describe("coming back to a game whose end failed", () => {
     await stopFailingEnds();
     await prisma.game.update({ where: { id: gameId }, data: { status: "COMPLETED", endedAt: new Date() } });
 
-    expect(await comeBack(hostToken, gameId)).toEqual([]);
+    expect(await comeBack(server.url, hostToken, gameId, sockets)).toEqual([]);
     // Nothing is left to tell: the failed end was forgotten when the game was seen ended
     await prisma.game.update({ where: { id: gameId }, data: { status: "IN_PROGRESS", endedAt: null } });
-    expect(await comeBack(hostToken, gameId)).toEqual([]);
+    expect(await comeBack(server.url, hostToken, gameId, sockets)).toEqual([]);
   });
 });

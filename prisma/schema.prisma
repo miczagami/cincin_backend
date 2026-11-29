@@ -714,7 +714,6 @@ model SponsoredTasting {
   description      String?
   imageUrl         String?
   badgeText        String    @default("Sponsored")
-  doublePoints     Boolean   @default(true)
   targetRegions    String[]
   targetDrinkTypes String[]
   startDate        DateTime  @default(now())

@@ -271,7 +271,7 @@ async function getSponsoredContent(user, limit = 5) {
     imageUrl: item.imageUrl || item.bottle?.imageUrl,
     bottle: item.bottle,
     badgeText: item.badgeText,
-    doublePoints: item.doublePoints,
+    bonusPoints: config.game.sponsoredBonusPoints,
     brandName: item.brandName,
   }));
 }

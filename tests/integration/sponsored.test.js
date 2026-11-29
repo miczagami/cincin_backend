@@ -93,3 +93,13 @@ describe("sponsor copy review", () => {
     expect(ids).not.toContain(created.id);
   });
 });
+
+describe("sponsored points in the feed", () => {
+  test("a sponsored tasting offers a flat bonus, as bonusPoints, and no double points", async () => {
+    const tasting = await createSponsoredTasting();
+
+    const item = (await feedFor(await createUser())).find((i) => i.id === tasting.id);
+    expect(item.bonusPoints).toBe(10);
+    expect(item).not.toHaveProperty("doublePoints");
+  });
+});

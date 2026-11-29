@@ -134,6 +134,9 @@ module.exports = {
     offlineSyncMaxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
     defaultTimerSecs: 60,
     defaultMaxRounds: 20,
+    // A flat bonus, once per player per sponsored bottle, on their first completed game with it.
+    // Never a multiplier or a time-limited offer (frontend#34, J2).
+    sponsoredBonusPoints: 10,
   },
 
   // Phase 2: AI Guess Evaluation (model and timeout: ai.roles.guess)

@@ -15,6 +15,7 @@ const { getRedisClient, isRedisConnected } = require("./redis");
 const { authenticateAccessToken } = require("../middleware/auth");
 const { AppError } = require("../utils/helpers");
 const { reportError } = require("../monitoring");
+const { errorResponse } = require("../utils/errorStatus");
 
 let io = null;
 
@@ -90,7 +91,9 @@ function initSocketServer(httpServer) {
       } catch (err) {
         console.error(`[WS] ${event} error:`, err.message);
         reportError(err, { userId: socket.userId, tags: { ws_event: event } });
-        if (ack) ack({ success: false, error: err.message });
+        // The same answer the REST API gives: in production a fault's own message (Prisma's text,
+        // with ids in it) stays on the server
+        if (ack) ack({ success: false, error: errorResponse(err, { production: config.env === "production" }).body.error });
       }
     });
 

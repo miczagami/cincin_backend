@@ -69,6 +69,21 @@ test("a fault in a Socket.io handler is reported, tagged with the event and the 
   });
 });
 
+test("in production a fault's ack tells the player nothing of the error itself; an expected rejection keeps its reason", async () => {
+  const config = require("../src/config");
+  const savedEnv = config.env;
+  config.env = "production";
+  try {
+    prisma.game.findUnique.mockRejectedValueOnce(new Error("Invalid `prisma.game.findUnique()` invocation: user-7f3a"));
+    expect(await emit("game:join", { gameId: "game-1" })).toEqual({ success: false, error: "Internal server error" });
+
+    prisma.game.findUnique.mockResolvedValueOnce(null);
+    expect(await emit("game:join", { gameId: "game-2" })).toEqual({ success: false, error: "Game not found" });
+  } finally {
+    config.env = savedEnv;
+  }
+});
+
 test("joining a game that isn't there is not reported", async () => {
   prisma.game.findUnique.mockResolvedValue(null);
 

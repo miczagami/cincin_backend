@@ -59,15 +59,16 @@ const PERSONAL_KEYS = [
   "displayname", "firstname", "lastname", "fullname", "username", "customername",
   "dob", "dateofbirth", "birthdate", "address", "addresses", "phone", "mobile", "tel",
 ];
-// Card and bank account numbers, passwords and secrets: written bare in text, they can hold spaces
-// too ("cardNumber=4242 4242 4242 4242", "iban=DE89 3704 0044", "password=two words"). A token
-// stays one word.
-const SPACED_SECRET_KEYS = [
-  "card", "cardnumber", "cvc", "cvv", "iban", "bsb", "bankaccount", "*account number", "routingnumber", "sortcode",
-  "password*", "*password", "pwd", "pin", "*secret",
+// Card and bank account numbers: written bare in text, they can hold spaces too
+// ("cardNumber=4242 4242 4242 4242", "iban=DE89 3704 0044"), and end as a name does
+const CARD_AND_BANK_KEYS = [
+  "card", "cardnumber", "cvc", "cvv", "iban", "bsb", "bankaccount", "*account number", "routingnumber", "sortcode", "pin",
 ];
+// Passwords and secrets: they can hold spaces ("password=two words"), and any character a word can
+const PASSWORD_KEYS = ["password*", "*password", "pwd", "passwd", "*secret"];
+// A token stays one word.
 const SENSITIVE_KEYS = [
-  ...PERSONAL_KEYS, ...SPACED_SECRET_KEYS, "email",
+  ...PERSONAL_KEYS, ...CARD_AND_BANK_KEYS, ...PASSWORD_KEYS, "email",
   "authorization", "cookie", "cookies", "setcookie", "signature",
   "stripesignature", "xsha2signature", "apikey", "*token",
   // Provider payloads: Onfido applicants, documents and reports; Stripe customers and raw errors
@@ -135,16 +136,18 @@ const WORD = String.raw`[^\s,&}\]]+`;
 // delimiter that plainly ends a value, or the end of the line: the rest of a sentence may go with
 // it, but never a surname or the rest of a card number
 const SPACED = String.raw`[^&,;})\n]`;
-const SPACED_NAME_IN_TEXT = keyInText([...PERSONAL_KEYS, ...NAME_KEYS], `${SPACED}+`);
+const SPACED_NAME_IN_TEXT = keyInText([...PERSONAL_KEYS, ...NAME_KEYS, ...CARD_AND_BANK_KEYS], `${SPACED}+`);
 // A password or other secret first reads one whole word, as a one-word secret would, so a ";" or
-// ")" inside it doesn't end it, then runs on to the same delimiters as a name
-const SPACED_SECRET_IN_TEXT = keyInText(SPACED_SECRET_KEYS, `${WORD}${SPACED}*`);
+// ")" inside it doesn't end it, then runs on to the same delimiters as a name. A ")" that ends the
+// word ends the password ("login(password=hunter2) failed"), so the text after it stays.
+const PASSWORD_WORD = String.raw`[^\s,&}\]]*[^\s,&}\])]`;
+const PASSWORD_IN_TEXT = keyInText(PASSWORD_KEYS, `${PASSWORD_WORD}${SPACED}*`);
 const KEY_IN_TEXT = keyInText(SENSITIVE_KEYS, WORD);
 
 function scrubText(text) {
   const filterValue = (_m, quote, key, sep) => `${quote}${key}${quote}${sep}${FILTERED}`;
   // Values that can hold spaces first: read as one word, a name would leave its surname behind
-  let out = text.replace(SPACED_NAME_IN_TEXT, filterValue).replace(SPACED_SECRET_IN_TEXT, filterValue)
+  let out = text.replace(SPACED_NAME_IN_TEXT, filterValue).replace(PASSWORD_IN_TEXT, filterValue)
     .replace(KEY_IN_TEXT, filterValue);
   for (const [pattern, replacement] of TEXT_PATTERNS) out = out.replace(pattern, replacement);
   return out;

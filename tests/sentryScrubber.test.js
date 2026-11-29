@@ -174,6 +174,7 @@ test.each([
   ["a bare bank account holding spaces", "payout failed: bankAccount=12 3456 7890", ["3456", "7890"]],
   ["an account number whose key is two words", "payout failed: account number: 12 3456 7890", ["3456", "7890"]],
   ["a bare password written as pwd", "login failed: pwd=hunter2", ["hunter2"]],
+  ["a bare password written as passwd, holding a space", "login failed: passwd=hunter2 hunter3", ["hunter2", "hunter3"]],
   ["a bare PIN", "card declined: pin=1234", ["1234"]],
 ])("scrubbing removes %s from message text", (_shape, text, secrets) => {
   const { message } = scrubEvent({ message: text });
@@ -199,6 +200,24 @@ test.each([
 test("a bare password ends at an ampersand, and the text after it stays", () => {
   expect(scrubEvent({ message: "login failed: password=hun;ter2&next=/home" }).message)
     .toBe("login failed: password=[Filtered]&next=/home");
+});
+
+// A bare password inside parentheses ends at its closing parenthesis, when a space follows it
+test.each([
+  ["a one-word password", "login(password=hunter2) failed for user-7f3a", "login(password=[Filtered]) failed for user-7f3a"],
+  ["a password holding a space", "login(password=two words) failed for user-7f3a", "login(password=[Filtered]) failed for user-7f3a"],
+  ["a secret", "auth(client_secret=s3cr3t) failed for user-7f3a", "auth(client_secret=[Filtered]) failed for user-7f3a"],
+])("%s inside parentheses ends there, and the text after it stays", (_kind, text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
+// Card and bank values read as a name does, not a word first as a password does
+test.each([
+  ["card", "card=visa;club=club-77", "card=[Filtered];club=club-77"],
+  ["IBAN", "iban=DE89 3704;club=club-77", "iban=[Filtered];club=club-77"],
+  ["card number", "lookup(cardNumber=4242 4242) failed for user-7f3a", "lookup(cardNumber=[Filtered]) failed for user-7f3a"],
+])("a bare %s ends at the first delimiter, and the text after it stays", (_kind, text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
 // A token is one word, so the text after it stays

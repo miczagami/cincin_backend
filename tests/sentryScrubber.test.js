@@ -650,46 +650,54 @@ test("scrubbing keeps what diagnosing the error needs", () => {
 // runs on the event loop, so its time must grow with the text's length, never with its square
 const LONG = 1_000_000;
 test.each([
-  ["a long run of word characters", "a".repeat(LONG)],
-  ["many lists after a key that are never closed", "name: [a ".repeat(LONG / 9)],
-  ["many Dates after a key that are never closed", "dob: new Date(".repeat(LONG / 14)],
-  ["many dash-joined starts of a token", "eyJa-".repeat(LONG / 5)],
-  ["a quoted name that is never closed", 'name: "' + "Jane ".repeat(LONG / 5)],
-  ["a quoted value that is never closed, holding a run of backslashes", 'password: "' + "\\".repeat(LONG)],
-  ["many quoted values, each never closed on its line", 'displayName: "a\\\n'.repeat(LONG / 18)],
-  ["many escaped quotes in one quoted name", 'name: "' + '\\"'.repeat(LONG / 2) + '"'],
-  ["many bare names, each running to the end of its line", "name=Jane Doe\n".repeat(LONG / 14)],
-  ["many bare card numbers, each running to the end of its line", "cardNumber=4242 4242\n".repeat(LONG / 21)],
-  ["many bare passwords, each a word and then more to the end of its line", "password=hun;ter2 x\n".repeat(LONG / 20)],
-  ["many addresses joined with no space between them", "a@b.co+".repeat(LONG / 7)],
-  ["many words that start a two-word key", "account ".repeat(LONG / 8)],
-  ["many keys that aren't sensitive", "x: ".repeat(LONG / 3)],
-  ["many words that could be the first of a two-word key", "Mobile ".repeat(LONG / 7)],
-  ["many numbers that could follow a key with no separator", "phone 1 ".repeat(LONG / 8)],
-  ["a long run of spaces after a word", "phone" + " ".repeat(LONG) + "x"],
-  ["many hyphen-joined words before a separator", "a-".repeat(LONG / 2) + "key=1"],
-  ["a long run of dashes", "-".repeat(LONG) + "x"],
-  ["a long run of dashes before a key", "-".repeat(LONG) + "password=hunter2"],
-  ["a long run of digits", "1".repeat(LONG) + " x"],
-  ["a token of digits in many groups, ending in a letter", "otp=" + "1 ".repeat(LONG / 2) + "x"],
-  ["many tokens of digits in groups", "otp=1 2 3 x ".repeat(LONG / 12)],
-  ["many dashed options that aren't sensitive", "--x ".repeat(LONG / 4)],
-  ["many keys that start with a digit", "2x: ".repeat(LONG / 4)],
-  ["a long key that ends in a phone key's words", "a".repeat(LONG) + "_phone_number=1"],
-  ["many keys of words, none of them a phone key", "phone_x: ".repeat(LONG / 9)],
-  ["a quoted key of many words that is never closed", '"' + "Mobile ".repeat(LONG / 7)],
-  ["many quoted keys of many words, none closed", '"a b c d '.repeat(LONG / 9)],
-  ["a quoted key of very many words", '"' + "a ".repeat(LONG / 2) + 'b": 1'],
-  ["many keys with brackets and indexes after them, none of them sensitive", "x[a][b].1: ".repeat(LONG / 11)],
-  ["a key with a long run of brackets after it", "phone" + "[]".repeat(LONG / 2) + "x"],
-  ["a quoted key with a long run of indexes after it, never closed", '"phone' + ".1".repeat(LONG / 2)],
-  ["a list running on over many lines", "names:\n" + "  - Jane\n".repeat(LONG / 9)],
-  ["many keys, each with a list on the line after it", "names:\n  - Jane\n".repeat(LONG / 16)],
-  ["many values ending in a comma, each line a key", "names=a,\n".repeat(LONG / 9)],
-  ["a value ending in a comma, then a long line of spaces", "names=a," + " ".repeat(LONG) + "\nx"],
-])("scrubbing %s finishes well under a second", (_shape, text) => {
-  const started = Date.now();
-  scrubEvent({ message: text });
+  ["a long run of word characters", (n) => "a".repeat(n)],
+  ["many lists after a key that are never closed", (n) => "name: [a ".repeat(n / 9)],
+  ["many Dates after a key that are never closed", (n) => "dob: new Date(".repeat(n / 14)],
+  ["many dash-joined starts of a token", (n) => "eyJa-".repeat(n / 5)],
+  ["a quoted name that is never closed", (n) => 'name: "' + "Jane ".repeat(n / 5)],
+  ["a quoted value that is never closed, holding a run of backslashes", (n) => 'password: "' + "\\".repeat(n)],
+  ["many quoted values, each never closed on its line", (n) => 'displayName: "a\\\n'.repeat(n / 18)],
+  ["many escaped quotes in one quoted name", (n) => 'name: "' + '\\"'.repeat(n / 2) + '"'],
+  ["many bare names, each running to the end of its line", (n) => "name=Jane Doe\n".repeat(n / 14)],
+  ["many bare card numbers, each running to the end of its line", (n) => "cardNumber=4242 4242\n".repeat(n / 21)],
+  ["many bare passwords, each a word and then more to the end of its line", (n) => "password=hun;ter2 x\n".repeat(n / 20)],
+  ["many addresses joined with no space between them", (n) => "a@b.co+".repeat(n / 7)],
+  ["many words that start a two-word key", (n) => "account ".repeat(n / 8)],
+  ["many keys that aren't sensitive", (n) => "x: ".repeat(n / 3)],
+  ["many words that could be the first of a two-word key", (n) => "Mobile ".repeat(n / 7)],
+  ["many numbers that could follow a key with no separator", (n) => "phone 1 ".repeat(n / 8)],
+  ["a long run of spaces after a word", (n) => "phone" + " ".repeat(n) + "x"],
+  ["many hyphen-joined words before a separator", (n) => "a-".repeat(n / 2) + "key=1"],
+  ["a long run of dashes", (n) => "-".repeat(n) + "x"],
+  ["a long run of dashes before a key", (n) => "-".repeat(n) + "password=hunter2"],
+  ["a long run of digits", (n) => "1".repeat(n) + " x"],
+  ["a token of digits in many groups, ending in a letter", (n) => "otp=" + "1 ".repeat(n / 2) + "x"],
+  ["many tokens of digits in groups", (n) => "otp=1 2 3 x ".repeat(n / 12)],
+  ["many dashed options that aren't sensitive", (n) => "--x ".repeat(n / 4)],
+  ["many keys that start with a digit", (n) => "2x: ".repeat(n / 4)],
+  ["a long key that ends in a phone key's words", (n) => "a".repeat(n) + "_phone_number=1"],
+  ["many keys of words, none of them a phone key", (n) => "phone_x: ".repeat(n / 9)],
+  ["a quoted key of many words that is never closed", (n) => '"' + "Mobile ".repeat(n / 7)],
+  ["many quoted keys of many words, none closed", (n) => '"a b c d '.repeat(n / 9)],
+  ["a quoted key of very many words", (n) => '"' + "a ".repeat(n / 2) + 'b": 1'],
+  ["many keys with brackets and indexes after them, none of them sensitive", (n) => "x[a][b].1: ".repeat(n / 11)],
+  ["a key with a long run of brackets after it", (n) => "phone" + "[]".repeat(n / 2) + "x"],
+  ["a quoted key with a long run of indexes after it, never closed", (n) => '"phone' + ".1".repeat(n / 2)],
+  ["a list running on over many lines", (n) => "names:\n" + "  - Jane\n".repeat(n / 9)],
+  ["many keys, each with a list on the line after it", (n) => "names:\n  - Jane\n".repeat(n / 16)],
+  ["many values ending in a comma, each line a key", (n) => "names=a,\n".repeat(n / 9)],
+  ["a value ending in a comma, then a long line of spaces", (n) => "names=a," + " ".repeat(n) + "\nx"],
+])("scrubbing %s takes time in proportion to its length", (_shape, textOf) => {
+  // The quickest of two scrubs, so a pause of the event loop elsewhere in the suite counts once
+  const timeOf = (text) => Math.min(...[1, 2].map(() => {
+    const started = performance.now();
+    scrubEvent({ message: text });
+    return performance.now() - started;
+  }));
+  const quarter = timeOf(textOf(LONG / 4));
+  const whole = timeOf(textOf(LONG));
 
-  expect(Date.now() - started).toBeLessThan(1000);
+  // Four times the text takes about four times as long; sixteen times would be its square. A
+  // quarter too quick to time well counts as 10 ms.
+  expect(whole / Math.max(quarter, 10)).toBeLessThan(10);
 });

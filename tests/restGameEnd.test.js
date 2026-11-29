@@ -1,14 +1,19 @@
 /**
- * The host's End over the API, against a mocked database: the outcomes a real database only gives
- * in a race.
+ * Ending a game over the API (the host's End, the last player opting out), against a mocked
+ * database: the outcomes a real database only gives in a race or a fault.
  */
 jest.mock("../src/config/database", () => ({
   $transaction: jest.fn(),
   session: { findUnique: jest.fn() },
   game: { findUnique: jest.fn() },
+  gamePlayer: { findFirst: jest.fn(), update: jest.fn(), count: jest.fn() },
+  guestPlayer: { count: jest.fn() },
 }));
 
+jest.mock("../src/services/palateProfileService", () => ({ recordGameResults: jest.fn() }));
+
 const prisma = require("../src/config/database");
+const palateProfileService = require("../src/services/palateProfileService");
 const { signIn } = require("./signedIn");
 const { startRecordingSentry } = require("./recordingSentry");
 const { captureConsole } = require("./captureConsole");
@@ -40,7 +45,11 @@ afterEach(() => {
 });
 
 const post = async (path) => {
-  const res = await fetch(`${server.base}/api${path}`, { method: "POST", headers: { authorization: `Bearer ${token}` } });
+  const res = await fetch(`${server.base}/api${path}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: "{}",
+  });
   return { status: res.status, body: await res.json() };
 };
 
@@ -52,4 +61,27 @@ test("an End that finds the game already ended by another is refused as for an e
   prisma.$transaction.mockResolvedValue(0); // nothing left to end
 
   expect(await post("/games/game-1/end")).toEqual({ status: 400, body: { error: "Game is not in progress" } });
+});
+
+// The game has ended by then, so the fault is reported, naming the player whose action ended it
+test.each([
+  ["the host's End", "/games/game-1/end", "HOST_ENDED"],
+  ["the last player opting out", "/games/game-1/opt-out", "ALL_OPTED_OUT"],
+])("a fault recording palate stats after %s ends the game is reported with the player's ID", async (_action, path, reason) => {
+  prisma.game.findUnique.mockResolvedValue({ ...GAME, players: [{ userId: HOST.id, guesses: [] }] });
+  prisma.gamePlayer.findFirst.mockResolvedValue({ id: "player-1", status: "ACTIVE", totalScore: 4 });
+  prisma.gamePlayer.count.mockResolvedValue(0);
+  prisma.guestPlayer.count.mockResolvedValue(0);
+  prisma.$transaction.mockResolvedValue(1); // the end commits
+  palateProfileService.recordGameResults.mockImplementation(() => Promise.reject(new Error("Palate write timed out")));
+
+  expect((await post(path)).status).toBe(200);
+
+  const events = await sentry.events();
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({
+    exception: { values: [{ value: "Palate write timed out" }] },
+    tags: { game_end: reason },
+    user: { id: HOST.id },
+  });
 });

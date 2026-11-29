@@ -29,8 +29,9 @@ async function clubWithSeason() {
 
 /** Club games the player played, one per score: approved and finished this season unless `game` says otherwise. */
 async function playGames({ clubId }, player, scores, game = {}) {
+  const games = [];
   for (const score of scores) {
-    await prisma.game.create({
+    games.push(await prisma.game.create({
       data: {
         hostId: host.id,
         bottleId: BOTTLE_ID,
@@ -42,8 +43,10 @@ async function playGames({ clubId }, player, scores, game = {}) {
         players: { create: { userId: player.id, totalScore: score } },
         ...game,
       },
-    });
+      include: { players: true },
+    }));
   }
+  return games;
 }
 
 /** A new club member who has played approved club games this season, one game per score. */
@@ -218,21 +221,9 @@ test("season history leaves awards without an Iron Stomach award as they are", a
 // ── Characterization: Most Improved and Precision King read the same season games as the standings ──
 
 /** One club game the player played, ending `minutesAgo` minutes ago: approved and finished unless `game` says otherwise. */
-async function gameAt({ clubId }, player, score, minutesAgo, game = {}) {
-  return prisma.game.create({
-    data: {
-      hostId: host.id,
-      bottleId: BOTTLE_ID,
-      gameCode: Math.random().toString(36).slice(2, 8).toUpperCase(),
-      status: "COMPLETED",
-      endedAt: new Date(Date.now() - minutesAgo * 60 * 1000),
-      cellarClubId: clubId,
-      clubApprovalStatus: "APPROVED",
-      players: { create: { userId: player.id, totalScore: score } },
-      ...game,
-    },
-    include: { players: true },
-  });
+async function gameAt(club, player, score, minutesAgo, game = {}) {
+  const [played] = await playGames(club, player, [score], { endedAt: new Date(Date.now() - minutesAgo * 60 * 1000), ...game });
+  return played;
 }
 
 test("Most Improved compares each player's first and second half of the season's approved games", async () => {

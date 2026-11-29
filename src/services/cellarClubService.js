@@ -624,8 +624,10 @@ async function getSeasonLeaderboard(clubId, seasonId) {
 async function endSeason(clubId, seasonId, adminUserId) {
   await requireAdmin(clubId, adminUserId);
 
-  const season = await prisma.season.findUnique({ where: { id: seasonId } });
-  if (!season || season.status !== "ACTIVE") {
+  // The season must belong to the club in the path, whose admin was just checked
+  const season = await prisma.season.findFirst({ where: { id: seasonId, clubId } });
+  if (!season) throw Object.assign(new Error("Season not found"), { statusCode: 404 });
+  if (season.status !== "ACTIVE") {
     throw Object.assign(new Error("Season not found or already ended"), { statusCode: 400 });
   }
 

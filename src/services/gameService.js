@@ -1330,9 +1330,8 @@ async function getResultsByShareToken(shareToken) {
   if (!game) throw new AppError("Shared results not found", 404);
   if (game.status !== "COMPLETED") throw new AppError("Game is not yet completed", 400);
 
-  // Use a simplified version of getResults that doesn't require auth
-  // Fetch same data but return it without userId for privacy
-  return getResults(game.id, game.hostId);
+  // A shared link shows the results to anyone who has it, so there is no viewer to check
+  return getGameResults(game.id);
 }
 
 // ═══════════════════════════════════════════

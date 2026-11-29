@@ -4,6 +4,19 @@
  * logs carry no device token and no title, which can name a player.
  */
 jest.mock("@sendgrid/mail", () => ({ setApiKey: jest.fn(), send: jest.fn(async () => [{ statusCode: 202 }]) }));
+// The push services' clients, so a push takes the path it takes in production without the network
+const mockFcmSend = jest.fn(async () => "projects/cincin-test/messages/0:1764400000");
+jest.mock("firebase-admin", () => ({
+  apps: [],
+  credential: { cert: jest.fn(() => ({})) },
+  initializeApp: jest.fn(),
+  messaging: () => ({ send: mockFcmSend }),
+}));
+const mockApnsSend = jest.fn(async (_notification, device) => ({ sent: [{ device }], failed: [] }));
+jest.mock("@parse/node-apn", () => ({
+  Provider: jest.fn(() => ({ send: mockApnsSend, shutdown: jest.fn() })),
+  Notification: jest.fn(),
+}));
 jest.mock("../src/config/database", () => ({
   user: { findUnique: jest.fn() },
   notification: { create: jest.fn(async () => ({ id: "notif-1" })), update: jest.fn() },
@@ -34,10 +47,13 @@ beforeEach(() => {
   captured = captureConsole();
 });
 
+const originalPush = { ...config.push };
+
 afterEach(() => {
   jest.restoreAllMocks();
   config.env = originalEnv;
   config.email.sendgridApiKey = originalKey;
+  Object.assign(config.push, originalPush);
 });
 
 describe("account emails", () => {
@@ -145,6 +161,25 @@ describe("logs of a notification", () => {
     for (const { token } of tokens) expect(captured.output()).not.toContain(token.slice(0, 8));
     expect(captured.output()).toContain("club_join");
     expect(captured.output()).not.toContain("Jane");
+  });
+
+  test.each([
+    ["FCM", { id: "push-token-1", platform: "web", token: "fcm-7Hq2LmZx9Pw3Rt5Vb8Nc1Kd4Fg6Jh0" }, () => mockFcmSend],
+    ["APNs", { id: "push-token-2", platform: "ios", token: "apns-3Df5Gh7Jk9Lm1Np3Qr5St7Uv9Wx1Yz" }, () => mockApnsSend],
+  ])("a push sent through %s logs the device's token record, not its token, the title or the body", async (_service, device, send) => {
+    config.env = "production";
+    config.push.fcmServiceAccount = JSON.stringify({ project_id: "cincin-test" });
+    Object.assign(config.push, { apnsKeyPath: "/keys/AuthKey.p8", apnsKeyId: "KEY123", apnsTeamId: "TEAM123" });
+    prisma.pushToken.findMany.mockResolvedValue([device]);
+    const named = { ...NAMED, body: "Say hello to Jane Citizen." };
+
+    await expect(notificationService.sendPushNotification(USER.id, named)).resolves.toBe(true);
+
+    expect(send()).toHaveBeenCalled();
+    expect(captured.output()).toContain(`token ${device.id}`);
+    expect(captured.output()).not.toContain(device.token.slice(0, 8));
+    expect(captured.output()).not.toContain("Jane");
+    expect(captured.output()).not.toContain("Say hello");
   });
 
   test.each([

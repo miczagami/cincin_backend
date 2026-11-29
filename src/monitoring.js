@@ -67,6 +67,8 @@ const CUT = "[cut]";
 // after a card, a bank account or a PIN
 const PHONE_WORDS = ["phone", "mobile", "tel"];
 const NUMBERED_WORDS = ["card", "cvc", "cvv", "iban", "bsb", "account", "acct", "pin"];
+// Short for an account, as a word of a key ("Acc no")
+const WHOLE_NUMBERED_KEYS = ["acc"];
 const SENSITIVE_WORDS = [
   // People's names, dates of birth, addresses, phone numbers and emails
   "firstname", "lastname", "fullname", "displayname", "username", "surname", "givenname", "familyname", "customername",
@@ -81,8 +83,10 @@ const SENSITIVE_WORDS = [
   // Provider payloads: Onfido applicants, documents and reports; Stripe customers
   "applicant", "document", "report", "breakdown", "properties", "idnumbers", "payload", "customerdetails",
   "billingdetails", "shipping", "paymentmethoddetails",
-  // Tokens, API keys and one-time codes (smsOtp, otp_code)
-  "token", "apikey", "otp",
+  // Tokens, API keys and one-time codes (smsOtp, otp_code); credentials, sessions and the people a
+  // record names
+  "token", "apikey", "otp", "credential", "sessionid", "jwt", "auth", "msisdn", "holder", "owner", "recipient", "contact",
+  "author", "mailinglist", "nick", "label",
 ];
 // People's names: any key that holds "name" (nicknames, guestPlayerNames, adminName, hostName),
 // unless it is one of the names of things in NOT_KEYS (a frame's "filename", a model's "modelName").
@@ -93,7 +97,13 @@ const NAME_WORDS = ["name"];
 const WHOLE_PHONE_KEYS = ["cell"];
 // A card's expiry ("exp 12/29"), and a date of birth ("born 19900412")
 const WHOLE_DATE_KEYS = ["exp", "expires", "born"];
-const WHOLE_KEYS = [...WHOLE_PHONE_KEYS, ...WHOLE_DATE_KEYS, "raw"];
+const WHOLE_KEYS = [...WHOLE_PHONE_KEYS, ...WHOLE_DATE_KEYS, ...WHOLE_NUMBERED_KEYS, "raw"];
+// Words that are keys only as the whole of one, so a label they are one word of stays ("Session
+// expired: ...", "Failed to connect: ...", "Error from server: ..."): under an object key, or
+// written alone ("To: Jane Citizen", "--pass hunter2", "x-access: ..."). Mobile numbers go
+// straight after the short words for them ("Ph 412 345 678").
+const ONLY_WHOLE_PHONE_KEYS = ["mob", "ph"];
+const ONLY_WHOLE_KEYS = new Set([...ONLY_WHOLE_PHONE_KEYS, "pass", "pw", "session", "sid", "to", "from", "fcm", "xaccess"]);
 // Codes and keys: a key that ends in "code" or "key" (a securityCode, a "Private key"), plural or
 // numbered, holds a secret
 const CODE_OR_KEY = /(?:code|key)$/;
@@ -121,10 +131,11 @@ const holdsName = holdsOneOf(NAME_WORDS, []);
  * Whether a key is sensitive: by the words it holds (`held`; names only with `names`) or by how it
  * ends (`end`), as a whole key is.
  */
-const isSensitiveKey = (key, { names = true, held = true, end = true } = {}) => {
+const isSensitiveKey = (key, { names = true, held = true, end = true, whole = true } = {}) => {
   const k = normaliseKey(key);
   if (NOT_KEYS.has(k) || NOT_KEYS.has(singular(k))) return false;
-  return (held && (holdsSensitive(k) || (names && holdsName(k)))) || (end && CODE_OR_KEY.test(singular(k)));
+  return (held && (holdsSensitive(k) || (names && holdsName(k)))) || (end && CODE_OR_KEY.test(singular(k))) ||
+    (whole && (ONLY_WHOLE_KEYS.has(k) || ONLY_WHOLE_KEYS.has(singular(k))));
 };
 
 // Card numbers: 13 to 19 digits that pass the Luhn check, the first 2 to 6 (so a timestamp, which
@@ -275,7 +286,11 @@ function keysWritten(written, index) {
   const lastParts = parts.map((_, i) => (i === 0 || i >= parts.length - 3 ? parts.slice(i).join("-") : "")).filter(Boolean);
   // A word that only looks like a key is no part of one run together with another ("v2 mobile_os=")
   const keyWords = words.map((word) => (NOT_KEYS.has(normaliseKey(word)) ? "|" : word));
-  return { keys: [...new Set([keyWords.join(""), ...words, ...lastParts, ...inBrackets])], lastTwoWords: words.slice(-2).join("") };
+  return {
+    keys: [...new Set([keyWords.join(""), ...words, ...lastParts, ...inBrackets])],
+    whole: written,
+    lastTwoWords: words.slice(-2).join(""),
+  };
 }
 
 // Where a value written in text ends can't be told from the text (a name can hold brackets, commas
@@ -319,10 +334,11 @@ const NUMBER_ENDING = /(?:number|no|num|nr|token|apikey|otp)$/;
 const endsInOneOf = (words) => new RegExp(`(?:${words.join("|")})$`);
 const PHONE_END = endsInOneOf([...PHONE_WORDS, ...WHOLE_PHONE_KEYS]);
 // A date straight after an expiry or a date of birth word is its value ("card expires 12/2029")
-const NUMBER_END = endsInOneOf([...NUMBERED_WORDS, ...WHOLE_DATE_KEYS, "expiry", "expire", "expiration", "dob", "birth", "birthday", "birthdate"]);
+const NUMBER_END = endsInOneOf([...NUMBERED_WORDS, ...WHOLE_NUMBERED_KEYS, ...WHOLE_DATE_KEYS, "expiry", "expire", "expiration", "dob", "birth", "birthday", "birthdate"]);
 const PHONE_NUMBER_AFTER_KEY = /(?:\[phone\]|\+\d|\(?0|\d(?:[ -]?\d){5})[^\r\n]*/y;
 const NUMBER_AFTER_KEY = new RegExp(String.raw`(?:${NUMBER_STARTS})[^\r\n]*`, "y");
-function numberAfter(lastTwoWords) {
+function numberAfter(lastTwoWords, whole) {
+  if (ONLY_WHOLE_PHONE_KEYS.includes(normaliseKey(whole))) return NUMBER_AFTER_KEY;
   const k = singular(normaliseKey(lastTwoWords));
   if (NUMBER_ENDING.test(k) || CODE_OR_KEY.test(k)) return NUMBER_AFTER_KEY;
   if (PHONE_END.test(k)) return k.endsWith("iphone") ? PHONE_NUMBER_AFTER_KEY : NUMBER_AFTER_KEY;
@@ -338,10 +354,11 @@ const KEY_GOES_ON = new RegExp(
 
 // How the value after a written key is read, or null when the key isn't sensitive: to the end of
 // its line, or with no separator, as a number after the key, or past the rest of the key
-function valueReader({ keys, lastTwoWords }, { noSeparator }) {
-  const sensitive = keys.some((key) => isSensitiveKey(key, { end: false })) || isSensitiveKey(lastTwoWords, { held: false });
+function valueReader({ keys, whole, lastTwoWords }, { noSeparator }) {
+  const sensitive = keys.some((key) => isSensitiveKey(key, { end: false, whole: false })) ||
+    isSensitiveKey(lastTwoWords, { held: false, whole: false }) || isSensitiveKey(whole, { held: false, end: false });
   if (!sensitive) return null;
-  return noSeparator ? numberAfter(lastTwoWords) ?? KEY_GOES_ON : TO_LINE_END;
+  return noSeparator ? numberAfter(lastTwoWords, whole) ?? KEY_GOES_ON : TO_LINE_END;
 }
 
 // The path a key after a dot is in ("card." of "card.number", "cards[0]." of "cards[0].number"): its

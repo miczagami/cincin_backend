@@ -9,14 +9,15 @@ function errorHandler(err, req, res, _next) {
   // Faults (5xx) go to error monitoring; expected client errors (4xx) don't
   reportError(err, { userId: req.user?.id });
 
-  // Expected client errors (bad input, auth failures) get one line; everything else the full error
-  if (err.statusCode && err.statusCode < 500) {
-    console.warn(`[WARN] ${req.method} ${req.path}: ${err.statusCode} ${err.message}`);
+  const { status, body } = errorResponse(err, { production: config.env === "production" });
+
+  // Expected client errors (bad input, auth failures) get one line; faults the full error
+  if (status < 500) {
+    console.warn(`[WARN] ${req.method} ${req.path}: ${status} ${err.message}`);
   } else {
     console.error(`[ERROR] ${req.method} ${req.path}:`, err);
   }
 
-  const { status, body } = errorResponse(err, { production: config.env === "production" });
   res.status(status).json(body);
 }
 

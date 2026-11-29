@@ -3,6 +3,9 @@
  * and error monitoring, so a 4xx answer is never reported as a fault, and a 5xx always is.
  */
 
+// A fault's message can name internals, so production doesn't send it
+const faultBody = (err, { production }) => ({ error: production ? "Internal server error" : err.message });
+
 // Each kind of error the API knows, in the order they are tried. The last one matches everything.
 const ERROR_KINDS = [
   {
@@ -21,6 +24,19 @@ const ERROR_KINDS = [
     body: (err) => ({ error: "Validation failed", details: err.errors }),
   },
   {
+    // A declined card is the player's to fix, and Stripe writes its message for customers
+    is: (err) => err?.type === "StripeCardError",
+    status: () => 402,
+    body: (err) => ({ error: err.message }),
+  },
+  {
+    // Any other Stripe error is the API failing (a price Stripe doesn't know, a rotated key, an outage),
+    // whatever HTTP status Stripe answered the API with
+    is: (err) => typeof err?.type === "string" && err.type.startsWith("Stripe"),
+    status: () => 502,
+    body: faultBody,
+  },
+  {
     is: (err) => Boolean(err?.statusCode), // AppError, body-parser and other http errors
     status: (err) => err.statusCode,
     body: (err) => ({ error: err.message, ...(err.details && { details: err.details }) }),
@@ -28,7 +44,7 @@ const ERROR_KINDS = [
   {
     is: () => true, // anything unexpected
     status: () => 500,
-    body: (err, { production }) => ({ error: production ? "Internal server error" : err.message }),
+    body: faultBody,
   },
 ];
 

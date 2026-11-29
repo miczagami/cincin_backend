@@ -157,6 +157,8 @@ test.each([
   ["a bare date of birth holding spaces", "age check failed: dateOfBirth=12 April 1990", ["April", "1990"]],
   ["a bare address holding spaces", "Stripe 400: address=12 Vine St", ["Vine St"]],
   ["a bare phone number holding spaces", "SMS failed: phone=+61 400 123 456", ["400 123 456"]],
+  ["a bare mobile number holding spaces", "SMS failed: mobile=+61 412 345 678", ["412 345 678"]],
+  ["a bare tel number holding spaces", "SMS failed: tel=+61 412 345 678", ["412 345 678"]],
   ["a bare card number holding spaces", "Stripe 402: cardNumber=4242 4242 4242 4242 end", ["4242"]],
   ["a bare IBAN holding spaces", "payout failed: iban=DE89 3704 0044 0532 0130 00", ["3704", "0130"]],
   ["a bare account number holding spaces", "payout failed: accountNumber=12 3456 7890", ["3456", "7890"]],
@@ -169,6 +171,10 @@ test.each([
   ["a bare secret holding a space", "Onfido 401: client_secret=s3cr3t s4lt", ["s4lt"]],
   ["a bare password holding a semicolon", "login failed: password=hun;ter2x", ["ter2x"]],
   ["a bare password holding a closing parenthesis", "login failed: password=hun)ter2x", ["ter2x"]],
+  ["a bare bank account holding spaces", "payout failed: bankAccount=12 3456 7890", ["3456", "7890"]],
+  ["an account number whose key is two words", "payout failed: account number: 12 3456 7890", ["3456", "7890"]],
+  ["a bare password written as pwd", "login failed: pwd=hunter2", ["hunter2"]],
+  ["a bare PIN", "card declined: pin=1234", ["1234"]],
 ])("scrubbing removes %s from message text", (_shape, text, secrets) => {
   const { message } = scrubEvent({ message: text });
 
@@ -240,6 +246,7 @@ test.each([
   ["a key that ends in names", { nicknames: ["JJ"] }, "JJ"],
   ["a card number", { cardNumber: "4242 4242 4242 4242" }, "4242"],
   ["an IBAN", { iban: "DE89 3704 0044 0532 0130 00" }, "3704"],
+  ["an account number", { accountNumber: "12 3456 7890" }, "3456"],
 ])("scrubbing removes %s under an object key, as it does in text", (_kind, extra, secret) => {
   expect(JSON.stringify(scrubEvent({ extra }).extra)).not.toContain(secret);
 });
@@ -306,6 +313,7 @@ test.each([
   ["many bare card numbers, each running to the end of its line", "cardNumber=4242 4242\n".repeat(LONG / 21)],
   ["many bare passwords, each a word and then more to the end of its line", "password=hun;ter2 x\n".repeat(LONG / 20)],
   ["many addresses joined with no space between them", "a@b.co+".repeat(LONG / 7)],
+  ["many words that start a two-word key", "account ".repeat(LONG / 8)],
 ])("scrubbing %s finishes well under a second", (_shape, text) => {
   const started = Date.now();
   scrubEvent({ message: text });

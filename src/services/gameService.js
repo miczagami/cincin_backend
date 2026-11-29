@@ -1184,6 +1184,11 @@ async function getResults(gameId, userId) {
   return resultsOf(game);
 }
 
+/** A game's results, as everyone in it is shown them, with no viewer to check: for its room. */
+async function getGameResults(gameId) {
+  return resultsOf(await findResultsGame(gameId));
+}
+
 /** The game, as its results are built from: its bottle, and its players and guests with their guesses. */
 async function findResultsGame(gameId) {
   const game = await prisma.game.findUnique({
@@ -1590,6 +1595,7 @@ module.exports = {
   hostEndGame,
   endGameOnce,
   getResults,
+  getGameResults,
   getResultsByShareToken,
   getGameHistory,
   queueOfflineGame,

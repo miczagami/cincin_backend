@@ -55,11 +55,15 @@ function errorStatus(err) {
   return kindOf(err).status(err);
 }
 
+// The configured environment, read when an error is answered: monitoring loads this module at
+// preload, before config may be loaded (it refuses to load without production's settings)
+const configuredForProduction = () => require("../config").env === "production";
+
 /**
- * The status and JSON body the API answers `err` with. In production an unexpected error's
- * message is not sent.
+ * The status and JSON body the API answers `err` with. In production (the configured environment,
+ * unless `production` says otherwise) an unexpected error's message is not sent.
  */
-function errorResponse(err, { production }) {
+function errorResponse(err, { production = configuredForProduction() } = {}) {
   const kind = kindOf(err);
   return { status: kind.status(err), body: kind.body(err, { production }) };
 }

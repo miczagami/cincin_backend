@@ -93,7 +93,7 @@ function initSocketServer(httpServer) {
         reportError(err, { userId: socket.userId, tags: { ws_event: event } });
         // The same answer the REST API gives: in production a fault's own message (Prisma's text,
         // with ids in it) stays on the server
-        if (ack) ack({ success: false, error: errorResponse(err, { production: config.env === "production" }).body.error });
+        if (ack) ack({ success: false, error: errorResponse(err).body.error });
       }
     });
 

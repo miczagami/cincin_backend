@@ -156,7 +156,7 @@ const NEXT_WORD = String.raw`[ \t]+[A-Za-z_][\w-]*`;
 const INDEX = String.raw`(?:\[[\w-]*\]|\.\d+)*`;
 const KEY_IN_TEXT = new RegExp(
   String.raw`(?:(["'])(?<![\w-])-*(${KEY_WORD}(?:${NEXT_WORD})*)(${INDEX})\1|(?<![\w-])(?!(?<=\.)\d)-*(${KEY_WORD}(?:${NEXT_WORD}){0,2})(${INDEX}))` +
-  String.raw`(?:[ \t]*[:=][ \t]*(["']?)|(\.?[ \t]+)(?=\+?\d))`, "g");
+  String.raw`(?:\s*[:=][^\S\r\n]*(["']?)|(\.?[ \t]+)(?=\+?\d))`, "g");
 /**
  * The keys a key written in text can be: its words run together ("Phone number", "PIN num",
  * "Customer Phone Number Here"), each word alone ("failed name=...", "{"name of guest": ...}"), its
@@ -182,21 +182,28 @@ function keysWritten(written, index) {
 // the end of its line.
 const TO_LINE_END = /[^\r\n]+/y;
 // A value runs on to the lines after it when it is empty on its line, or ends in a comma or opens a
-// bracket (a list or an object written over lines). After a line that ends in a comma or opens a
-// bracket, the next line goes with it; after any other, the next line goes when it starts with a
-// space, a tab or a "-", as a list's lines do. Each line is read once.
+// bracket (a list or an object written over lines). An empty value is the next line that has text,
+// whatever it holds ("password:\nhunter2"), past any blank lines. After a line that ends in a comma
+// or opens a bracket, the next line goes with it; after any other, the next line goes when it
+// starts with a space, a tab or a "-", as a list's lines do. Each line is read once.
 const NEXT_LINE = /(?:\r\n?|\n)([^\r\n]*)/y;
 const opensNext = (line) => /[,[{(]$/.test(line.trimEnd());
 function valueEnd(text, valueAt, lineEnd) {
   const value = text.slice(valueAt, lineEnd);
+  let empty = value.trim() === "";
   let open = opensNext(value);
-  if (!open && value.trim() !== "") return lineEnd;
+  if (!open && !empty) return lineEnd;
   let end = lineEnd;
+  let at = lineEnd;
   for (;;) {
-    NEXT_LINE.lastIndex = end;
+    NEXT_LINE.lastIndex = at;
     const next = NEXT_LINE.exec(text);
-    if (!next || !(open || /^[ \t-]/.test(next[1]))) return end;
-    end = NEXT_LINE.lastIndex;
+    if (!next) return end;
+    at = NEXT_LINE.lastIndex;
+    if (empty && next[1].trim() === "") continue;
+    if (!(empty || open || /^[ \t-]/.test(next[1]))) return end;
+    end = at;
+    empty = false;
     open = opensNext(next[1]);
   }
 }

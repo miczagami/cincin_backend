@@ -516,8 +516,42 @@ test("a key with nothing after it filters the rest of its line, keys after it wi
   expect(scrubEvent({ message: "login failed: name=&password=hunter2" }).message).toBe("login failed: name=[Filtered]");
 });
 
-test("a key with nothing after it on its line stays, and the line after it is read", () => {
-  expect(scrubEvent({ message: "login failed: name=\npassword=hunter2" }).message).toBe("login failed: name=\npassword=[Filtered]");
+// A key with nothing after it on its line has its value on the next line that has text, whatever
+// that line holds, as a key written over lines does ("password:\nhunter2"): a key there goes with it
+test("a key with nothing after it on its line filters the next line, a key there with it", () => {
+  expect(scrubEvent({ message: "login failed: name=\npassword=hunter2" }).message).toBe("login failed: name=[Filtered]");
+});
+
+test.each([
+  ["password:\nhunter2", "password:[Filtered]"],
+  ["password=\nhunter2", "password=[Filtered]"],
+  ["password:\r\nhunter2", "password:[Filtered]"],
+  ['"password":\n"hunter2"', '"password":[Filtered]'],
+  ["phone:\n0412 345 678", "phone:[Filtered]"],
+  ["phone:\r\n+61 412 345 678", "phone:[Filtered]"],
+  ["name:\n\nJane Doe", "name:[Filtered]"],
+  ["token:\n\nabc123", "token:[Filtered]"],
+  ["address:\n12 Vine St", "address:[Filtered]"],
+  ["password:\n\n\n  hunter2", "password:[Filtered]"],
+])("a value on the line after its key goes: %j", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
+test("a name on the line after its key in an error goes", () => {
+  const { message } = scrubEvent({ message: "Error: invalid displayName:\nJane Citizen\n    at check (/app/src/x.js:1:2)" });
+
+  expect(message).toContain("[Filtered]");
+  expect(message).not.toContain("Jane");
+});
+
+// The separator can come on the line after the key, and any space after it, a no-break space too
+test.each([
+  ["password\n= hunter2", "password\n= [Filtered]"],
+  ["phone \n: 0412 345 678", "phone \n: [Filtered]"],
+  ["password:\u00a0hunter2", "password:\u00a0[Filtered]"],
+  ["password =\u00a0hunter2", "password =\u00a0[Filtered]"],
+])("a separator after a line break, or before a no-break space, still parts a key from its value: %j", (text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
 // Card and bank values run on as a name does

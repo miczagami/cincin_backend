@@ -150,7 +150,8 @@ test("a player who isn't the host ending the game is not reported", async () => 
 
 test("a fault that keeps the game from ending is reported once, tagged with why it ended and the host's ID", async () => {
   prisma.game.findUnique.mockResolvedValue({ id: "game-1", hostId: USER.id });
-  prisma.$transaction.mockRejectedValue(new Error("Connection pool timed out"));
+  // A new error each try: Sentry drops a second report of the same error, which would hide one
+  prisma.$transaction.mockImplementation(() => Promise.reject(new Error("Connection pool timed out")));
 
   const ack = await emit("game:end", { gameId: "game-1" });
 
@@ -169,7 +170,7 @@ test("a fault that keeps the game from ending when the last player opts out is r
   prisma.gamePlayer.count.mockResolvedValue(0);
   prisma.guestPlayer.count.mockResolvedValue(0);
   prisma.game.update.mockResolvedValue({ id: "game-1", roundSubmissions: 1, currentRound: 1, players: [] });
-  prisma.$transaction.mockRejectedValue(new Error("Connection pool timed out"));
+  prisma.$transaction.mockImplementation(() => Promise.reject(new Error("Connection pool timed out")));
 
   const ack = await emit("game:opt-out", { gameId: "game-1" });
 

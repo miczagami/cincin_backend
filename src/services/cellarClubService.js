@@ -660,16 +660,6 @@ async function endSeason(clubId, seasonId, adminUserId) {
   return { season: { ...season, status: "ENDED" }, leaderboard, awards };
 }
 
-/**
- * Calculate season awards/superlatives (Section 5.6).
- *
- * Phase 4: Now async. Includes all 5 awards:
- *   - Champion (highest total score)
- *   - Sharpest Palate (highest average per game)
- *   - Steady Palate (most consistent scores, among players with STEADY_PALATE_MIN_GAMES games or more)
- *   - Most Improved (score progression: 2nd-half avg − 1st-half avg)
- *   - Precision King (most specific variant bonuses across approved games)
- */
 // Fewer games than this can't show that a player's scores are consistent
 const STEADY_PALATE_MIN_GAMES = 3;
 
@@ -726,6 +716,16 @@ async function findSteadiestPlayer(clubId, seasonId, leaderboard) {
   };
 }
 
+/**
+ * Calculate season awards/superlatives (Section 5.6).
+ *
+ * Phase 4: Now async. Includes all 5 awards:
+ *   - Champion (highest total score)
+ *   - Sharpest Palate (highest average per game)
+ *   - Steady Palate (most consistent scores, among players with STEADY_PALATE_MIN_GAMES games or more)
+ *   - Most Improved (score progression: 2nd-half avg − 1st-half avg)
+ *   - Precision King (most specific variant bonuses across approved games)
+ */
 async function calculateAwards(clubId, seasonId, leaderboard) {
   if (leaderboard.length === 0) return {};
 

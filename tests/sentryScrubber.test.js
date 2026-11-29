@@ -244,9 +244,22 @@ test.each([
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
 
+// After any value, the lines after it that start with a space, a tab or a "-" go with it, past any
+// blank lines, as an address or a YAML block written over lines does
 test.each([
-  ["a value that doesn't run on", "name=Jane Citizen\n    at lookup (/app/src/x.js:1:2)", "name=[Filtered]\n    at lookup (/app/src/x.js:1:2)"],
+  ["an address over lines", "address: 1 Main St\n  Sydney NSW 2000\nretrying", "address: [Filtered]\nretrying"],
+  ["names over lines", "names: Jane Citizen\n  Bob Smith", "names: [Filtered]"],
+  ["a line after a blank line", "address: 1 Main St\n\n  Sydney NSW 2000\nretrying", "address: [Filtered]\nretrying"],
+  ["a stack after a value", "name=Jane Citizen\n    at lookup (/app/src/x.js:1:2)", "name=[Filtered]"],
+  ["a stack after a number with no separator", "phone 2FA setup failed\n    at setup (/app/src/x.js:1:2)", "phone [Filtered]"],
+  ...["|", ">", "|-", ">-"].map((block) => [`a YAML block ${block}`, `secret: ${block}\n  line1 s3cr3t\nnext: 1`, "secret: [Filtered]\nnext: 1"]),
+])("the indented lines after a value go with it: %s", (_shape, text, expected) => {
+  expect(scrubEvent({ message: text }).message).toBe(expected);
+});
+
+test.each([
   ["a blank line after a list", "names=Jane,\n\nretrying", "names=[Filtered]\nretrying"],
+  ["a line that isn't indented after blank lines", "names=Jane\n\nretrying", "names=[Filtered]\n\nretrying"],
 ])("the lines after %s stay", (_shape, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
@@ -875,6 +888,9 @@ test.each([
   ["a quoted key with a long run of encoded indexes, never closed", (n) => '"phone' + "%5B0%5D".repeat(n / 7)],
   ["many brackets never closed", (n) => "a[ b ".repeat(n / 5)],
   ["many encoded brackets never closed", (n) => "a%5Bb%20".repeat(n / 8)],
+  ["a long run of blank lines after a value", (n) => "password: x" + "\n".repeat(n) + "y"],
+  ["many values, each with a blank line and then a line after it", (n) => "name: a\n\nb\n".repeat(n / 12)],
+  ["many empty values, each with blank lines after it", (n) => "name:\n \n\n".repeat(n / 10)],
 ])("scrubbing %s takes time in proportion to its length", (_shape, textOf) => {
   // The quickest of two scrubs, so a pause of the event loop elsewhere in the suite counts once
   const timeOf = (text) => Math.min(...[1, 2].map(() => {

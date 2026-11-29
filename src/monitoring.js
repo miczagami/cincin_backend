@@ -197,18 +197,16 @@ function keysWritten(written, index) {
 // and quotes, a list can hold more than its first value), so a sensitive key's value is filtered to
 // the end of its line.
 const TO_LINE_END = /[^\r\n]+/y;
-// A value runs on to the lines after it when it is empty on its line, or ends in a comma or opens a
-// bracket (a list or an object written over lines). An empty value is the next line that has text,
-// whatever it holds ("password:\nhunter2"), past any blank lines. After a line that ends in a comma
-// or opens a bracket, the next line goes with it; after any other, the next line goes when it
-// starts with a space, a tab or a "-", as a list's lines do. Each line is read once.
+// A value runs on to the lines after it. An empty value is the next line that has text, whatever it
+// holds ("password:\nhunter2"). After a line that ends in a comma or opens a bracket (a list or an
+// object written over lines), the next line goes with it. After any other, the next lines that
+// start with a space, a tab or a "-" go, as a list's, an address's or a YAML block's do. Blank lines
+// are passed over, and go only with a line after them. Each line is read once.
 const NEXT_LINE = /(?:\r\n?|\n)([^\r\n]*)/y;
 const opensNext = (line) => /[,[{(]$/.test(line.trimEnd());
 function valueEnd(text, valueAt, lineEnd) {
-  const value = text.slice(valueAt, lineEnd);
-  let empty = value.trim() === "";
-  let open = opensNext(value);
-  if (!open && !empty) return lineEnd;
+  let empty = text.slice(valueAt, lineEnd).trim() === "";
+  let open = opensNext(text.slice(valueAt, lineEnd));
   let end = lineEnd;
   let at = lineEnd;
   for (;;) {
@@ -216,7 +214,7 @@ function valueEnd(text, valueAt, lineEnd) {
     const next = NEXT_LINE.exec(text);
     if (!next) return end;
     at = NEXT_LINE.lastIndex;
-    if (empty && next[1].trim() === "") continue;
+    if (!open && next[1].trim() === "") continue;
     if (!(empty || open || /^[ \t-]/.test(next[1]))) return end;
     end = at;
     empty = false;

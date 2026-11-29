@@ -71,6 +71,8 @@ const SENSITIVE_WORDS = [
   // People's names, dates of birth, addresses, phone numbers and emails
   "firstname", "lastname", "fullname", "displayname", "username", "surname", "givenname", "familyname", "customername",
   "dob", "birth", "address", ...PHONE_WORDS, "contactnumber", "cellno", "cellnumber", "email",
+  // A card's expiry
+  "expiry", "expiration",
   // Card and bank account numbers and PINs
   ...NUMBERED_WORDS, "routingnumber", "sortcode",
   // Passwords, secrets, credentials; cookies and signatures, which hold more than one word
@@ -89,7 +91,9 @@ const SENSITIVE_WORDS = [
 const NAME_WORDS = ["name"];
 // Words too short to be read inside a longer key, as a whole key; "cell" is a phone word too
 const WHOLE_PHONE_KEYS = ["cell"];
-const WHOLE_KEYS = [...WHOLE_PHONE_KEYS, "raw"];
+// A card's expiry ("exp 12/29"), and a date of birth ("born 19900412")
+const WHOLE_DATE_KEYS = ["exp", "expires", "born"];
+const WHOLE_KEYS = [...WHOLE_PHONE_KEYS, ...WHOLE_DATE_KEYS, "raw"];
 // Codes and keys: a key that ends in "code" or "key" (a securityCode, a "Private key"), plural or
 // numbered, holds a secret
 const CODE_OR_KEY = /(?:code|key)$/;
@@ -123,9 +127,42 @@ const isSensitiveKey = (key, { names = true, held = true, end = true } = {}) => 
   return (held && (holdsSensitive(k) || (names && holdsName(k)))) || (end && CODE_OR_KEY.test(singular(k)));
 };
 
+// Card numbers: 13 to 19 digits that pass the Luhn check, the first 2 to 6 (so a timestamp, which
+// starts with 1, stays). The longest run of them that passes goes, and the digits after it stay.
+function luhn(digits) {
+  let sum = 0;
+  for (let i = 0; i < digits.length; i += 1) {
+    let d = Number(digits[digits.length - 1 - i]);
+    if (i % 2 === 1) d = d * 2 > 9 ? d * 2 - 9 : d * 2;
+    sum += d;
+  }
+  return sum % 10 === 0;
+}
+// The run is tried whole, then up to each gap in it from the last ("4242 4242 4242 4242 1")
+function cardOrNot(match) {
+  const ends = [match.length, ...[...match.matchAll(/[ .-]/g)].map((gap) => gap.index).reverse()];
+  for (const end of ends) {
+    const digits = match.slice(0, end).replace(/\D/g, "");
+    if (digits.length >= 13 && luhn(digits)) return `[card]${match.slice(end)}`;
+  }
+  return match;
+}
+
+// Between a phone number's digits: one or two spaces, dots, no-break spaces or dashes
+const PHONE_GAP = String.raw`[ .\u00a0\u2013-]{0,2}`;
+const MONTH = String.raw`(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?`;
+// After a date: no digit, or the start of another date ("1990-05-141990-05-14")
+const DATE_END = String.raw`(?=\D|\d{1,4}[-/.]\d|$)`;
+const ORDINAL_DAY = String.raw`\d{1,2}(?:st|nd|rd|th)?`;
+
 // A shape can start straight after a digit, where another shape (a phone number) can end, so a shape
 // gone leaves no shape after it whole for a second scrub to find ("0412345678eyJ...", "...678+61 ...")
 const TEXT_PATTERNS = [
+  // A private key or certificate, over lines, to its END line, or to the next BEGIN or the end of the
+  // text if it has none: the loop stops before either, so each block is read once
+  [/-----BEGIN [A-Z0-9 ]{1,40}-----(?:(?!-----(?:BEGIN|END) )[\s\S])*(?:-----END [A-Z0-9 ]{1,40}-----)?/g, "[private key]"],
+  // The user and password in a URL ("postgresql://cincin:s3cret@db"), before the host
+  [/(?<=:\/\/)[^\s/@:]*:[^\s/@]+(?=@)/g, FILTERED],
   // The lookbehind starts a match only where an address can start, so a long run of word
   // characters is read once, not once from every position in it. It reads the text as it was,
   // so an address joined on to the one before ("jane@ex.com+bob@ex.org") can't start a match of
@@ -137,12 +174,47 @@ const TEXT_PATTERNS = [
   [/(?<![A-Za-z_])eyJ(?:[A-Za-z_]|(?:\d|-)(?!eyJ))+\.[\w-]+\.[\w-]+/g, "[token]"],
   [/(?<![A-Za-z])(?:sk|rk|pk)_(?:live|test)_\w+/g, "[stripe key]"],
   [/(?<![A-Za-z])whsec_\w+/g, "[stripe key]"],
-  // IBANs: two capitals, two digits, then 11 to 30 capitals or digits
+  // Stripe customers and payment methods, Slack and GitHub tokens
+  [/(?<![A-Za-z])(?:cus|pm)_[A-Za-z0-9]{8,}/g, "[stripe id]"],
+  [/(?<![A-Za-z])xox[abpors]-[\w-]+/g, "[token]"],
+  [/(?<![A-Za-z])gh[pousr]_[A-Za-z0-9]{20,}/g, "[token]"],
+  // The credentials after "Bearer" or "Basic": a word of eight or more with a capital, a digit or a
+  // base64 sign in it, so "Basic information" stays. Read from the word "Bearer" on, not back from
+  // each place after it, so a long run of spaces is read once.
+  [/\b([Bb]earer|BEARER|[Bb]asic|BASIC)([ \t]+)(?=[\w.~+/=-]*[A-Z\d+/=])[\w.~+/=-]{8,}/g, "$1$2[token]"],
+  // Dates: year first or last, apart by "-", "/" or ".", the same each time ("1990-05-14",
+  // "14/05/1990", "12.04.90"), or with the month by name ("12 April 1990", "April 12, 1990",
+  // "12-Apr-1990"), even straight after a digit, where another shape can end (but not inside a year
+  // first: "2026-11-29"), and before IBANs, card and phone numbers, which could take a date's first
+  // digits. A date with a time after it ("2026-11-29T10:00:00Z", "2026-11-29 at 09:30") is a
+  // timestamp, and stays, as does a version ("v1.10.20", "18.20.4"). A date can end straight before
+  // a digit: year first, only where another date starts (DATE_END), so a timestamp's day is read
+  // whole.
+  [new RegExp(String.raw`(?<![A-Za-z_./-])(?:19|20)\d{2}([-/.])(?:1[0-2]|0?[1-9])\1(?:3[01]|[12]\d|0?[1-9])(?![./-]|(?:T| | at )\d{1,2}:\d{2})${DATE_END}`, "g"), "[date]"],
+  [new RegExp(String.raw`(?<![A-Za-z_./-]|(?:19|20)\d?)(?:3[01]|[12]\d|0?[1-9])([-/.])(?:3[01]|[12]\d|0?[1-9])\1(?:(?:19|20)\d{2}|\d{2})(?![./-])`, "g"), "[date]"],
+  [new RegExp(String.raw`(?<!\w)${ORDINAL_DAY}[ -]${MONTH},?[ -](?:19|20)\d{2}(?!\d)`, "gi"), "[date]"],
+  [new RegExp(String.raw`(?<!\w)${MONTH}[ -]${ORDINAL_DAY},?[ -](?:19|20)\d{2}(?!\d)`, "gi"), "[date]"],
+  // IBANs: two letters, two digits, then groups of four, apart by a space or a dash or not, each with
+  // a digit in it but the first (a bank's code: "GB33 BUKB 2020 ..."), and a last group of one to
+  // three; in either case. Or two capitals, two digits, then 11 to 30 capitals or digits.
+  [new RegExp(String.raw`(?<![A-Za-z])[A-Za-z]{2}\d{2}[ -]?[A-Za-z0-9]{4}(?:[ -]?(?=[A-Za-z]{0,3}\d)[A-Za-z0-9]{4}){1,6}` +
+    String.raw`(?:[ -]?(?=[A-Za-z]{0,2}\d)[A-Za-z0-9]{1,3})?(?![A-Za-z0-9])`, "g"), "[iban]"],
   [/(?<![A-Za-z])[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/g, "[iban]"],
-  // Phone numbers: a "+" or "0" and then 8 to 12 digits, with single spaces or dashes between them,
-  // or an area code in brackets ("(02) 9876 5432"), wherever they are written ("phone0412345678").
-  // A "0" not inside a run of digits, so each digit starts a number at most once.
-  [/(?:(?<!\+)\+|(?<![\d+])0|\(0\d{1,3}\)[ -]?)(?:[ -]?\d){8,12}(?!\d)/g, "[phone]"],
+  // Not inside a run of digits, nor in a group of them after another ("+61 412 345 6780412..."), so
+  // each digit starts a number at most once
+  [/(?<![\d+]|\d[ .-])[2-6]\d(?:[ .-]?\d){11,17}(?!\d)/g, cardOrNot],
+  // Phone numbers, wherever they are written ("phone0412345678"): a country code ("+61", "(+61)")
+  // and 7 to 13 digits more, among them an area or trunk code in brackets ("+61 (0) 412 ...",
+  // "+1 (555) 123-4567"); a "0" and 8 to 12 more; an area code in brackets ("(02) 9876 5432",
+  // "(202) 555-0123") and 7 to 12 more; or a country code with no "+": 61, 64 or 44 and 8 to 13 more,
+  // or 1 and 10 more. Digits can be apart by a PHONE_GAP. A number never starts inside a run of
+  // digits, so each digit starts one at most once.
+  [new RegExp([
+    String.raw`(?:(?<!\+)\+|\(\+)\d{1,3}\)?(?:${PHONE_GAP}(?:\(\d{1,4}\)|\d)){7,13}(?!\d)`,
+    String.raw`(?<![\d+])0(?:${PHONE_GAP}\d){8,12}(?!\d)`,
+    String.raw`\((?:0\d{1,3}|[2-9]\d{2})\)(?:${PHONE_GAP}\d){7,12}(?!\d)`,
+    String.raw`(?<![\d+.])(?:(?:61|64|44)\d{8,13}|1\d{10})(?!\d)`,
+  ].join("|"), "g"), "[phone]"],
 ];
 
 // Keys inside text: JSON, JS object literals (Prisma echoes its arguments), key=value and
@@ -177,7 +249,7 @@ const INDEX = String.raw`(?:${IN_BRACKETS}|\.\d+)*`;
 const QUOTED_INDEX = String.raw`(?:${IN_BRACKETS}|\.[\w-]+)*`;
 // How a number after a key with no separator starts (numberAfter), or a phone number or IBAN
 // already gone by its shape
-const NUMBER_STARTS = String.raw`[+(]?\d|[A-Za-z]{2}\d{2}|\[(?:phone|iban)\]`;
+const NUMBER_STARTS = String.raw`[+(]?\d|[A-Za-z]{2}\d{2}|\[(?:phone|iban|card|date)\]`;
 // A quote: ", ' or `, or one escaped with a backslash, as JSON inside a string writes it
 const QUOTE = String.raw`\\?["'\`]`;
 // The value's opening quote is not read with the key, so a quoted key straight after a key that
@@ -246,7 +318,8 @@ function valueEnd(text, valueAt, lineEnd) {
 const NUMBER_ENDING = /(?:number|no|num|nr|token|apikey|otp)$/;
 const endsInOneOf = (words) => new RegExp(`(?:${words.join("|")})$`);
 const PHONE_END = endsInOneOf([...PHONE_WORDS, ...WHOLE_PHONE_KEYS]);
-const NUMBER_END = endsInOneOf(NUMBERED_WORDS);
+// A date straight after an expiry or a date of birth word is its value ("card expires 12/2029")
+const NUMBER_END = endsInOneOf([...NUMBERED_WORDS, ...WHOLE_DATE_KEYS, "expiry", "expire", "expiration", "dob", "birth", "birthday", "birthdate"]);
 const PHONE_NUMBER_AFTER_KEY = /(?:\[phone\]|\+\d|\(?0|\d(?:[ -]?\d){5})[^\r\n]*/y;
 const NUMBER_AFTER_KEY = new RegExp(String.raw`(?:${NUMBER_STARTS})[^\r\n]*`, "y");
 function numberAfter(lastTwoWords) {

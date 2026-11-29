@@ -1,0 +1,142 @@
+/**
+ * Personal data and secrets with a shape of their own go wherever they are written, with no key
+ * before them: card numbers, dates, IBANs, phone numbers, credentials in a URL and provider keys.
+ * A text scrubbed once is scrubbed whole.
+ */
+const { scrubEvent } = require("../src/monitoring");
+
+const scrub = (message) => scrubEvent({ message }).message;
+
+function expectGone(text, parts) {
+  const once = scrub(text);
+  for (const part of parts) expect(once).not.toContain(part);
+  expect(scrub(once)).toBe(once);
+}
+
+test.each([
+  ["a database URL", "connect failed: postgresql://cincin:s3cret@db:5432/x", ["cincin:", "s3cret"]],
+  ["a URL with a password and no user", "redis://:s3cret@redis:6379 refused", ["s3cret"]],
+])("scrubbing removes the credentials in %s", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+test("scrubbing keeps the host of a URL whose credentials it removes", () => {
+  expect(scrub("connect failed: postgresql://cincin:s3cret@db:5432/x")).toContain("@db:5432/x");
+});
+
+// A number of 13 to 19 digits that passes the Luhn check, apart by spaces, dashes or dots or not
+test.each([
+  ["a card number alone", "4242424242424242 declined", ["4242"]],
+  ["a card number in dashes", "charge on 4111-1111-1111-1111 failed", ["1111"]],
+  ["a Mastercard number", "5555555555554444", ["4444"]],
+  ["an Amex number", "Payment with 378282246310005 failed", ["378282", "246310005"]],
+  ["a card number in groups", "number 4242 4242 4242 4242", ["4242"]],
+  ["a card number in dots", "card 4242.4242.4242.4242", ["4242"]],
+  ["a card number after words", "Card ending 4242 4242 4242 4242", ["4242"]],
+  ["a card number with a group of digits after it", "paid with 4242 4242 4242 4242 99 times", ["4242"]],
+])("scrubbing removes %s", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+test.each([
+  ["a number that fails the Luhn check", "order 4242424242424241 shipped"],
+  ["a timestamp in milliseconds", "ts=1764400000123 took 12ms"],
+  ["a timestamp in seconds", "ts=1764400000 took 12ms"],
+  ["a time with a date", "2026-11-29T10:00:00Z started"],
+  ["a version", "node v18.20.4"],
+  ["a version of three numbers", "upgraded to 18.20.4"],
+  ["words of four letters after a word like an IBAN's start", "ab12 then some more text here"],
+  ["a word like an IBAN's start before groups of letters", "Error XY12 ABCD EFGH IJKL raised"],
+])("scrubbing keeps %s", (_kind, text) => {
+  expect(scrub(text)).toBe(text);
+});
+
+test.each([
+  ["a date of birth", "born 1990-05-14", ["1990", "05-14"]],
+  ["a day first", "14/05/1990", ["1990"]],
+  ["a month first", "05/14/1990 is too young", ["1990"]],
+  ["a date in dots", "birthday 14.05.1990", ["1990"]],
+  ["a date after DOB", "DOB 14/05/1990", ["1990"]],
+  ["a date after dob", "dob 1990-05-14", ["1990"]],
+  ["a date after date of birth", "date of birth 14/05/1990", ["1990"]],
+  ["a year first in slashes", "Age check failed for 1990/04/12", ["1990"]],
+  ["a year first in dots", "born 1990.04.12", ["1990"]],
+  ["a year of two digits", "dob 12/04/90", ["04/90"]],
+  ["a year of two digits in dots", "DOB 12.04.90", ["04.90"]],
+  ["a month by name", "Age check failed for 12 April 1990", ["April", "1990"]],
+  ["a month by name first", "Age check failed for April 12, 1990", ["April", "1990"]],
+  ["a short month by name", "Age check failed for 12-Apr-1990", ["Apr", "1990"]],
+  ["an ordinal day", "born 12th April 1990", ["April", "1990"]],
+  ["a date after Born on", "Born on 12/04/1990", ["1990"]],
+  ["a date run together after born", "born 19900412", ["19900412"]],
+  ["a card's expiry", "expiry date: 12/29", ["12/29"]],
+  ["a card's expiry after exp", "exp 12/29", ["12/29"]],
+  ["a card's expiry with its year whole", "card expires 12/2029", ["2029"]],
+  ["a card's expiry after expires", "expires: 12/29", ["12/29"]],
+])("scrubbing removes %s", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+test.each([
+  ["an IBAN in groups", "DE89 3704 0044 0532 0130 00", ["3704", "0044", "0532"]],
+  ["an IBAN in groups with letters", "GB33 BUKB 2020 1555 5555 55", ["BUKB", "2020", "1555"]],
+  ["an IBAN in lower case", "de89370400440532013000", ["de89", "3704"]],
+  ["an IBAN in dashes", "DE89-3704-0044-0532-0130-00", ["3704", "0044"]],
+  ["an IBAN in dashes with letters", "Pay to GB82-WEST-1234-5698-7654-32", ["WEST", "1234"]],
+  ["an IBAN in lower-case groups", "iban de89 3704 0044 0532 0130 00 rejected", ["de89", "3704"]],
+])("scrubbing removes %s whole", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+test("an IBAN in groups goes as one marker", () => {
+  expect(scrub("Pay to DE89 3704 0044 0532 0130 00 now")).toBe("Pay to [iban] now");
+});
+
+test.each([
+  ["a trunk prefix in brackets", "+61 (0) 412 345 678", ["412", "345"]],
+  ["a country code in brackets", "(+61) 412 345 678", ["412", "345"]],
+  ["an area code in brackets after a country code", "+1 (555) 123-4567", ["555", "4567"]],
+  ["a US area code in brackets", "Call (202) 555-0123 now", ["202", "0123"]],
+  ["a US number with its country code", "Call +1 (202) 555-0123 now", ["202", "0123"]],
+  ["groups in dots", "0412.345.678", ["412", "345"]],
+  ["groups in dots after a country code", "+61.412.345.678", ["412", "345"]],
+  ["groups two spaces apart", "0412  345  678", ["412", "345"]],
+  ["groups apart by no-break spaces", "Call 0412 345 678 now", ["412", "345"]],
+  ["groups apart by en dashes", "Call 0412–345–678 now", ["412", "345"]],
+  ["a country code with no plus", "61412345678", ["412345678"]],
+  ["a number under a key that isn't a phone word", "msisdn=61412345678", ["412345678"]],
+  ["a UK number with no plus", "SMS to 447911123456 failed", ["7911123456"]],
+  ["a US number with no plus", "SMS to 12025550123 failed", ["2025550123"]],
+])("scrubbing removes a phone number with %s", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+test.each([
+  ["a Slack token", "xoxb-123456789012-abcdefABCDEF", ["xoxb", "abcdefABCDEF"]],
+  ["a GitHub token", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", ["ghp_", "abcdefghij"]],
+  ["a Stripe customer", "No such customer cus_NffrFeUfNV2Hib", ["cus_", "NffrFeUfNV2Hib"]],
+  ["a Stripe payment method", "pm_1MqLiJLkdIwHu7ixUEgbFdYF declined", ["pm_", "1MqLiJ"]],
+  ["a restricted Stripe key", "rk_live_abc123", ["abc123"]],
+  ["a bearer token", "bearer abc123def456", ["abc123def456"]],
+  ["basic credentials", "Basic dXNlcjpwYXNz", ["dXNlcjpwYXNz"]],
+  ["a private key over lines", "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\nBgkqhkiG9w0B\n-----END PRIVATE KEY-----\nnext", ["MIIEvQ", "BgkqhkiG"]],
+  ["a private key never ended", "-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADAN\nBgkqhkiG9w0B", ["MIIEvQ", "BgkqhkiG"]],
+])("scrubbing removes %s", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+test.each([
+  ["the word after basic", "Basic information missing"],
+  ["a line after a private key", "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\nretrying in 5s"],
+])("scrubbing keeps %s", (_kind, text) => {
+  expect(scrub(text)).toContain(text.split("\n").at(-1));
+});
+
+test("a private key goes as one marker, its END line with it", () => {
+  expect(scrub("-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\n-----END PRIVATE KEY-----\nnext")).toBe("[private key]\nnext");
+});
+
+// A number in groups doesn't start a card number inside a phone number before it
+test("a card number's digits straight after a phone number's go too", () => {
+  expectGone("+61 412 345 67804123456781", ["412", "345"]);
+});

@@ -237,12 +237,14 @@ test("season history drops an Iron Stomach key that holds no award", async () =>
 });
 
 test("season history passes on an awards column that isn't an object as it is", async () => {
-  const club = await clubWithSeason();
-  await endSeasonWithAwards(club, ["ironStomach"]);
+  const sent = [];
+  for (const awards of [["ironStomach"], "most games", 7]) {
+    const club = await clubWithSeason();
+    await endSeasonWithAwards(club, awards);
+    sent.push((await api.get(`/clubs/${club.clubId}/seasons`, { token: hostToken })).body[0].awards);
+  }
 
-  const history = await api.get(`/clubs/${club.clubId}/seasons`, { token: hostToken });
-
-  expect(history.body[0].awards).toEqual(["ironStomach"]);
+  expect(sent).toEqual([["ironStomach"], "most games", 7]);
 });
 
 // ── Characterization: Most Improved and Precision King read the same season games as the standings ──

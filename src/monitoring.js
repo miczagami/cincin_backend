@@ -388,12 +388,13 @@ const HOST = String.raw`(?:\d{1,3}(?:\.\d{1,3}){3}|\[[\dA-Fa-f:.]*\]|[\w.-]*[A-Z
 const PASSWORD_TO_AN_AT = String.raw`\S{1,256}(?:@|(?<!")${markerPattern("email")})[^\r\n]*`;
 const URL_CREDENTIALS = new RegExp(String.raw`(?:${URL_USER}(?:${PASSWORD_CHAR}*(?:@|${markerPattern("email")})|${PASSWORD_TO_AN_AT})` +
   String.raw`|${WORD_USER}${PASSWORD_TO_AN_AT})${HOST}`, "g");
-// What a link's credentials and host become (URL_CREDENTIALS's replacement): a host that is a sensitive key's word ("u:p@name Jane",
-// "u:p@password=hunter2"), a word as a key is written, numbered or not ("pin1", "secret_key"), is no
-// host, so it is left with its "@", its port too, for the key rules; but not one with a "." or "-" or
-// a digit and letters in it, as a host's name has ("auth-db", "token-service", "passwordZq9valueQ"), nor
-// one before a double quote ('password":"...'), which no key rule reads, where a marker before its
-// sign is a key (read from its last "@", so a long name is read once)
+// What a link's credentials and host become (URL_CREDENTIALS's replacement): a host that is a
+// sensitive key's word ("u:p@name Jane", "u:p@password=hunter2"), written as a key is, numbered or not
+// ("pin1", "secret_key"), is no host, so it is left with its "@", its port too, for the key rules; but
+// not one with a "." in it, a "-" before more of it, or a digit and letters, as a host's name has
+// ("auth-db", "token-service", "passwordZq9valueQ"), nor one before a double quote
+// ('password":"...'), which no key rule reads, where a marker before its sign is a key (read from
+// its last "@", so a long name is read once)
 const KEY_WORD_HOST = /^@([A-Za-z_]+\d*-*)(?::\d+)?$/;
 const filterLinkCredentials = (credentials, at, text) => {
   const host = KEY_WORD_HOST.exec(credentials.slice(credentials.lastIndexOf("@")));

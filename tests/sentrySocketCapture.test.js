@@ -19,6 +19,7 @@ const palateProfileService = require("../src/services/palateProfileService");
 const { signIn } = require("./signedIn");
 const { startRecordingSentry } = require("./recordingSentry");
 const { captureConsole } = require("./captureConsole");
+const { secondTryFindsEnded } = require("./gameEndTries");
 
 const sentry = startRecordingSentry();
 const { initSocketServer } = require("../src/config/socketServer");
@@ -275,9 +276,7 @@ test("an end whose first try commits but loses its answer tells the room once, a
       },
     }))
     // The second try finds nothing left to end, and the game ended as the first try ended it
-    .mockImplementation(async (end) => end({
-      game: { updateMany: async () => ({ count: 0 }), findUnique: async () => ({ endedAt: committed.endedAt }) },
-    }));
+    .mockImplementation(secondTryFindsEnded(() => committed.endedAt));
   const ends = joinRoomAndRecordEnds("game-1");
 
   const ack = await emit("game:end", { gameId: "game-1" });

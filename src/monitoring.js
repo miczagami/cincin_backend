@@ -494,9 +494,10 @@ const NEXT_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2}|${PARTING_WORD})[A-Za-
 // A quoted key ends at its closing quote, so a parting word in it is one of its words ("Error on password")
 const NEXT_QUOTED_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2})[A-Za-z_][\w-]*|\([\w -]{1,32}\))`;
 // A shape's marker, in quotes or brackets or not ('"[email]"', "<[email]>", "([email])", "[[email]]"),
-// spaced in its brackets or not, by a few spaces or tabs at most ("( [card] )", "(  [card]  )"), in
-// two brackets or quotes at most around those ("(([email]))", "<([date])>", '"([card])"')
-const MARKER_IN_QUOTES = String.raw`[<(["'\`]{0,2}[ \t]{0,4}["'\`]?(?:${markerPattern(...Object.keys(MARKERS))})["'\`]?[ \t]{0,4}[>)\]"'\`]{0,2}`;
+// in three brackets or quotes at most around those ("(([email]))", "<([date])>", '"([card])"',
+// "((([email])))"), each spaced from the next or not, by a few spaces or tabs at most ("( [card] )",
+// "< ( [date] ) >")
+const MARKER_IN_QUOTES = String.raw`(?:[<(["'\`][ \t]{0,4}){0,3}["'\`]?(?:${markerPattern(...Object.keys(MARKERS))})["'\`]?(?:[ \t]{0,4}[>)\]"'\`]){0,3}`;
 // The signs that part a key from its value: ":", "=" (URL-encoded too: "name%3DJane"), "=>", "->" or
 // a fullwidth colon
 const SEPARATOR_SIGN = String.raw`=>|->|[:=\uff1a]|%3[AaDd]`;

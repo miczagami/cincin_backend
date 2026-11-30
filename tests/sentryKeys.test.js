@@ -294,6 +294,10 @@ test.each([
   ["a password under an email in double brackets in a key's brackets", "password[((jane@example.com))]: hunter2", ["hunter2"]],
   ["a password under a date in brackets in angle brackets in a key's brackets", "password[<(1990-05-14)>] = hunter2", ["hunter2"]],
   ["a password under a card in brackets in quotes in a key's brackets", 'password["(4242 4242 4242 4242)"]: hunter2', ["hunter2"]],
+  // spaced between its brackets, each from the next
+  ["a password under a card in spaced double brackets in a key's brackets", "password[( (4242 4242 4242 4242) )]: hunter2", ["hunter2"]],
+  ["a password under a date in spaced brackets in spaced angle brackets in a key's brackets", "pin[< ( 1990-05-14 ) >] = hunter2", ["hunter2"]],
+  ["a password under an email in spaced triple brackets in a key's brackets, before a parting word", "password[((( jane@example.com )))] is hunter2", ["hunter2"]],
   ["a password under a customer in a key's brackets, before a parting word", "password[cus_abcdefgh123] is hunter2", ["hunter2"]],
   // a quoted shape in brackets, with no key before it or a plain word
   ["a name after a quoted email in angle brackets", '<"jane@example.com"> is Jane Citizen', ["Jane", "Citizen"]],

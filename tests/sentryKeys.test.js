@@ -442,6 +442,15 @@ test.each([
   expect(scrub(scrubbed)).toBe(scrubbed);
 });
 
+// An index or a mark on what happened is the key's, and stays: the value starts after the separator
+test.each([
+  ["password expired[x]: hunter2", "password expired[x]: [Filtered]"],
+  ["token revoked(s): abc123", "token revoked(s): [Filtered]"],
+])("scrubbing %s keeps the index after what happened", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
 // A value that starts among its key's words, before the quote after the separator, goes with that
 // quote, so a text scrubbed again reads as once
 test.each([

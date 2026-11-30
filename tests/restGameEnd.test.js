@@ -335,12 +335,13 @@ test("a late end of a game another end completed, whose first try fails and ever
   }
 });
 
-// Both tries fail, and the check after finds the game completed: by another end, or by this one's
-// first try, whose answer was lost, as the time it ended shows. No read of the game works after.
+// Every try fails, three in all, and the check after finds the game completed: by another end, or by
+// this one's first try, whose answer was lost, as the time it ended shows. No read of the game works
+// after.
 test.each([
   ["another end, before", () => new Date("2026-11-29T09:30:00Z"), []],
   ["this end's first try", (tried) => tried.endedAt, [["game:ended", { gameId: "game-1", reason: "ALL_OPTED_OUT", results: null }]]],
-])("an end whose tries both fail, and finds the game completed by %s, tells the room so", async (_by, endedAt, told) => {
+])("an end whose tries all fail, and finds the game completed by %s, tells the room so", async (_by, endedAt, told) => {
   let tried;
   prisma.$transaction
     .mockImplementationOnce(async (end) => end({
@@ -355,6 +356,7 @@ test.each([
   try {
     expect(await endGame("game-1", "ALL_OPTED_OUT")).toBe(true);
 
+    expect(prisma.$transaction).toHaveBeenCalledTimes(3);
     expect(await room.toldSoFar()).toEqual(told);
   } finally {
     room.close();
@@ -402,6 +404,7 @@ test("the last opt-out's end whose first try commits late, and whose second is c
   try {
     expect(await endGame("game-1", "ALL_OPTED_OUT")).toBe(true);
 
+    expect(prisma.$transaction).toHaveBeenCalledTimes(3);
     expect(await room.toldSoFar()).toEqual([["game:ended", expect.objectContaining({ gameId: "game-1", reason: "ALL_OPTED_OUT" })]]);
     expect(palateProfileService.recordGameResults).toHaveBeenCalledTimes(1);
     expect(await sentry.events()).toEqual([]);

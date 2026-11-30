@@ -938,6 +938,7 @@ test.each([
   ["many starts of an IBAN in groups", (n) => "AB12 ABCD ".repeat(n / 10)],
   ["many country codes and trunk codes in brackets", (n) => "+61 (0) ".repeat(n / 8)],
   ["many starts of credentials in a URL", (n) => "x://" + "a:".repeat(n / 2)],
+  ["many URLs' starts of credentials, none with an @", (n) => "x://u:".repeat(n / 6)],
   ["many starts of a private key", (n) => "-----BEGIN X-----\n".repeat(n / 18)],
   ["a long run of spaces after Bearer", (n) => "Bearer " + " ".repeat(n) + "x"],
   ["many names' keys, each with one capitalised word after it", (n) => "name Jane ".repeat(n / 10)],

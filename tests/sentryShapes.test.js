@@ -136,3 +136,16 @@ test("a private key goes as one marker, its END line with it", () => {
 test("a card number's digits straight after a phone number's go too", () => {
   expectGone("+61 412 345 67804123456781", ["412", "345"]);
 });
+
+// Credentials, who is signed in and an account number go straight after a digit or a word too, as a
+// shape gone before them leaves them, so one scrub reads them
+test.each([
+  ["credentials straight after a phone number", "0412 345 678Bearer abc12345", ["abc12345"]],
+  ["credentials straight after a letter", "xBearer abc12345", ["abc12345"]],
+  ["credentials straight after a digit", "1Bearer abc12345", ["abc12345"]],
+  ["who is signed in, straight after a digit", "1signed in as Jane Citizen", ["Jane"]],
+  ["an account number straight after a digit", "1A/C 12345678", ["12345678"]],
+  ["an account number straight after a phone number", "0412 345 678A/C 12345678", ["12345678"]],
+])("scrubbing removes %s", (_kind, text, parts) => {
+  expectGone(text, parts);
+});

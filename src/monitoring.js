@@ -242,8 +242,9 @@ const TEXT_PATTERNS = [
   [/(?<![A-Za-z])gh[pousr]_[A-Za-z0-9]{20,}/g, "[token]"],
   // The credentials after "Bearer" or "Basic": a word of eight or more with a capital, a digit or a
   // base64 sign in it, so "Basic information" stays. Read from the word "Bearer" on, not back from
-  // each place after it, so a long run of spaces is read once.
-  [/\b([Bb]earer|BEARER|[Bb]asic|BASIC)([ \t]+)(?=[\w.~+/=-]*[A-Z\d+/=])[\w.~+/=-]{8,}/g, "$1$2[token]"],
+  // each place after it, so a long run of spaces is read once, wherever the word starts
+  // ("678Bearer ...", where a phone number ends).
+  [/([Bb]earer|BEARER|[Bb]asic|BASIC)([ \t]+)(?=[\w.~+/=-]*[A-Z\d+/=])[\w.~+/=-]{8,}/g, "$1$2[token]"],
   // Dates: year first or last, apart by "-", "/" or ".", the same each time ("1990-05-14",
   // "14/05/1990", "12.04.90"), or with the month by name ("12 April 1990", "April 12, 1990",
   // "12-Apr-1990"), even straight after a digit, where another shape can end (but not inside a year
@@ -284,14 +285,14 @@ const TEXT_PATTERNS = [
     String.raw`(?<![\d+.])${NOT_IN_RUN_AFTER}(?:(?:61|64|44)\d{8,13}|1\d{10})(?!\d)${NOT_IN_RUN_BEFORE}`,
   ].join("|"), "g"), outsideUuids("[phone]"), "phone"],
   // What a sentence names ("Guest named Jane Citizen ..."), and an account number after "A/C", to the
-  // end of the line
-  [/\b([Nn]amed[ \t]+)\S[^\r\n]*/g, `$1${FILTERED}`],
-  [/\b([Aa]\/[Cc](?:[ \t]*(?:[:#=]|no\.?))?[ \t]*)\d[^\r\n]*/g, `$1${FILTERED}`],
+  // end of the line, after no letter, but after a digit ("678A/C ...")
+  [/(?<![A-Za-z_])([Nn]amed[ \t]+)\S[^\r\n]*/g, `$1${FILTERED}`],
+  [/(?<![A-Za-z_])([Aa]\/[Cc](?:[ \t]*(?:[:#=]|no\.?))?[ \t]*)\d[^\r\n]*/g, `$1${FILTERED}`],
   // What a tag holds in XML or HTML, when its name is a sensitive key ("<password>hunter2</password>")
   [/<([A-Za-z][\w:.-]{0,63})((?:[ \t][^<>\r\n]{0,256})?>)([^<\r\n]+)/g,
     (tag, name, rest) => (isSensitiveKey(name) ? `<${name}${rest}${FILTERED}` : tag)],
   // Who is signed in ("signed in as Jane Citizen"), to the end of the line
-  [/\b([Ss]igned (?:in |up )?as[ \t]+)\S[^\r\n]*/g, `$1${FILTERED}`],
+  [/(?<![A-Za-z_])([Ss]igned (?:in |up )?as[ \t]+)\S[^\r\n]*/g, `$1${FILTERED}`],
   // A code written straight on to its key ("OTP482913", "pin1234"), or before the words that say what
   // it is ("482913 is your verification code")
   [/(?<![A-Za-z])(otp|pin|code|cvc|cvv)\d{3,}/gi, `$1${FILTERED}`],

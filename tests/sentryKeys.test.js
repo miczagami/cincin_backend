@@ -193,22 +193,28 @@ test.each([
   expectGone(text, parts);
 });
 
-// A number alone before a separator is no key's number: the text is scrubbed, not filtered whole.
-// A shape's marker before a parting word is no key either: it says what the number was, not what
-// the words after it are
-test.each([
-  ["a phone number after a digit", "SMS failed: 2+61412345678 is unreachable (game game-42)", "SMS failed: 2[phone] is unreachable (game game-42)"],
-  ["a phone number", "SMS to +61412345678 was dropped (game game-42)", "SMS to [phone] was dropped (game game-42)"],
-  ["an address", "Mail to jane@example.com is bouncing (game game-42)", "Mail to [email] is bouncing (game game-42)"],
-  ["a phone number on the line after a password", "password=hunter2\nSMS failed: 2+61412345678 is unreachable", "password=[Filtered]\nSMS failed: 2[phone] is unreachable"],
-  ["a phone number after a carriage return", "password=hunter2\rSMS failed: 2+61412345678 is unreachable", "password=[Filtered]\rSMS failed: 2[phone] is unreachable"],
-])("scrubbing %s before a parting word keeps the words around it", (_kind, text, scrubbed) => {
-  expect(scrub(text)).toBe(scrubbed);
+// A number alone before a separator is no key's number: the text is scrubbed, not filtered whole
+// (what follows the phone number's marker goes, as a phone's value)
+test("scrubbing a phone number after a digit, before a parting word, keeps the words before it", () => {
+  expect(scrub("SMS failed: 2+61412345678 is unreachable (game game-42)")).toBe("SMS failed: 2[phone] is [Filtered]");
 });
 
-// A sensitive key's value goes when a shape sits between the key and a parting word, or a marker is
-// the key or its index: only a phone number's marker, with no sensitive key before it on its line, is
-// no key ("[phone] is unreachable")
+// A shape's marker is a key: what follows it after a parting word is its value, as it is after a
+// sensitive key, whatever is before it
+const PARTING_WORDS = ["is", "was", "on", "are", "were", "set to", "changed to", "updated to", "is:", "Is"];
+const SHAPES_BEFORE_PARTING_WORDS = [
+  ["an address", "jane@example.com"], ["a phone number", "0412345678"], ["a phone number with a country code", "+61 412 345 678"],
+  ["a phone number after a digit", "2+61412345678"], ["a card number", "4242 4242 4242 4242"], ["an IBAN", "DE89370400440532013000"],
+  ["a JWT", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefghijk"],
+];
+test.each(SHAPES_BEFORE_PARTING_WORDS.flatMap(([kind, shape]) => PARTING_WORDS.flatMap((word) => [
+  [kind, word, `${shape} ${word} Jane Citizen`], [kind, word, `Mail to ${shape} ${word} Jane Citizen`],
+])))("scrubbing removes the value after %s and %s", (_kind, _word, text) => {
+  expectGone(text, ["Jane", "Citizen"]);
+});
+
+// A sensitive key's value goes when a shape sits between the key and a parting word, quoted or not,
+// or a marker is the key or its index
 test.each([
   ["a password for an email", "password for jane@example.com is hunter2", ["hunter2"]],
   ["a value after a marker in a key's brackets", "user[token] was s3cr3tv4lue", ["s3cr3tv4lue"]],
@@ -228,6 +234,9 @@ test.each([
   ["a display name changed", "Display name for jane@example.com changed to Jane Citizen", ["Jane", "Citizen"]],
   ["a password for a phone number", "password for +61412345678 is hunter2", ["hunter2"]],
   ["a password for a quoted email", 'password for "jane@example.com" is hunter2', ["hunter2"]],
+  ["a quoted password for a quoted email", 'password for "jane@example.com" is "hunter2"', ["hunter2"]],
+  ["a value after a user's address", "user jane@x.com is hunter2", ["hunter2"]],
+  ["a name after a quoted address", 'Mail to "jane@example.com" is Jane Citizen', ["Jane", "Citizen"]],
   ["a value after an email in a key's brackets", "user[]jane@ex.com is hunter2", ["hunter2"]],
   ["a value after a marker in a query's key", "params[email] is jane.citizen", ["jane.citizen"]],
 ])("scrubbing removes the value of %s, with a shape or a marker before a parting word", (_kind, text, parts) => {

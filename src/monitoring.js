@@ -720,10 +720,9 @@ function parentPath(text, keyAt) {
   return text.slice(from, keyAt);
 }
 
-// A phone number's marker as the key, alone or after a number ("2[phone] is ..."), and a parting word
-// after it: what is said of a phone number is no phone's value, which is a number and goes by its
-// shape. Any other marker is a key there ("[token] was ..." can be one written so).
-const PHONE_BEFORE_PARTING_WORD = new RegExp(String.raw`^-*\d*${markerPattern("phone")}[ \t]+${PARTING_WORD}`);
+// A shape's marker a key reads past before a parting word ("password for [email] is"): a key of the
+// key's, as the marker is one alone ("[email] is ...")
+const MARKER_BEFORE_PARTING_WORD = new RegExp(String.raw`(?:${markerPattern(...Object.keys(MARKERS))})(?=["'\`]?[ \t]+${PARTING_WORD})`);
 
 // Emails, tokens, phone numbers and IBANs go by their shape first, so a key's value is read with
 // them gone, and a text scrubbed once is scrubbed whole ("user[]jane@ex.com=x" is "user[][email]=").
@@ -733,25 +732,16 @@ function scrubText(original) {
   // Each sensitive key's value is read once
   let out = "";
   let kept = 0;
-  // Where the key's line starts (the text read up to each key once), and where the last sensitive key
-  // on a line was
-  let lineStart = 0;
-  let readTo = 0;
-  let sensitiveAt = -1;
   KEY_IN_TEXT.lastIndex = 0;
   for (let key = KEY_IN_TEXT.exec(text); key; key = KEY_IN_TEXT.exec(text)) {
     const [match, , quotedKey, quotedIndex, keyInBrackets, bareKey, bareIndex, openingQuote, noSeparator] = key;
-    const written = keysWritten(quotedKey ?? keyInBrackets ?? bareKey, `${parentPath(text, key.index)}${quotedIndex ?? bareIndex ?? ""}`);
-    for (; readTo < key.index; readTo += 1) if (text[readTo] === "\n" || text[readTo] === "\r") lineStart = readTo + 1;
+    const marker = MARKER_BEFORE_PARTING_WORD.exec(match)?.[0] ?? "";
+    const written = keysWritten(quotedKey ?? keyInBrackets ?? bareKey, `${parentPath(text, key.index)}${quotedIndex ?? bareIndex ?? ""}${marker}`);
     // A key in brackets is one only with a separator or a number after it, so a marker ("[token] ...")
-    // isn't one, nor is a phone number's marker before a parting word ("[phone] is unreachable", "2[phone]
-    // is ..."), unless a sensitive key came before it on its line ("password, [phone] is ...")
+    // isn't one
     const keyEnd = key.index + match.length + (openingQuote?.length ?? 0);
-    const keyed = (keyInBrackets === undefined || noSeparator === undefined || startsNumber(text, keyEnd)) &&
-      !(PHONE_BEFORE_PARTING_WORD.test(match) && sensitiveAt < lineStart);
-    const sensitive = keyed && isSensitiveWritten(written);
-    if (sensitive) sensitiveAt = key.index;
-    const span = sensitive && valueSpan(text, written, {
+    const keyed = keyInBrackets === undefined || noSeparator === undefined || startsNumber(text, keyEnd);
+    const span = keyed && isSensitiveWritten(written) && valueSpan(text, written, {
       noSeparator: noSeparator !== undefined,
       writtenAt: key.index + match.indexOf(written.whole),
       keyEnd,

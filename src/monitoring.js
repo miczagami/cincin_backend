@@ -273,18 +273,29 @@ const inIdRun = inRunOf(({ run, before }) => HEX_ID.test(run) || isCuid(run, bef
 const holdsHashLetter = (part) => /[a-f]/.test(part.replace(/[a-f]{2}(?=\d{2})/g, ""));
 const ibanInId = inRunOf(({ run, before, after }) => isCuid(run, before) || (HEX_ID.test(run) && (holdsHashLetter(before) || holdsHashLetter(after))));
 // Nor inside a UUID, whose groups of hex digits are apart by dashes as a phone number's can be
-// ("3af51700-0412-4123-..."). `marker`: what a shape found anywhere else becomes, or a function of it.
+// ("3af51700-0412-4123-..."). A shape that runs into a UUID from before it ("0412345678 3af51700-...")
+// is read up to the UUID's start, its signs there left as they are, and that part checked against
+// the ID rule in the text up to the UUID, so it is in an ID only as it would be with no UUID after
+// it; the UUID is left as it is.
+// `marker`: what a shape found anywhere else becomes, or a function of it.
 const UUID = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/g;
 const UUID_LENGTH = 36;
-const outsideUuidsAnd = (inId) => (marker) => (match, ...rest) => {
-  const [at, text] = rest.slice(-2);
-  if (inId(match, at, text)) return match;
-  const from = Math.max(0, at - UUID_LENGTH);
-  const around = text.slice(from, at + match.length + UUID_LENGTH);
-  for (const uuid of around.matchAll(UUID)) {
-    if (from + uuid.index < at + match.length && at < from + uuid.index + uuid[0].length) return match;
-  }
-  return typeof marker === "function" ? marker(match) : marker;
+const outsideUuidsAnd = (inId) => (marker) => {
+  const mark = (match) => (typeof marker === "function" ? marker(match) : marker);
+  return (match, ...rest) => {
+    const [at, text] = rest.slice(-2);
+    if (inId(match, at, text)) return match;
+    const from = Math.max(0, at - UUID_LENGTH);
+    const around = text.slice(from, at + match.length + UUID_LENGTH);
+    for (const uuid of around.matchAll(UUID)) {
+      const uuidAt = from + uuid.index;
+      if (uuidAt < at + match.length && at < uuidAt + uuid[0].length) {
+        const before = uuidAt > at ? match.slice(0, uuidAt - at).replace(/[^A-Za-z0-9]+$/, "") : "";
+        return before && !inId(before, at, text.slice(0, uuidAt)) ? mark(before) + match.slice(before.length) : match;
+      }
+    }
+    return mark(match);
+  };
 };
 const outsideIds = outsideUuidsAnd(inIdRun);
 const outsideUuidsAndIbanIds = outsideUuidsAnd(ibanInId);

@@ -352,9 +352,10 @@ const TEXT_PATTERNS = [
   // '"mysql://u:p'w@db",...', '"postgres://u:Abc#123@db",...', as JSON writes no double quote in a
   // string unescaped): whatever it holds when a double quote ends the host after it
   // ('"postgres://u:2024#Secret@db",...'), else but for a host's port and a "?" or "#" after it
-  // ("https://example.com:8443?next=jane@x.com"), so a host's port is none
+  // ("https://example.com:8443?next=jane@x.com"), or a path with an address in it, which goes whole
+  // ("http://127.0.0.1:4194/<a long path>/jane@x.com"), so a host's port is none
   // ('"https://example.com:8443","b":"ops@x.com"'), and no "://", so no two URLs' are read alike.
-  { pattern: /(?<=:\/\/)[^\s/@:]*:(?:\S{1,256}?(?=@[^\s/@]*(?:[\s/]|$))|[^\s?#]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$))|(?:(?!:\/\/)[^\s@"])+(?=@[^\s/@"]*")|(?!\d+[?#])(?:(?!:\/\/)[^\s@"])+(?=@))/g, replacement: FILTERED },
+  { pattern: /(?<=:\/\/)[^\s/@:]*:(?:\S{1,256}?(?=@[^\s/@]*(?:[\s/]|$))|[^\s?#]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$))|(?:(?!:\/\/)[^\s@"])+(?=@[^\s/@"]*")|(?!\d+(?:[?#]|\/(?:(?!:\/\/)[^\s@"])*@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}(?![\w.-])))(?:(?!:\/\/)[^\s@"])+(?=@))/g, replacement: FILTERED },
   // The lookbehind starts a match only where an address can start, so a long run of word
   // characters is read once, not once from every position in it. It reads the text as it was,
   // so an address joined on to the one before ("jane@ex.com+bob@ex.org") can't start a match of

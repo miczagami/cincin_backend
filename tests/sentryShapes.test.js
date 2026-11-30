@@ -44,6 +44,13 @@ test.each([
   expect(scrub(text)).toMatch(/^connect failed: postgresql:\/\/\[Filtered\]@db:5432\/x/);
 });
 
+// Nor is a host's port with a long path after it: an address in the path goes whole
+test("scrubbing removes an address whole in a long path after a host's port", () => {
+  const scrubbed = scrub(`GET http://127.0.0.1:4194/${"a/".repeat(150)}jane@example.com/tail failed`);
+  expect(scrubbed).toBe(`GET http://127.0.0.1:4194/${"a/".repeat(150)}[email]/tail failed`);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
 // A link's query is no credentials, though it holds a ":" and an "@" (the address in it goes)
 test("scrubbing keeps the host and path of a link whose query holds a colon and an @", () => {
   expect(scrub("GET https://example.com/a?u=x:y@z.com failed")).toBe("GET https://example.com/a?u=x:[email] failed");

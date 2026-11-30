@@ -705,11 +705,12 @@ function scrubNumber(number) {
 }
 
 /**
- * `names`: whether a key that holds "name" is sensitive; `kept`: the keys whose values are kept as
- * they are, Sentry's own.
+ * `names`: whether a key that holds "name" is sensitive; `kept`: the keys of this object whose values
+ * are kept as they are, Sentry's own. Only this object's: the same names deeper in are scrubbed as any
+ * key is.
  */
 function scrubValue(value, { names = true, kept = () => false } = {}) {
-  const rules = { names, kept };
+  const rules = { names };
   if (typeof value === "string") return scrubString(value);
   if (typeof value === "number") return scrubNumber(value);
   if (Array.isArray(value)) return value.map((inner) => scrubValue(inner, rules));
@@ -743,9 +744,14 @@ const SENTRY_OWN_FIELDS = ["event_id", "modules", "sdk", "release", "environment
 const TRACE_IDS = ["trace_id", "span_id", "parent_span_id"];
 const HOST_CONTEXTS = ["device", "os", "runtime", "app"];
 const VERSION_KEYS = ["version", "kernel_version", "build"];
+// A version of three numbers alone ("6.18.44"), which the scrubber would read as a date; any other is
+// scrubbed, as it keeps a version with more to it ("v22.23.5", "6.8.0-1015-gcp")
+const VERSION = /^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){2}$/;
+const isVersion = (value) => typeof value === "string" && VERSION.test(value);
 const keptInContexts = (context) => (key, value) =>
   (context === "trace" && TRACE_IDS.includes(key)) ||
-  (HOST_CONTEXTS.includes(context) && (typeof value === "number" || VERSION_KEYS.includes(key)));
+  (HOST_CONTEXTS.includes(context) && !isSensitiveKey(key, { names: false }) &&
+    (typeof value === "number" || (VERSION_KEYS.includes(key) && isVersion(value))));
 function scrubContexts(contexts) {
   return Object.fromEntries(Object.entries(contexts).map(([context, value]) =>
     [context, scrubValue(value, { names: false, kept: keptInContexts(context) })]));

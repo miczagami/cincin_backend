@@ -58,9 +58,9 @@ test("scrubbing keeps the player's ID as it is, whatever it holds", () => {
 test("scrubbing keeps the numbers and versions Sentry records about the host", () => {
   const contexts = {
     device: { memory_size: 16777216000, free_memory: 8123456789, processor_count: 8 },
-    app: { app_memory: 104857600 },
-    os: { name: "Linux", kernel_version: "6.18.44" },
+    os: { name: "Linux", kernel_version: "6.18.44", version: "1.10.20" },
     runtime: { name: "node", version: "v22.23.5" },
+    app: { app_memory: 104857600, build: "6.8.0-1015-gcp" },
   };
 
   expect(scrubEvent({ contexts: structuredClone(contexts) }).contexts).toEqual(contexts);
@@ -115,4 +115,24 @@ test.each([
   ["a UUID's last group of digits", "3af51700-ab12-4c34-8d56-041234567890"],
 ])("scrubbing keeps %s", (_kind, text) => {
   expect(scrub(text)).toBe(text);
+});
+
+// Only the event's own Sentry fields are kept: the same names deeper in, in the extra data, a
+// breadcrumb or a context's own data, are scrubbed as any key is
+test.each([
+  ["contexts in the extra data", { extra: { contexts: { password: "hunter2", email: "jane@example.com" } } }, ["hunter2", "jane@"]],
+  ["an environment in the extra data", { extra: { environment: "jane@example.com" } }, ["jane@"]],
+  ["a release in a request body", { extra: { body: { release: { password: "hunter2" } } } }, ["hunter2"]],
+  ["an SDK in the extra data", { extra: { sdk: { token: "abc123secret" } } }, ["abc123secret"]],
+  ["modules in a breadcrumb", { breadcrumbs: [{ category: "http", data: { modules: { pin: "4821" } } }] }, ["4821"]],
+  ["an environment in a breadcrumb", { breadcrumbs: [{ category: "http", data: { environment: "0412345678" } }] }, ["0412345678"]],
+  ["a runtime's version", { contexts: { runtime: { name: "node", version: "password hunter2" } } }, ["hunter2"]],
+  ["a number in an app context's own data", { contexts: { app: { custom: { phone: 61412345678 } } } }, ["61412345678"]],
+  ["a phone number in an OS's version", { contexts: { os: { name: "Linux", kernel_version: "6.1.0+0412345678" } } }, ["0412345678"]],
+  ["a phone number written as a version", { contexts: { os: { name: "Linux", version: "0412.345.678" } } }, ["345.678"]],
+  ["a date written as a version", { contexts: { device: { version: "14.05.1990" } } }, ["05.1990"]],
+  ["a number under a sensitive key in a device context", { contexts: { device: { phone: 61412345678, pin: 4821 } } }, ["61412345678", "4821"]],
+])("scrubbing removes personal data under a Sentry field's name in %s", (_kind, event, parts) => {
+  const once = JSON.stringify(scrubEvent(structuredClone(event)));
+  for (const part of parts) expect(once).not.toContain(part);
 });

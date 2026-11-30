@@ -456,8 +456,10 @@ const AFTER_TAKEN_KEY = TEXT_PATTERNS.slice(TEXT_PATTERNS.findIndex(({ pattern }
 const KEY_WORD = String.raw`\w[\w-]*`;
 // A word that parts a key from its value ("pin was 1234", "phone is 0412") is not a key's word, nor
 // is a word that starts like an IBAN ("DE89"), a value
-// ("Names are ...", "Display name set to ...")
-const PARTING_WORD = String.raw`(?:[Ii]s|[Ww]as|[Oo]n|[Aa]re|[Ww]ere|(?:[Ss]et|[Cc]hanged|[Uu]pdated)[ \t]+to)(?![\w-])`;
+// ("Names are ...", "Display name set to ..."), in any case ("IS", "SET TO")
+const inAnyCase = (word) => word.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`);
+const PARTING_WORD = String.raw`(?:${["is", "was", "on", "are", "were"].map(inAnyCase).join("|")}|` +
+  String.raw`(?:${["set", "changed", "updated"].map(inAnyCase).join("|")})[ \t]+${inAnyCase("to")})(?![\w-])`;
 // A word of a key, or words in brackets ("Password (old)", "Key (email, display_name)"), or a number
 // that a separator follows ("Name #2:", "Guest name 2:"; after a key not a name's it is the value:
 // numberInKey), else a number after a key is its value

@@ -243,6 +243,10 @@ test.each([
   ["a name after a quoted address", 'Mail to "jane@example.com" is Jane Citizen', ["Jane", "Citizen"]],
   ["a value after an email in a key's brackets", "user[]jane@ex.com is hunter2", ["hunter2"]],
   ["a value after a marker in a query's key", "params[email] is jane.citizen", ["jane.citizen"]],
+  ["a password after an email and a parting word in capitals", "jane@example.com IS hunter2", ["hunter2"]],
+  ["a password after a marker and a parting word in capitals", "[email] IS hunter2", ["hunter2"]],
+  ["a name after an email and a parting word in capitals", "user jane@example.com WAS Jane Citizen", ["Jane", "Citizen"]],
+  ["a password for an email set in capitals", "password for jane@example.com SET TO hunter2", ["hunter2"]],
 ])("scrubbing removes the value of %s, with a shape or a marker before a parting word", (_kind, text, parts) => {
   expectGone(text, parts);
 });

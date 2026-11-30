@@ -248,7 +248,7 @@ function runAround(match, at, text) {
 // A run is no ID when a phone number in groups runs into it or out of it: its digits at that end are
 // one of the number's groups ("0412345678abc202-555-0123", "202-555-0123abc0412345678"). A number
 // is read from each place a phone number's length at most before each end of the run.
-const ACROSS = 24;
+const PHONE_LOOKBACK = 24;
 function phoneAcross(text, from, to) {
   const crossing = (start, end, edge) => {
     for (let at = start; at < end; at += 1) {
@@ -257,20 +257,20 @@ function phoneAcross(text, from, to) {
     }
     return false;
   };
-  return crossing(Math.max(0, from - ACROSS), from, from) || crossing(Math.max(from, to - ACROSS), to, to);
+  return crossing(Math.max(0, from - PHONE_LOOKBACK), from, from) || crossing(Math.max(from, to - PHONE_LOOKBACK), to, to);
 }
-const inIdRun = (match, at, text) => {
-  const { run, before, from, to } = runAround(match, at, text);
-  return (HEX_ID.test(run) || isCuid(run, before)) && !phoneAcross(text, from, to);
+// An ID's run, as `isId` reads the run around a shape (runAround), that no phone number in groups
+// runs across
+const inRunOf = (isId) => (match, at, text) => {
+  const around = runAround(match, at, text);
+  return isId(around) && !phoneAcross(text, around.from, around.to);
 };
+const inIdRun = inRunOf(({ run, before }) => HEX_ID.test(run) || isCuid(run, before));
 // An IBAN is read in a run of hex digits among digits alone ("4242de89370400440532013000") or other
 // IBANs, as its check digits tell it from them (ibanOrNot), but not with any other hex letter before
 // or after it, as in a hash (holdsHashLetter: a hex letter that starts no IBAN)
 const holdsHashLetter = (part) => /[a-f]/.test(part.replace(/[a-f]{2}(?=\d{2})/g, ""));
-const ibanInId = (match, at, text) => {
-  const { run, before, after, from, to } = runAround(match, at, text);
-  return (CUID.test(run) || (HEX_ID.test(run) && (holdsHashLetter(before) || holdsHashLetter(after)))) && !phoneAcross(text, from, to);
-};
+const ibanInId = inRunOf(({ run, before, after }) => CUID.test(run) || (HEX_ID.test(run) && (holdsHashLetter(before) || holdsHashLetter(after))));
 // Nor inside a UUID, whose groups of hex digits are apart by dashes as a phone number's can be
 // ("3af51700-0412-4123-..."). `marker`: what a shape found anywhere else becomes, or a function of it.
 const UUID = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/g;

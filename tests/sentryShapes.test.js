@@ -198,6 +198,11 @@ test.each([
   ['postgres://u:hun":ter2@db/app', "postgres://[Filtered]/app"],
   ['postgres://u:s3cret"]@db/app', "postgres://[Filtered]/app"],
   ['postgres://u:s3cret"}@db/app', "postgres://[Filtered]/app"],
+  // or to an address after it, which went by its shape first, but for one in a string of its own
+  ['postgres://u:hun",ter2@db.example.com:5432/app', "postgres://[Filtered]/app"],
+  ['postgres://u:hun":ter2@db.example.com/app', "postgres://[Filtered]/app"],
+  // with its port, but not with a name glued on to it, which is read as any text is
+  ["x http://http://ab#jane@ex.com_pin 1234", "x http://http://ab#[email]_pin [Filtered]"],
   ['{"dsn":"postgres://u:pa\\",ss@db"}', '{"dsn":"postgres://[Filtered]"}'],
   ['["postgres://u:p"],x@db', '["postgres://[Filtered]'],
   ["postgres://u:pa://ss@db/x", "postgres://[Filtered]/x"],
@@ -207,6 +212,7 @@ test.each([
   ["postgres://u://hunter2@db/x", "postgres://[Filtered]/x"],
   ["redis://://s3cret@cache", "redis://[Filtered]"],
   ["postgres://app.user-1://hunter2@db/x", "postgres://[Filtered]/x"],
+  ["postgres://u://p$ss@db.example.com/x", "postgres://[Filtered]/x"],
 ])("scrubbing reads a link's password across a closing quote or a \"://\" to an @ after it: %j", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);
@@ -218,6 +224,8 @@ test.each([
   ["ftp://jane@example.com:s3cret@files.example.com/x", "ftp://[email]:[Filtered]"],
   ["http://jane@ex.com:pw@db@<Jane Citizen,;x", "http://[email]:[Filtered]"],
   ["http://;[date][phone]:@\n was Jane Citizen", "http://;[date][phone]:[Filtered]"],
+  // and after another link's "://" (review round 20)
+  ["http://http://jane@ex.com:0412345678 Jane Citizen", "http://http://[email]:[Filtered]"],
 ])("scrubbing reads a shape before a link's \":\" as a key: %j", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);

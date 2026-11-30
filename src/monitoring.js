@@ -364,21 +364,29 @@ const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // space, at a double quote that closes a string (a ",", ":", "}" or "]" after it, or the end of
 // its line), as in compact JSON, and at a second link's "://", so each link is read on its own. A
 // password with no "@" before its run ends runs on to a raw "@" up to 256 characters on instead,
-// across a closing quote or a "://" ('hun",ter2@db', "pa://ss@db"). Its host goes with it, its port
-// too (the accepted over-filter): a name whose last part holds a letter ("db", "db.example.com"), or
-// an IPv4 or IPv6 address. What is after it, a path, a query or a shape glued on ("@db.0412 345 678"),
-// is read as any text is, its keys' values filtered by the keys.
+// across a closing quote or a "://" ('hun",ter2@db', "pa://ss@db"), or to an address there not
+// opened by a double quote, as one in a string of its own is, or by a "/", as a second link's user is
+// ('hun",[email]', but '"[email]"' and "http://[email]:"), and with no name glued on to it, its domain
+// being the host ('[email]:5432', but '[email]_pin 1234'), PASSWORD_TO_AN_AT. Its host goes with it,
+// its port too (the accepted over-filter): a name whose last part holds a letter ("db",
+// "db.example.com"), or an IPv4 or IPv6 address. What is after it, a path, a query or a shape glued on
+// ("@db.0412 345 678"), is read as any text is, its keys' values filtered by the keys.
 const CLOSING_QUOTE = String.raw`"(?=[ \t]*(?:[,:}\]\r\n]|$))`;
 // A link's user and its ":" (see TEXT_PATTERNS), straight after its "://": a bracket in it too
 // ("admin[1]:"), and a double quote, but for one that closes a string, which ends it as in compact
-// JSON, unless its ":" is next ('"admin":'), and no "://" after it, where a second link starts, unless
-// it is a word, as a scheme is, so a password can start with "//" ("u://hunter2@db"). A user that ends
-// in a shape's marker ("ftp://[email]:...") is none: the marker is a key before its ":", whose value
-// goes to the end of its line
-const URL_USER = String.raw`(?<=:\/\/)(?:(?:(?!${CLOSING_QUOTE})[^\s/@:])*(?<!${markerPattern(...Object.keys(MARKERS))})"?:(?!\/\/)|[\w.-]*:)`;
+// JSON, unless its ":" is next ('"admin":'), and no "://" after it, where a second link starts (but
+// see WORD_USER). A user that ends in a shape's marker ("ftp://[email]:...") is none: the marker is a
+// key before its ":", whose value goes to the end of its line
+const URL_USER = String.raw`(?<=:\/\/)(?:(?!${CLOSING_QUOTE})[^\s/@:])*(?<!${markerPattern(...Object.keys(MARKERS))})"?:(?!\/\/)`;
+// A user before a "://" that is a word, as a scheme is, whose password starts with "//"
+// ("u://hunter2@db"): it runs as a password with no "@" before its run ends does
+// (PASSWORD_TO_AN_AT), so a second link's user ("http://http://[email]:...") is still a key
+const WORD_USER = String.raw`(?<=:\/\/)[\w.-]*:`;
 const PASSWORD_CHAR = String.raw`(?:(?!:\/\/|${CLOSING_QUOTE})\S)`;
 const HOST = String.raw`(?:\d{1,3}(?:\.\d{1,3}){3}|\[[\dA-Fa-f:.]*\]|[\w.-]*[A-Za-z][\w-]*)?(?::\d+)?`;
-const URL_CREDENTIALS = new RegExp(String.raw`${URL_USER}(?:${PASSWORD_CHAR}*(?:@|${markerPattern("email")})|\S{1,256}@)${HOST}`, "g");
+const PASSWORD_TO_AN_AT = String.raw`\S{1,256}(?:@|(?<![/"])${markerPattern("email")}(?![\w.-]))`;
+const URL_CREDENTIALS = new RegExp(String.raw`(?:${URL_USER}(?:${PASSWORD_CHAR}*(?:@|${markerPattern("email")})|${PASSWORD_TO_AN_AT})` +
+  String.raw`|${WORD_USER}${PASSWORD_TO_AN_AT})${HOST}`, "g");
 // A phone number (see TEXT_PATTERNS), which ends before a digit only where a UUID starts
 // ("202-555-0123" of "202-555-012312345678-1234-...")
 const PHONE_NUMBER_END = String.raw`(?:(?!\d)|(?=${UUID.source}))`;

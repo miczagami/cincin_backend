@@ -300,9 +300,17 @@ test.each([
 
 test.each([
   "token expired", "password reset failed", "name taken", "Invalid password length", "token invalid again",
-  "the name of the game", "token expired ... retry",
+  "the name of the game", "token expired ... retry", "token expired\nretry 42",
 ])("scrubbing keeps %s", (text) => {
   expect(scrub(text)).toBe(text);
+});
+
+// After what happened to a secret, the value starts at the first word after it on its line that holds
+// a digit, whatever words and lines before the key hold one (a value at a line's end takes the next
+// line, as one after any key does)
+test("scrubbing keeps the words and lines before a secret's value after what happened to it", () => {
+  expect(scrub("a1 b2 c3 d4 e5 f6 token expired again abc123")).toBe("a1 b2 c3 d4 e5 f6 token expired again [Filtered]");
+  expect(scrub("a1\nb2\ntoken expired again c3 d4\ne5\nf6")).toBe("a1\nb2\ntoken expired again [Filtered]\nf6");
 });
 
 // A value filtered after a key with no separator reads the same scrubbed again

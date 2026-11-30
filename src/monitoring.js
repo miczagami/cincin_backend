@@ -317,6 +317,23 @@ const TAKEN_KEY = /(Key \()([^()\r\n]{1,256})(\)=)\([^\r\n]*/g;
 const IBAN_END = String.raw`(?:(?![A-Za-z0-9])|(?=[A-Za-z]{2}\d{2}))`;
 const IBAN_IN_GROUPS = new RegExp(String.raw`(?<![A-Za-z])[A-Za-z]{2}\d{2}[ -]?[A-Za-z0-9]{4}(?:[ -]?(?=[A-Za-z]{0,3}\d)[A-Za-z0-9]{4}){1,6}` +
   String.raw`(?:[ -]?(?=[A-Za-z]{0,2}\d)[A-Za-z0-9]{1,3})?${IBAN_END}`, "g");
+// An address's part before its "@" and its domain, as the email shape reads them
+const ADDRESS_LOCAL = String.raw`[A-Za-z0-9._%+-]+`;
+const ADDRESS_DOMAIN = String.raw`[A-Za-z0-9.-]+\.[A-Za-z]{2,}`;
+// An address, its "@" URL-encoded or not, and any more joined on to its domain (see TEXT_PATTERNS)
+const EMAIL = new RegExp(String.raw`(?<![A-Za-z0-9._%+-])${ADDRESS_LOCAL}(?:@|%40)${ADDRESS_DOMAIN}(?:[A-Za-z0-9._%+@-]*\.[A-Za-z]{2,})?`, "gi");
+// A URL's user and its ":" (see TEXT_PATTERNS), then its password, which ends at an "@" read one of
+// these ways: within so far, before the end of its host; within so far, before its host's query; in
+// compact JSON, before the double quote that ends its host; or however far, but for a host's port.
+// A sign a password holds far on: no space, "@" or double quote, and no "://"
+const URL_USER = String.raw`(?<=:\/\/)[^\s/@:]*:`;
+const FAR_SIGN = String.raw`(?:(?!:\/\/)[^\s@"])`;
+const PASSWORD_BEFORE_HOST_END = String.raw`\S{1,256}?(?=@[^\s/@]*(?:[\s/]|$))`;
+const PASSWORD_BEFORE_QUERY = String.raw`[^\s?#]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$))`;
+const PASSWORD_IN_JSON = String.raw`${FAR_SIGN}+(?=@[^\s/@"]*")`;
+const PORT_BEFORE_ADDRESS = String.raw`\d+(?:[?#]|\/${FAR_SIGN}*@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}(?![\w.-]))`;
+const PASSWORD_TO_AN_AT = String.raw`(?!${PORT_BEFORE_ADDRESS})${FAR_SIGN}+(?=@)`;
+const URL_CREDENTIALS = new RegExp(String.raw`${URL_USER}(?:${[PASSWORD_BEFORE_HOST_END, PASSWORD_BEFORE_QUERY, PASSWORD_IN_JSON, PASSWORD_TO_AN_AT].join("|")})`, "g");
 const TEXT_PATTERNS = [
   // A private key or certificate, over lines, to its END line, or to the next BEGIN or the end of the
   // text if it has none: the loop stops before either, so each block is read once
@@ -355,13 +372,13 @@ const TEXT_PATTERNS = [
   // ("https://example.com:8443?next=jane@x.com"), or a path with an address in it, which goes whole
   // ("http://127.0.0.1:4194/<a long path>/jane@x.com"), so a host's port is none
   // ('"https://example.com:8443","b":"ops@x.com"'), and no "://", so no two URLs' are read alike.
-  { pattern: /(?<=:\/\/)[^\s/@:]*:(?:\S{1,256}?(?=@[^\s/@]*(?:[\s/]|$))|[^\s?#]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$))|(?:(?!:\/\/)[^\s@"])+(?=@[^\s/@"]*")|(?!\d+(?:[?#]|\/(?:(?!:\/\/)[^\s@"])*@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}(?![\w.-])))(?:(?!:\/\/)[^\s@"])+(?=@))/g, replacement: FILTERED },
+  { pattern: URL_CREDENTIALS, replacement: FILTERED },
   // The lookbehind starts a match only where an address can start, so a long run of word
   // characters is read once, not once from every position in it. It reads the text as it was,
   // so an address joined on to the one before ("jane@ex.com+bob@ex.org") can't start a match of
   // its own: the match goes on to the end of the run instead, up to its last ".tld". That tail
   // can't fail, so it reads the run once.
-  { pattern: /(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}(?:[A-Z0-9._%+@-]*\.[A-Z]{2,})?/gi, replacement: MARKERS.email, shape: "email" },
+  { pattern: EMAIL, replacement: MARKERS.email, shape: "email" },
   // AWS access and Google API keys, by their shape alone, glued on to letters or digits too
   // ("0412345678AKIA...", "AKIA...0412345678"), before the other keys, which can follow them
   { pattern: /AKIA[0-9A-Z]{16,}/g, replacement: MARKERS.token },

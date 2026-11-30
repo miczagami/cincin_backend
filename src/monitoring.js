@@ -527,7 +527,7 @@ const HASH_OR_TWICE_ENCODED = String.raw`#|%253[AaDd]`;
 const SPACED_DASH = String.raw`[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t])`;
 // What can part a shape's marker from the value after it: a sign, a "#" or a sign URL-encoded twice,
 // or a spaced dash ("pin ([date]) — 1234")
-const AFTER_MARKER = String.raw`(?:${MARKED_SEPARATOR}|\s*(?:${HASH_OR_TWICE_ENCODED})|${SPACED_DASH})`;
+const AFTER_MARKER = String.raw`(?:${MARKED_SEPARATOR}|[ \t]*(?:${HASH_OR_TWICE_ENCODED})|${SPACED_DASH})`;
 // A sign, a "#" too or a sign URL-encoded twice, a parting word and any ":" or "=" after it ("is:
 // ..."), or a spaced dash
 const SEPARATOR = String.raw`(?:\s*(?:${SEPARATOR_SIGN}|${HASH_OR_TWICE_ENCODED})|[ \t]+${MARKER_IN_QUOTES}${AFTER_MARKER}|` +
@@ -810,7 +810,8 @@ const MARKER_BEFORE_SEPARATOR = new RegExp(
 // A shape's marker is a key of its own, whatever shape it marks: before a sign ("[date]: ..."), and
 // in brackets or quotes, spaced or not, before a parting word too ("<[date]> is ...", "( [date] ) is
 // ...", "'[stripe id]': ..."), so a value after a shape goes ("<1990-05-14>: hunter2"); one alone
-// before a parting word is no key ("[date] was retried")
+// before a parting word is no key ("[date] was retried"), nor one whose sign is on a next line
+// ("[Filtered]\n#3")
 const MARKER_NAMES = new Set(Object.values(MARKERS));
 const HAS_PARTING_WORD = new RegExp(PARTING_WORD);
 // A bracket or quote a marker is opened in, spaced from it as MARKER_IN_QUOTES reads it, read back
@@ -819,7 +820,7 @@ const OPENED_BEFORE = new RegExp(String.raw`${MARKER_OPENER}${MARKER_SPACING}$`)
 const OPENED_LENGTH = 1 + MARKER_SPACING_LENGTH;
 function isMarkerKey(text, keyAt, match, keyInBrackets) {
   const marker = `[${keyInBrackets}]`;
-  if (!MARKER_NAMES.has(marker) || !match.startsWith(marker)) return false;
+  if (!MARKER_NAMES.has(marker) || !match.startsWith(marker) || /[\r\n]/.test(match.slice(marker.length))) return false;
   return OPENED_BEFORE.test(text.slice(Math.max(0, keyAt - OPENED_LENGTH), keyAt)) || !HAS_PARTING_WORD.test(match.slice(marker.length));
 }
 

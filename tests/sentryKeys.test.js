@@ -335,6 +335,19 @@ test.each([
   expectGone(text, parts);
 });
 
+// A "#" or a sign URL-encoded twice parts a marker from its value on its own line only: a next line
+// that starts with one is no value of the marker's, so a text scrubbed once scrubs to itself
+test.each([
+  ["pin 1234\n#2 retried", "pin [Filtered]\n#2 retried"],
+  ["pin 1234\r\n# notes follow", "pin [Filtered]\r\n# notes follow"],
+  ["pin 1234\n\n#1234 issue", "pin [Filtered]\n\n#1234 issue"],
+  ["pin 1234 \n%253A next", "pin [Filtered]\n%253A next"],
+  ["[Filtered]\n#3", "[Filtered]\n#3"],
+])("scrubbing leaves a next line that starts with a # or an encoded sign: %j", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
 // A code written straight on to its key, or before the words that say what it is
 test.each([
   ["a one-time code in capitals", "OTP482913", ["482913"]],

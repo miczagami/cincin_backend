@@ -237,6 +237,8 @@ const TEXT_PATTERNS = [
   // A token in a link's path, after its reset, verification, invite, token, magic or share part (a
   // game's share token reads its results unsigned in), before any shape its characters could hold
   [/(\/(?:reset|verify|invite|token|magic|shared)[\w-]*\/)[\w-]{20,}/gi, "$1[token]"],
+  // A Slack webhook's path, which posts to its channel
+  [/(hooks\.slack\.com\/services\/)[\w/-]+/gi, "$1[token]"],
   // The user and password in a URL ("postgresql://cincin:s3cret@db"), before the host: up to the last
   // "@" before a host, as a password can hold an "@" or a "/" ("p@ss/w0rd"), and at most so far
   [/(?<=:\/\/)[^\s/@:]*:[^\s]{1,256}(?=@[^\s/@]*(?![^\s/]))/g, FILTERED],
@@ -251,10 +253,17 @@ const TEXT_PATTERNS = [
   [/(?<![A-Za-z_])eyJ(?:[A-Za-z_]|(?:\d|-)(?!eyJ))+\.[\w-]+\.[\w-]+/g, "[token]"],
   [/(?<![A-Za-z])(?:sk|rk|pk)_(?:live|test)_\w+/g, "[stripe key]"],
   [/(?<![A-Za-z])whsec_\w+/g, "[stripe key]"],
-  // Stripe customers and payment methods, Slack and GitHub tokens
+  // A Stripe payment's or setup's client secret
+  [/(?<![A-Za-z])(?:pi|seti|src)_[A-Za-z0-9]+_secret_[A-Za-z0-9]+/g, "[stripe key]"],
+  // Stripe customers and payment methods, Slack and GitHub tokens (classic and fine-grained)
   [/(?<![A-Za-z])(?:cus|pm)_[A-Za-z0-9]{8,}/g, "[stripe id]"],
   [/(?<![A-Za-z])xox[abpors]-[\w-]+/g, "[token]"],
-  [/(?<![A-Za-z])gh[pousr]_[A-Za-z0-9]{20,}/g, "[token]"],
+  [/(?<![A-Za-z])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,})/g, "[token]"],
+  // Anthropic and OpenAI project keys, SendGrid, AWS access and Google API keys, by their shape alone
+  [/(?<![A-Za-z])sk-(?:ant|proj)-[\w-]+/g, "[token]"],
+  [/(?<![A-Za-z])SG\.[\w-]{8,}\.[\w-]{8,}/g, "[token]"],
+  [/(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g, "[token]"],
+  [/(?<![A-Za-z0-9])AIza[\w-]{30,}/g, "[token]"],
   // The credentials after "Bearer" or "Basic": a word of eight or more with a capital, a digit or a
   // base64 sign in it, so "Basic information" stays. Read from the word "Bearer" on, not back from
   // each place after it, so a long run of spaces is read once, wherever the word starts

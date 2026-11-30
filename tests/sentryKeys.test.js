@@ -260,6 +260,11 @@ test.each([
   ["an invalid token of digits", "token invalid 123456", ["123456"]],
   ["a token that didn't match", "CSRF token mismatch abc123def456", ["abc123def456"]],
   ["an invalid token", "token invalid abc123def456", ["abc123def456"]],
+  // or the first word after it on its line that holds a digit, and the rest of the line
+  ["an expired token said invalid", "token expired invalid abc123", ["abc123"]],
+  ["a token refreshed for a user", "Token refreshed for user-7f3a", ["7f3a"]],
+  ["an expired token after words", "token expired, new value abc123def456 then", ["abc123def456", "then"]],
+  ["a token invalid after more words than a key has", "api token invalid for this one user again abc123def456", ["abc123def456"]],
 ])("scrubbing removes %s after what happened to it", (_kind, text, parts) => {
   expectGone(text, parts);
 });
@@ -290,7 +295,7 @@ test.each([
 });
 
 test.each([
-  "token expired", "password reset failed", "name taken", "Token refreshed for user-7f3a", "Invalid password length",
+  "token expired", "password reset failed", "name taken", "Invalid password length", "token invalid again",
   "the name of the game", "token expired ... retry",
 ])("scrubbing keeps %s", (text) => {
   expect(scrub(text)).toBe(text);

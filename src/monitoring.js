@@ -617,8 +617,33 @@ const SAYS_WHAT_HAPPENED = String.raw`(?:expired|invalid|missing|required|revoke
 // of the line after it
 const SECRET_VALUE_START = String.raw`(?:["'(]|(?!${SAYS_WHAT_HAPPENED})(?:[^\s"'(]*\d|[^\s"'(]{6}))`;
 const HAPPENED_WORD = new RegExp(String.raw`^${SAYS_WHAT_HAPPENED}`, "i");
-// A word that holds a digit, and the rest of the line after it
-const DIGIT_WORD_AFTER_KEY = /\S*\d[^\r\n]*/y;
+const HAPPENED_AT = new RegExp(SAYS_WHAT_HAPPENED, "iy");
+// Where the words that hold a digit start
+const DIGIT_WORD = /(?<!\S)\S*\d/g;
+const LINE_BREAK_AT = /[\r\n]/g;
+// The first of `positions`, in order, at `at` or after it, or none
+function firstFrom(positions, at) {
+  let low = 0;
+  let high = positions.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (positions[middle] < at) low = middle + 1;
+    else high = middle;
+  }
+  return positions[low];
+}
+/**
+ * Where the first word that holds a digit starts in `text` after `from`, on its line, or -1: read
+ * for the whole text once, when it is first asked, so a line asked of many times is read once.
+ */
+function digitWordsOf(text) {
+  let read;
+  return (from) => {
+    read ??= { words: Array.from(text.matchAll(DIGIT_WORD), (word) => word.index), breaks: Array.from(text.matchAll(LINE_BREAK_AT), (lineBreak) => lineBreak.index) };
+    const word = firstFrom(read.words, from);
+    return word !== undefined && word < (firstFrom(read.breaks, from) ?? text.length) ? word : -1;
+  };
+}
 const SECRET_AFTER_KEY = new RegExp(String.raw`${SECRET_VALUE_START}[^\r\n]*`, "iy");
 const SECRET_WORD = new RegExp(String.raw`^${SECRET_VALUE_START}`, "i");
 // A name's: a quote or a bracket, or a capitalised word ("name Jane Citizen", "Name Jane")
@@ -642,14 +667,14 @@ const isSensitiveWritten = ({ keys, whole, lastTwoWords, pairs }) =>
  * NAME_AFTER_KEY), first when the key ends in a secret's: the key's words can have run on into the
  * value ("name Jane Citizen").
  */
-function valueSpan(text, written, { noSeparator, writtenAt, keyEnd }) {
+function valueSpan(text, written, { noSeparator, writtenAt, keyEnd, digitWordAfter }) {
   const words = [...written.whole.matchAll(/\S+/g)];
   const read = (reader, at) => {
     reader.lastIndex = at;
     const value = reader.exec(text);
     return value && { at: at + (value.groups?.rest.length ?? 0), lineEnd: at + value[0].length };
   };
-  const afterWord = wordValue(text, words, { writtenAt, keyEnd }, read);
+  const afterWord = wordValue(text, words, { writtenAt, keyEnd, digitWordAfter }, read);
   if (!noSeparator) {
     return (afterWord?.inKey && afterWord) || numberInKey(text, words, { writtenAt, keyEnd }) || read(TO_LINE_END, keyEnd) ||
       { at: keyEnd, lineEnd: keyEnd };
@@ -667,26 +692,32 @@ function valueSpan(text, written, { noSeparator, writtenAt, keyEnd }) {
 // word with no secret after it can be a word of the value of one before it ("secret key1 Jane
 // Doe"). The key's words can have run on into it, as they can before a separator too ("token
 // fcm_abc:..."): then its line is read from the key's end, as any value's (`from`).
-function wordValue(text, words, { writtenAt, keyEnd }, read) {
+// After a word that says what happened to a secret, the value is the first word after it on its line
+// that holds a digit, and the rest of the line ("password expired hunter2xyz", "token expired invalid
+// abc123", "token expired, new value abc123"), and none when no word does ("token expired", "token
+// invalid again"): `digitWordAfter` (digitWordsOf) finds it.
+function wordValue(text, words, { writtenAt, keyEnd, digitWordAfter }, read) {
+  const afterHappened = (from) => {
+    const at = digitWordAfter(from);
+    if (at < 0) return null;
+    return at < keyEnd ? { at, from: keyEnd, lineEnd: lineEndOf(text, keyEnd), inKey: true } : { at, lineEnd: lineEndOf(text, at) };
+  };
+  const happenedAt = (at) => {
+    HAPPENED_AT.lastIndex = at;
+    return HAPPENED_AT.test(text) ? afterHappened(HAPPENED_AT.lastIndex) : null;
+  };
   for (let i = words.length - 1; i >= 0; i -= 1) {
     const k = normaliseKey(words[i][0]);
     const secret = isSecretWord(words, i);
     if (!secret && !(holdsName(k) && !NOT_KEYS.has(singular(k)))) continue;
     if (i === words.length - 1) {
-      const value = read(secret ? SECRET_AFTER_KEY : NAME_AFTER_KEY, keyEnd);
+      const value = read(secret ? SECRET_AFTER_KEY : NAME_AFTER_KEY, keyEnd) ?? (secret ? happenedAt(keyEnd) : null);
       if (value || !secret) return value;
       continue;
     }
     const next = words[i + 1][0];
-    // After a word that says what happened to a secret, the word after it is the value when it holds a
-    // digit ("password expired hunter2xyz", "token invalid 123456"), and none when it doesn't ("token
-    // expired", "token invalid again")
-    if (secret && HAPPENED_WORD.test(next)) {
-      const after = words[i + 2];
-      if (after && /\d/.test(after[0])) return { at: writtenAt + after.index, from: keyEnd, lineEnd: lineEndOf(text, keyEnd), inKey: true };
-      const value = !after && read(DIGIT_WORD_AFTER_KEY, keyEnd);
-      if (value) return value;
-    }
+    const value = secret && HAPPENED_WORD.test(next) && afterHappened(writtenAt + words[i + 1].index + next.length);
+    if (value) return value;
     // A number a separator follows is the key's index ("password 2: ..."), not its value
     const startsValue = /^["'(]/.test(next) || (secret ? !/^#?\d+$/.test(next) && SECRET_WORD.test(next) : /^[A-Z]/.test(next));
     if (startsValue) return { at: writtenAt + words[i + 1].index, from: keyEnd, lineEnd: lineEndOf(text, keyEnd), inKey: true };
@@ -736,6 +767,7 @@ function scrubText(original) {
   // Each sensitive key's value is read once
   let out = "";
   let kept = 0;
+  const digitWordAfter = digitWordsOf(text);
   KEY_IN_TEXT.lastIndex = 0;
   for (let key = KEY_IN_TEXT.exec(text); key; key = KEY_IN_TEXT.exec(text)) {
     const [match, , quotedKey, quotedIndex, keyInBrackets, bareKey, bareIndex, openingQuote, noSeparator] = key;
@@ -749,6 +781,7 @@ function scrubText(original) {
       noSeparator: noSeparator !== undefined,
       writtenAt: key.index + match.indexOf(written.whole),
       keyEnd,
+      digitWordAfter,
     });
     const end = span && valueEnd(text, span.from ?? span.at, span.lineEnd, {
       quote: openingQuote ? openingQuote.replace(/^\\/, "") : undefined,

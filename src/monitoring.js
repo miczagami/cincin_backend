@@ -627,6 +627,10 @@ const HAPPENED_AT = new RegExp(SAYS_WHAT_HAPPENED, "iy");
 // Where the words that hold a digit start
 const DIGIT_WORD = /(?<!\S)\S*\d/g;
 const LINE_BREAK_AT = /[\r\n]/g;
+// Signs that start the rest of a word (the "," of "expired,abc123"), and the rest of a word that holds
+// a digit, each read once
+const SIGNS = /[^\s\w]*/y;
+const DIGIT_IN_REST = /[^\s\d]*\d/y;
 // The first of `positions`, in order, at `at` or after it, or none
 function firstFrom(positions, at) {
   let low = 0;
@@ -639,12 +643,17 @@ function firstFrom(positions, at) {
   return positions[low];
 }
 /**
- * Where the first word that holds a digit starts in `text` after `from`, on its line, or -1: read
- * for the whole text once, when it is first asked, so a line asked of many times is read once.
+ * Where the first word that holds a digit starts in `text` after `from`, on its line, or -1, or the
+ * rest of the word `from` is in, after any signs, when it holds one ("expired,abc123"): read for the
+ * whole text once, when it is first asked, so a line asked of many times is read once.
  */
 function digitWordsOf(text) {
   let read;
   return (from) => {
+    SIGNS.lastIndex = from;
+    SIGNS.test(text);
+    DIGIT_IN_REST.lastIndex = SIGNS.lastIndex;
+    if (DIGIT_IN_REST.test(text)) return SIGNS.lastIndex;
     read ??= { words: Array.from(text.matchAll(DIGIT_WORD), (word) => word.index), breaks: Array.from(text.matchAll(LINE_BREAK_AT), (lineBreak) => lineBreak.index) };
     const word = firstFrom(read.words, from);
     return word !== undefined && word < (firstFrom(read.breaks, from) ?? text.length) ? word : -1;

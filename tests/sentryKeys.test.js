@@ -269,6 +269,8 @@ test.each([
   ["a token refreshed for a user", "Token refreshed for user-7f3a", ["7f3a"]],
   ["an expired token after words", "token expired, new value abc123def456 then", ["abc123def456", "then"]],
   ["a token invalid after more words than a key has", "api token invalid for this one user again abc123def456", ["abc123def456"]],
+  ["an expired token straight after a comma", "token expired,abc123def456", ["abc123def456"]],
+  ["an expired token straight after a semicolon", "token expired;hunter2", ["hunter2"]],
 ])("scrubbing removes %s after what happened to it", (_kind, text, parts) => {
   expectGone(text, parts);
 });

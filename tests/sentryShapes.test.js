@@ -24,6 +24,7 @@ test.each([
   ["a URL with no query in compact JSON, an address far after it", `{"url":"postgres://u:s3cret@db","a":"${"x".repeat(300)}","b":"ops@example.com"}`, ["s3cret"]],
   ["a URL with a port and no query in compact JSON, an address far after it", `{"url":"postgres://u:s3cret@db:5432","a":"${"x".repeat(300)}","b":"ops@example.com"}`, ["s3cret"]],
   ["a URL whose password is longer than any other is read", `postgresql://u:${"p".repeat(300)}@db/x`, ["ppp"]],
+  ["a URL whose password holds a / in compact JSON, an address far after it", `{"dsn":"redis://u:s3cr/et@cache","a":"${"x".repeat(260)}","to":"ops@example.com"}`, ["s3cr", "et@"]],
 ])("scrubbing removes the credentials in %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });

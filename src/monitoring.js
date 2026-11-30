@@ -264,9 +264,11 @@ const TEXT_PATTERNS = [
   [new RegExp(String.raw`(?<![A-Za-z])(?:(?<!\d)|(?=[A-Z]{2}))[A-Za-z]{2}\d{2}[ -]?[A-Za-z0-9]{4}(?:[ -]?(?=[A-Za-z]{0,3}\d)[A-Za-z0-9]{4}){1,6}` +
     String.raw`(?:[ -]?(?=[A-Za-z]{0,2}\d)[A-Za-z0-9]{1,3})?(?![A-Za-z0-9])`, "g"), outsideUuids(ibanOrNot)],
   [/(?<![A-Za-z])[A-Z]{2}\d{2}[A-Z0-9]{11,30}(?![A-Za-z0-9])/g, outsideUuids("[iban]")],
-  // Not inside a run of digits, nor in a group of them after another ("+61 412 345 6780412..."), so
-  // each digit starts a number at most once. Written in groups, as no ID is, anything can follow it.
-  [new RegExp(String.raw`(?<![\d+]|\d[ .-])${NOT_IN_RUN_AFTER}[2-6]\d(?:[ .-]?\d){11,17}(?!\d)(?:${NOT_IN_RUN_BEFORE}|(?<=[ .-]\d{1,12}))`, "g"),
+  // Not inside a run of digits, nor straight after a phone number's group ("+61 412 345 678 4242..."
+  // is a phone number's digits), so each digit starts a number at most once, but after a number of
+  // its own ("order 12 4242...", "...4242 5555..."). Written in groups, as no ID is, anything can
+  // follow it.
+  [new RegExp(String.raw`(?<![\d+]|\d[.-]|(?:\d[ .-]|\+|\()\d{1,4}\)?[ ])${NOT_IN_RUN_AFTER}[2-6]\d(?:[ .-]?\d){11,17}(?!\d)(?:${NOT_IN_RUN_BEFORE}|(?<=[ .-]\d{1,12}))`, "g"),
     outsideUuids(cardOrNot), "card"],
   // Phone numbers, wherever they are written ("phone0412345678"): a country code ("+61", "(+61)")
   // and 7 to 13 digits more, among them an area or trunk code in brackets ("+61 (0) 412 ...",

@@ -26,6 +26,10 @@ test.each([
   ["a card number in dots", "card 4242.4242.4242.4242", ["4242"]],
   ["a card number after words", "Card ending 4242 4242 4242 4242", ["4242"]],
   ["a card number with a group of digits after it", "paid with 4242 4242 4242 4242 99 times", ["4242"]],
+  ["a card number after a number", "order 12 4242424242424242 declined", ["4242"]],
+  ["a card number in groups after a number", "qty 3 4242 4242 4242 4242", ["4242"]],
+  ["a card number after a digit", "Card ending 2 4242424242424242", ["4242"]],
+  ["a card number after another glued on to a word", "Payment4242424242424242 5555555555554444", ["4242", "5555"]],
 ])("scrubbing removes %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });

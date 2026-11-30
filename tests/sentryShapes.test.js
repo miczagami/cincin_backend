@@ -180,12 +180,6 @@ test.each([
   ['postgres://u:hun"ter2@db.example.com/app', "postgres://[Filtered]/app"],
   ['{"dsn":"postgres://u:s3cret@db","to":"jane.citizen@citizenfamily.net"}', '{"dsn":"postgres://[Filtered]","to":"[Filtered]'],
   ['x "postgres://u:p"\ny@z.com', 'x "postgres://u:p"\n[email]'],
-  ['{"l":["postgres://u:p"],"to":"ops@example.com"}', '{"l":["postgres://u:p"],"to":"[Filtered]'],
-  ['[["postgres://u:p"],["ops@example.com"]]', '[["postgres://u:p"],["[email]"]]'],
-  ['[{"u":"postgres://u:p"},"ops@example.com"]', '[{"u":"postgres://u:p"},"[email]"]'],
-  ['{"a":{"u":"postgres://u:p"},"to":"ops@example.com"}', '{"a":{"u":"postgres://u:p"},"to":"[Filtered]'],
-  ['{"postgres://u:p":"ops@example.com"}', '{"postgres://u:p":"[email]"}'],
-  ['[{"u":"postgres://u:p"},{"ops@example.com":"x"}]', '[{"u":"postgres://u:p"},{"[email]":"[Filtered]'],
   // and a spaced shape, which is one word once it is gone
   ["http://u:+61 412 345 678pw@db/x", "http://[Filtered]/x"],
 ])("scrubbing reads a link's password across a double quote that closes no string: %j", (text, scrubbed) => {
@@ -263,6 +257,19 @@ test.each([
   ['DATABASE_URL=postgresql://cincin:9bzfx":S1ZcGN7M"eLIE@db.example.com:5432/cincin', "DATABASE_URL=postgresql://[Filtered]"],
   ['DATABASE_URL=postgresql://cincin:DG9rT{f`k*&<[k",3["2@db.example.com:5432/cincin', "DATABASE_URL=postgresql://[Filtered]"],
   ['DATABASE_URL=postgresql://cincin:""}0t(6P_>qw`:"rqroP@db.example.com:5432/cincin', "DATABASE_URL=postgresql://[Filtered]"],
+  // whatever is before the address, a quote that opens a string too (review round 22)
+  ['postgres://u:hunter2","x@db.example.com/app', "postgres://[Filtered]"],
+  ['postgres://u:hunter2":"x@db.example.com/app', "postgres://[Filtered]"],
+  ['postgres://u:ab://cd,"x@db.example.com/app', "postgres://[Filtered]"],
+  ['postgres://u:p"],["ss@db.example.com:5432/x', "postgres://[Filtered]"],
+  ['postgres://u:p"},{"ss@db.example.com:5432/x', "postgres://[Filtered]"],
+  ['{"dsn":"postgres://u:hunter2","to":"ops@example.com"}', '{"dsn":"postgres://[Filtered]'],
+  ['{"l":["postgres://u:p"],"to":"ops@example.com"}', '{"l":["postgres://[Filtered]'],
+  ['[["postgres://u:p"],["ops@example.com"]]', '[["postgres://[Filtered]'],
+  ['[{"u":"postgres://u:p"},"ops@example.com"]', '[{"u":"postgres://[Filtered]'],
+  ['{"a":{"u":"postgres://u:p"},"to":"ops@example.com"}', '{"a":{"u":"postgres://[Filtered]'],
+  ['{"postgres://u:p":"ops@example.com"}', '{"postgres://[Filtered]'],
+  ['[{"u":"postgres://u:p"},{"ops@example.com":"x"}]', '[{"u":"postgres://[Filtered]'],
 ])("scrubbing filters the rest of the text after a link's password read across a closing quote or a \"://\": %j", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);
@@ -348,9 +355,11 @@ test.each([
 });
 
 // QA round 19: in compact JSON a link's password is no longer than its string, so a double quote
-// ends it, and an address in a later field goes by its shape, the field's key staying
+// ends it, and an address in a later field goes by its shape, the field's key staying; but a link
+// with no "@" in its string is read on to that address, and the rest of the text goes with it (the
+// accepted over-filter, review round 22)
 test.each([
-  ['{"url":"http://localhost:4100/api/users","email":"jane.citizen@example.com"}', '{"url":"http://localhost:4100/api/users","email":"'],
+  ['{"url":"http://localhost:4100/api/users","email":"jane.citizen@example.com"}', '{"url":"http://[Filtered]'],
   ['{"dsn":"http://u:pw@db.example.com","to":"ops@example.com"}', '{"dsn":"http://[Filtered]","to":"'],
   ['{"dsn":"postgres://u:9#Secret@db","to":"ops@example.com"}', '{"dsn":"postgres://[Filtered]","to":"'],
   ['{"dsn":"http://127.0.0.1:4194/a@db.example.com","to":"ops@example.com"}', '{"dsn":"http://[Filtered]","to":"'],

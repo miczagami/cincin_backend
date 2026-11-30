@@ -274,7 +274,10 @@ test("an end whose first try commits but loses its answer tells the room once, a
         },
       },
     }))
-    .mockResolvedValue(0); // the second try finds nothing left to end
+    // The second try finds nothing left to end, and the game ended as the first try ended it
+    .mockImplementation(async (end) => end({
+      game: { updateMany: async () => ({ count: 0 }), findUnique: async () => ({ endedAt: committed.endedAt }) },
+    }));
   const ends = joinRoomAndRecordEnds("game-1");
 
   const ack = await emit("game:end", { gameId: "game-1" });

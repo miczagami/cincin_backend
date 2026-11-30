@@ -237,6 +237,8 @@ const TEXT_PATTERNS = [
   // A token in a link's path, after its reset, verification, invite, token, magic or share part (a
   // game's share token reads its results unsigned in), before any shape its characters could hold
   [/(\/(?:reset|verify|invite|token|magic|shared)[\w-]*\/)[\w-]{20,}/gi, "$1[token]"],
+  // The row Postgres failed to write, which holds its columns' values, to the end of the line
+  [/(Failing row contains )\([^\r\n]*/g, `$1${FILTERED}`],
   // A Slack webhook's path, which posts to its channel
   [/(hooks\.slack\.com\/services\/)[\w/-]+/gi, "$1[token]"],
   // The user and password in a URL ("postgresql://cincin:s3cret@db"), before the host: up to the last

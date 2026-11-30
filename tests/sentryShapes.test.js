@@ -142,6 +142,11 @@ test.each([
   expectGone(text, parts);
 });
 
+// What follows the row's values is kept: they end at the line that closes the row, 16 lines on at most
+test("scrubbing keeps the lines after the row Postgres failed on", () => {
+  expect(scrub("Failing row contains (u1, Jane\nCitizen).\n    at insert (/app/src/x.js:1:2)")).toBe("Failing row contains [Filtered]\n    at insert (/app/src/x.js:1:2)");
+});
+
 test("a US number's country code goes with it", () => {
   expect(scrub("Call 1-202-555-0123 now")).toBe("Call [phone] now");
 });
@@ -150,6 +155,11 @@ test.each([
   ["a JWT of two parts", "sent eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0 back", ["eyJhbGci", "eyJzdWIi"]],
   ["a row Postgres failed on", 'new row for relation "users" violates check constraint\nDETAIL: Failing row contains (u1, Jane Citizen, jane, 1990-05-14 00:00:00, x).',
     ["Jane", "jane,", "1990-05-14"]],
+  ["a row Postgres failed on over lines", "DETAIL: Failing row contains (u1, Jane\nCitizen, jane@x\n, 1990-05-14, x).\nnext", ["Citizen", "1990-05-14", "x)"]],
+  ["two rows Postgres failed on", "Failing row contains (u1, Jane).\nFailing row contains (u2,\nBob Smith).", ["Jane", "Bob"]],
+  ["a row Postgres failed on with a value holding a closing bracket", "Failing row contains (u1, ':-)' Jane\nCitizen, x).", ["Citizen"]],
+  ["a row Postgres failed on that the text cuts before it closes", "Failing row contains (u1, Jane\nCitizen", ["Citizen"]],
+  ["a row Postgres failed on with a value holding a bracket", "Failing row contains (u1, Jane (JC)\nCitizen, x)", ["Citizen"]],
   ["a Slack token", "xoxb-123456789012-abcdefABCDEF", ["xoxb", "abcdefABCDEF"]],
   ["a GitHub token", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", ["ghp_", "abcdefghij"]],
   ["a GitHub fine-grained token", "github_pat_11ABCDEFG0123456789_abcdefghijklmnop", ["github_pat_", "11ABCDEFG", "abcdefghij"]],

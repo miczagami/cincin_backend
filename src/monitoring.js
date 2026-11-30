@@ -240,6 +240,25 @@ const outsideUuids = (marker) => (match, ...rest) => {
   }
   return typeof marker === "function" ? marker(match) : marker;
 };
+// A row Postgres failed to write and the lines after it, as many as a quote opened runs over
+const FAILED_ROW = new RegExp(String.raw`(Failing row contains )(\([^\r\n]*(?:${LINE_BREAK}[^\r\n]*){0,${QUOTED_LINES}})`, "g");
+/**
+ * What follows a row Postgres failed to write, in `row` (the row, from its "(", and the lines after):
+ * the lines after the one that closes it, where the brackets it opens are all closed and that ends
+ * in ")" or ")." (its values can hold brackets and line breaks), or none when no line does. A row
+ * among them is filtered too.
+ */
+function afterRow(row) {
+  let depth = 0;
+  for (const line of row.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g)) {
+    for (const char of line[0]) depth += char === "(" ? 1 : char === ")" ? -1 : 0;
+    if (depth <= 0 && /\)\.?\s*$/.test(line[0])) {
+      return row.slice(line.index + line[0].length - (line[0].match(/(?:\r\n?|\n)$/)?.[0].length ?? 0))
+        .replace(FAILED_ROW, (_, before, next) => `${before}${FILTERED}${afterRow(next)}`);
+    }
+  }
+  return "";
+}
 const TEXT_PATTERNS = [
   // A private key or certificate, over lines, to its END line, or to the next BEGIN or the end of the
   // text if it has none: the loop stops before either, so each block is read once
@@ -247,8 +266,8 @@ const TEXT_PATTERNS = [
   // A token in a link's path, after its reset, verification, invite, token, magic or share part (a
   // game's share token reads its results unsigned in), before any shape its characters could hold
   { pattern: /(\/(?:reset|verify|invite|token|magic|shared)[\w-]*\/)[\w-]{20,}/gi, replacement: `$1${MARKERS.token}` },
-  // The row Postgres failed to write, which holds its columns' values, to the end of the line
-  { pattern: /(Failing row contains )\([^\r\n]*/g, replacement: `$1${FILTERED}` },
+  // The row Postgres failed to write, which holds its columns' values, over lines too (failedRow)
+  { pattern: FAILED_ROW, replacement: (_, before, row) => `${before}${FILTERED}${afterRow(row)}` },
   // A Slack webhook's path, which posts to its channel
   { pattern: /(hooks\.slack\.com\/services\/)[\w/-]+/gi, replacement: `$1${MARKERS.token}` },
   // The user and password in a URL ("postgresql://cincin:s3cret@db"), before the host: up to the "@"

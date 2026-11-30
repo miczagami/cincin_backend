@@ -87,6 +87,17 @@ test.each([
   expect(scrub(scrubbed)).toBe(scrubbed);
 });
 
+// A number in groups glued on to the end of a link's run goes whole with it, so none of its groups
+// is left after the run
+test.each([
+  "postgresql://u:p@h:5432/x+61 412 345 678 failed", "postgresql://u:p@h:5432/x(02) 9876 5432 failed",
+  "postgresql://u:p@h:5432/x4242 4242 4242 4242 failed",
+])("scrubbing removes a number in groups glued on to a link's credentials: %j", (text) => {
+  const once = scrub(text);
+  expect(once).toBe("postgresql://[Filtered] failed");
+  expect(scrub(once)).toBe(once);
+});
+
 // QA round 19: a second link joined on to a first after a sign goes with the first's run, in one pass
 test.each([
   ["postgresql://u:pa?ss@db.example.com,postgresql://v:s3cret@db2.example.com", "postgresql://[Filtered]"],

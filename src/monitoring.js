@@ -364,7 +364,9 @@ const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // After a password, the rest of its run goes with it: its host, port and path, and an address glued
 // on to them after any sign ("u:pw@127.0.0.1:4194,jane@ex.com"), the accepted over-filter, up to a
 // space, a quote or a closing bracket, so a closing quote in JSON and what is after it stay
-const RUN_AFTER_PASSWORD = String.raw`(?:(?!${QUOTE})[^\s>)\]])*`;
+// A number in groups glued on to its end goes whole with it, its closing bracket too ("x(02) 9876 5432",
+// "x+61 412 345 678"), so no group of it is left after the run
+const RUN_AFTER_PASSWORD = String.raw`(?:(?!${QUOTE})[^\s>)\]])*(?:(?<=\d)\)?(?:${CARD_GAP}{1,2}\d+)+)?`;
 const URL_CREDENTIALS = new RegExp(String.raw`${URL_USER}` +
   String.raw`(?:${[PASSWORD_BEFORE_HOST_END, PASSWORD_BEFORE_QUERY, PASSWORD_IN_JSON, PASSWORD_TO_AN_AT].join("|")})${RUN_AFTER_PASSWORD}`, "g");
 // A phone number (see TEXT_PATTERNS), which ends before a digit only where a UUID starts

@@ -31,6 +31,16 @@ test.each([
   // a password that starts with digits, as a port does, before a "#" or a "?"
   ...["2024#Secret", "12?ab", "1234#", "123#abc", "007#bond"].map((password) => [`a URL whose password is ${password} in compact JSON, an address far after it`,
     `{"dsn":"postgres://u:${password}@db","a":"${"x".repeat(260)}","to":"ops@example.com"}`, [password, password.split(/[#?]/)[1] || password]]),
+  // a password that starts with digits and a "/", as a port and a path do, after a user, not a host
+  ...["12345/", "2024/(x)", "2024/<x>", "2024/[x]"].map((password) => [`a URL whose password is ${password} in a query, an address far after it`,
+    `dsn=postgres://u:${password}@db.example.com&a=${"x".repeat(260)}&to=ops@example.com`, [password]]),
+  ["a URL whose password starts with digits and a long path, then a sign no address starts with",
+    `postgres://u:1234/${"a/".repeat(150)}#@db.example.com`, ["1234/", "#@"]],
+  ["a URL whose password starts with digits and a #, in a query, an address far after it",
+    `dsn=postgres://u:007#bond@db.example.com&a=${"x".repeat(260)}&to=ops@example.com`, ["007#", "bond"]],
+  // once its address is gone, a host's port and path are still read as before another "@"
+  ["a URL whose password starts with digits and a long path to an address, an @ after it",
+    `postgres://u:1234/${"a/".repeat(150)}Secret@db.example.com@later`, ["Secret"]],
 ])("scrubbing removes the credentials in %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });
@@ -45,9 +55,9 @@ test.each([
 });
 
 // Nor is a host's port with a long path after it: an address in the path goes whole
-test("scrubbing removes an address whole in a long path after a host's port", () => {
-  const scrubbed = scrub(`GET http://127.0.0.1:4194/${"a/".repeat(150)}jane@example.com/tail failed`);
-  expect(scrubbed).toBe(`GET http://127.0.0.1:4194/${"a/".repeat(150)}[email]/tail failed`);
+test.each(["127.0.0.1", "db"])("scrubbing removes an address whole in a long path after a host's port, the host %s", (host) => {
+  const scrubbed = scrub(`GET http://${host}:4194/${"a/".repeat(150)}jane@example.com/tail failed`);
+  expect(scrubbed).toBe(`GET http://${host}:4194/${"a/".repeat(150)}[email]/tail failed`);
   expect(scrub(scrubbed)).toBe(scrubbed);
 });
 

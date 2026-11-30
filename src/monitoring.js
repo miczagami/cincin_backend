@@ -331,7 +331,13 @@ const FAR_SIGN = String.raw`(?:(?!:\/\/)[^\s@"])`;
 const PASSWORD_BEFORE_HOST_END = String.raw`\S{1,256}?(?=@[^\s/@]*(?:[\s/]|$))`;
 const PASSWORD_BEFORE_QUERY = String.raw`[^\s?#]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$))`;
 const PASSWORD_IN_JSON = String.raw`${FAR_SIGN}+(?=@[^\s/@"]*")`;
-const PORT_BEFORE_ADDRESS = String.raw`\d+(?:[?#]|\/${FAR_SIGN}*@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}(?![\w.-]))`;
+// A host's port is digits, then a path whose segment after the first starts with an address, or a
+// query or a fragment whose value or segment does ("example.com:8443?next=jane@x.com",
+// "127.0.0.1:4194/<a long path>/jane@x.com"), or with the address's marker, as it is once the
+// address is gone. Digits and "/" or "#" before an "@" with no address there are a password's
+// ("u:12345/@db", "u:2024/(x)@db", "u:007#bond@db.example.com&a=...").
+const PORT_BEFORE_ADDRESS = String.raw`\d+(?:\/${FAR_SIGN}*\/|[?#]${FAR_SIGN}*[=&/])` +
+  String.raw`(?:${ADDRESS_LOCAL}@${ADDRESS_DOMAIN}(?![\w.-])|${markerPattern("email")})`;
 const PASSWORD_TO_AN_AT = String.raw`(?!${PORT_BEFORE_ADDRESS})${FAR_SIGN}+(?=@)`;
 const URL_CREDENTIALS = new RegExp(String.raw`${URL_USER}(?:${[PASSWORD_BEFORE_HOST_END, PASSWORD_BEFORE_QUERY, PASSWORD_IN_JSON, PASSWORD_TO_AN_AT].join("|")})`, "g");
 const TEXT_PATTERNS = [
@@ -368,9 +374,9 @@ const TEXT_PATTERNS = [
   // JSON, '"postgres://u:s3cret@db","b":"ops@example.com"', '"redis://u:s3cr/et@cache",...',
   // '"mysql://u:p'w@db",...', '"postgres://u:Abc#123@db",...', as JSON writes no double quote in a
   // string unescaped): whatever it holds when a double quote ends the host after it
-  // ('"postgres://u:2024#Secret@db",...'), else but for a host's port and a "?" or "#" after it
-  // ("https://example.com:8443?next=jane@x.com"), or a path with an address in it, which goes whole
-  // ("http://127.0.0.1:4194/<a long path>/jane@x.com"), so a host's port is none
+  // ('"postgres://u:2024#Secret@db",...'), else but for a host's port and a path or a query that an
+  // address is in (PORT_BEFORE_ADDRESS: "http://127.0.0.1:4194/<a long path>/jane@x.com"), which goes
+  // whole, so a host's port is none
   // ('"https://example.com:8443","b":"ops@x.com"'), and no "://", so no two URLs' are read alike.
   { pattern: URL_CREDENTIALS, replacement: FILTERED },
   // The lookbehind starts a match only where an address can start, so a long run of word

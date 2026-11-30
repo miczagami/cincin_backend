@@ -108,6 +108,24 @@ test.each([
   expect(scrub(scrubbed.replace("{b}", b))).toBe(scrubbed.replace("{b}", b));
 });
 
+// QA round 18: a link's credentials before a host, then an address straight after its "?" or "#",
+// with a port or not: the password is read to the address's "@", and its domain goes too
+test.each(["127.0.0.1:4194", "127.0.0.1", "localhost:4194", "db:4194", "db.internal", "example.com:8443"].flatMap((host) => ["?", "#"].map((mark) => [host, mark])))(
+  "scrubbing removes the credentials and an address after a %s and a %s", (host, mark) => {
+    const text = `GET http://u:pw@${host}${mark}next=jane.citizen@example.com failed`;
+    expect(scrub(text)).toBe("GET http://[Filtered] failed");
+  });
+test.each([
+  ["a user's digits and a short path, an address far after it", `dsn=postgres://u:2024/admin/b@db.internal&a=${"x".repeat(260)}&to=ops@example.com`,
+    `dsn=postgres://[Filtered]&a=${"x".repeat(260)}&to=[Filtered]`],
+  ["a host's port and a path before an @", "postgres://127.0.0.1:4194/a@db.example.com", "postgres://[Filtered]"],
+  ["a dotted user's digits and a path", "http://first.last:4194/x/Secret@db.example.com", "http://[Filtered]"],
+  ["a user's digits and a long path before //", `postgres://u:1234/${"a".repeat(300)}//Secret@db.example.com`, "postgres://[Filtered]"],
+])("scrubbing removes a link's password read to its @ in %s", (_kind, text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
 // A link's query is no credentials, though it holds a ":" and an "@" (the address in it goes)
 test("scrubbing keeps the host and path of a link whose query holds a colon and an @", () => {
   expect(scrub("GET https://example.com/a?u=x:y@z.com failed")).toBe("GET https://example.com/a?u=x:[email] failed");

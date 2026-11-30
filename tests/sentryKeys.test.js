@@ -189,6 +189,7 @@ test.each([
   ["token abc123def456 secret rotated", "token [Filtered]"],
   ["api key abc123def456 secret registered", "api key [Filtered]"],
   ["name Jane Citizen token stored", "name [Filtered]"],
+  ["Guest name for token abc123def456: rejected", "Guest name for token [Filtered]"],
 ])("scrubbing %s filters from the first secret's or name's value", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);
@@ -313,6 +314,9 @@ test.each([
   ["a quoted value after an expired token", "token expired 'hunter2'", ["hunter2"]],
   ["a name changed", "name changed Jane Citizen", ["Jane", "Citizen"]],
   ["a name required for a guest", "name required for Jane Citizen", ["Jane", "Citizen"]],
+  ["a value in square brackets after an expired token", "token expired [hunter2]", ["hunter2"]],
+  ["a name after a nickname changed", "nickname changed, Jane", ["Jane"]],
+  ["a value after what happened to a token, in capitals", "Token EXPIRED again", ["again"]],
 ])("scrubbing removes %s after what happened to it", (_kind, text, parts) => {
   expectGone(text, parts);
 });

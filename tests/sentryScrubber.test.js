@@ -571,7 +571,7 @@ test.each([
 test.each([
   ["password DE89: SECRETZ", "password DE89: [Filtered]"],
   ["name DE89 x: Jane Citizen", "name DE89 x: [Filtered]"],
-  ["password 2: hunter2", "password 2: [Filtered]"],
+  ["password 2: hunter2", "password [Filtered]"],
 ])("scrubbing removes the value after a key with a word like a number in it: %s", (text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });

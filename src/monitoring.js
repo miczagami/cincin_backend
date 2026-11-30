@@ -312,7 +312,8 @@ const KEY_WORD = String.raw`\w[\w-]*`;
 // ("Names are ...", "Display name set to ...")
 const PARTING_WORD = String.raw`(?:[Ii]s|[Ww]as|[Oo]n|[Aa]re|[Ww]ere|(?:[Ss]et|[Cc]hanged|[Uu]pdated)[ \t]+to)(?![\w-])`;
 // A word of a key, or words in brackets ("Password (old)", "Key (email, display_name)"), or a number
-// that a separator follows ("Name #2:", "Guest name 2:"), else a number after a key is its value
+// that a separator follows ("Name #2:", "Guest name 2:"; after a key not a name's it is the value:
+// numberInKey), else a number after a key is its value
 const NEXT_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2}|${PARTING_WORD})[A-Za-z_][\w-]*|\([\w ,-]{1,64}\)|#?\d{1,4}(?=[ \t]*[:=]))`;
 // A quoted key ends at its closing quote, so a parting word in it is one of its words ("Error on password")
 const NEXT_QUOTED_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2})[A-Za-z_][\w-]*|\([\w -]{1,32}\))`;
@@ -493,7 +494,10 @@ function valueSpan(text, written, { noSeparator, writtenAt, keyEnd }) {
     return value && { at: at + (value.groups?.rest.length ?? 0), lineEnd: at + value[0].length };
   };
   const afterWord = wordValue(text, words, { writtenAt, keyEnd }, read);
-  if (!noSeparator) return (afterWord?.inKey && afterWord) || read(TO_LINE_END, keyEnd) || { at: keyEnd, lineEnd: keyEnd };
+  if (!noSeparator) {
+    return (afterWord?.inKey && afterWord) || numberInKey(text, words, { writtenAt, keyEnd }) || read(TO_LINE_END, keyEnd) ||
+      { at: keyEnd, lineEnd: keyEnd };
+  }
   for (const reader of [numberAfter(written.lastTwoWords, written.whole), KEY_GOES_ON]) {
     const value = reader && read(reader, keyEnd);
     if (value) return value;
@@ -515,6 +519,14 @@ function wordValue(text, words, { writtenAt, keyEnd }, read) {
     return startsValue ? { at: writtenAt + words[i + 1].index, from: keyEnd, lineEnd: lineEndOf(text, keyEnd), inKey: true } : null;
   }
   return null;
+}
+// A number that ends a key's words before its separator is the key's index only after a name ("Guest
+// name 2:"; "Name #2:" is one after any key): after a secret's, a code's or a number's it is the
+// value ("pin 1234: wrong", "PIN for card 4242: 1234")
+function numberInKey(text, words, { writtenAt, keyEnd }) {
+  const last = words.at(-1);
+  if (!/^\d{1,4}$/.test(last[0]) || holdsName(normaliseKey(words.at(-2)[0]))) return null;
+  return { at: writtenAt + last.index, from: keyEnd, lineEnd: lineEndOf(text, keyEnd) };
 }
 const lineEndOf = (text, at) => {
   TO_LINE_END.lastIndex = at;

@@ -55,6 +55,25 @@ test.each([
   expect(scrub(text)).toBe(expected);
 });
 
+// A number before a ":" or "=" is a key's index only after a name ("Guest name 2:"): after a secret's,
+// a code's or a number's key it is the value
+test.each([
+  ["pin 1234: wrong", "1234"], ["Invalid pin 1234: try again", "1234"], ["cvv 123: wrong", "123"], ["otp 4829: expired", "4829"],
+  ["security code 123: invalid", "123"], ["PIN 0000: rejected", "0000"], ["Acc 1234: closed", "1234"], ["bsb 062: x", "062"],
+  ["mobile 0412: x", "0412"], ["token 1234: bad", "1234"], ["card 4242: declined", "4242"], ["password 1234: wrong", "1234"],
+  ["user pin 9876 = locked", "9876"], ["PIN for card 4242: 1234", "4242"],
+])("scrubbing removes the number after the key in %s", (text, number) => {
+  expectGone(text, [number]);
+});
+
+test("scrubbing reads a number after a name's key as its index", () => {
+  expect(scrub("Guest name 2: Jane Citizen")).toBe("Guest name 2: [Filtered]");
+});
+
+test("scrubbing reads a number after a hash as a key's index, after any key", () => {
+  expect(scrub("Card #2: 4242 4242 4242 4242")).toBe("Card #2: [Filtered]");
+});
+
 // What parts a key from its value: a fullwidth colon, a dash, a bar or a tilde between spaces, and
 // the words of a sentence that says what it is
 test.each([

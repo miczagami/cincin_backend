@@ -627,41 +627,11 @@ const SAYS_WHAT_HAPPENED = String.raw`(?:expired|invalid|missing|required|revoke
 const SECRET_VALUE_START = String.raw`(?:["'(]|(?!${SAYS_WHAT_HAPPENED})(?:[^\s"'(]*\d|[^\s"'(]{6}))`;
 const HAPPENED_WORD = new RegExp(String.raw`^${SAYS_WHAT_HAPPENED}`, "i");
 const HAPPENED_AT = new RegExp(SAYS_WHAT_HAPPENED, "iy");
-// Where the words that hold a digit start
-const DIGIT_WORD = /(?<!\S)\S*\d/g;
-const LINE_BREAK_AT = /[\r\n]/g;
-// Signs that start the rest of a word (the "," of "expired,abc123"), and the rest of a word that holds
-// a digit, each read once
-const SIGNS = /[^\s\w]*/y;
-const DIGIT_IN_REST = /[^\s\d]*\d/y;
-// The first of `positions`, in order, at `at` or after it, or none
-function firstFrom(positions, at) {
-  let low = 0;
-  let high = positions.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (positions[middle] < at) low = middle + 1;
-    else high = middle;
-  }
-  return positions[low];
-}
-/**
- * Where the first word that holds a digit starts in `text` after `from`, on its line, or -1, or the
- * rest of the word `from` is in, after any signs, when it holds one ("expired,abc123"): read for the
- * whole text once, when it is first asked, so a line asked of many times is read once.
- */
-function digitWordsOf(text) {
-  let read;
-  return (from) => {
-    SIGNS.lastIndex = from;
-    SIGNS.test(text);
-    DIGIT_IN_REST.lastIndex = SIGNS.lastIndex;
-    if (DIGIT_IN_REST.test(text)) return SIGNS.lastIndex;
-    read ??= { words: Array.from(text.matchAll(DIGIT_WORD), (word) => word.index), breaks: Array.from(text.matchAll(LINE_BREAK_AT), (lineBreak) => lineBreak.index) };
-    const word = firstFrom(read.words, from);
-    return word !== undefined && word < (firstFrom(read.breaks, from) ?? text.length) ? word : -1;
-  };
-}
+// Where a value starts after a word that says what happened to a secret or a name: at the next word
+// on its line, past the spaces and signs before it ("expired, abc", "expired,abc", "expired 'abc'"),
+// or at a filtered value's "[", so a text scrubbed again reads it as it did; none when only signs are
+// left on the line ("token expired.")
+const VALUE_AFTER_HAPPENED = /[^\w\r\n[]*(?=[\w[])/y;
 const SECRET_AFTER_KEY = new RegExp(String.raw`${SECRET_VALUE_START}[^\r\n]*`, "iy");
 const SECRET_WORD = new RegExp(String.raw`^${SECRET_VALUE_START}`, "i");
 // A name's: a quote or a bracket, or a capitalised word ("name Jane Citizen", "Name Jane")
@@ -685,14 +655,14 @@ const isSensitiveWritten = ({ keys, whole, lastTwoWords, pairs }) =>
  * NAME_AFTER_KEY), first when the key ends in a secret's: the key's words can have run on into the
  * value ("name Jane Citizen").
  */
-function valueSpan(text, written, { noSeparator, writtenAt, keyEnd, digitWordAfter }) {
+function valueSpan(text, written, { noSeparator, writtenAt, keyEnd }) {
   const words = [...written.whole.matchAll(/\S+/g)];
   const read = (reader, at) => {
     reader.lastIndex = at;
     const value = reader.exec(text);
     return value && { at: at + (value.groups?.rest.length ?? 0), lineEnd: at + value[0].length };
   };
-  const afterWord = wordValue(text, words, { writtenAt, keyEnd, digitWordAfter }, read);
+  const afterWord = wordValue(text, words, { writtenAt, keyEnd }, read);
   if (!noSeparator) {
     return (afterWord?.inKey && afterWord) || numberInKey(text, words, { writtenAt, keyEnd }) || read(TO_LINE_END, keyEnd) ||
       { at: keyEnd, lineEnd: keyEnd };
@@ -710,14 +680,15 @@ function valueSpan(text, written, { noSeparator, writtenAt, keyEnd, digitWordAft
 // word with no secret after it can be a word of the value of one before it ("secret key1 Jane
 // Doe"). The key's words can have run on into it, as they can before a separator too ("token
 // fcm_abc:..."): then its line is read from the key's end, as any value's (`from`).
-// After a word that says what happened to a secret, the value is the first word after it on its line
-// that holds a digit, and the rest of the line ("password expired hunter2xyz", "token expired invalid
-// abc123", "token expired, new value abc123"), and none when no word does ("token expired", "token
-// invalid again"): `digitWordAfter` (digitWordsOf) finds it.
-function wordValue(text, words, { writtenAt, keyEnd, digitWordAfter }, read) {
+// After a word that says what happened to a secret or a name, the value is the next word on its line,
+// whatever it holds, and the rest of the line ("password expired hunter2xyz", "token expired; password
+// correcthorse retry 2", "name changed Jane Citizen"), and none when no word is left on it ("token
+// expired", "token expired.\nretry 42").
+function wordValue(text, words, { writtenAt, keyEnd }, read) {
   const afterHappened = (from) => {
-    const at = digitWordAfter(from);
-    if (at < 0) return null;
+    VALUE_AFTER_HAPPENED.lastIndex = from;
+    if (!VALUE_AFTER_HAPPENED.test(text)) return null;
+    const at = VALUE_AFTER_HAPPENED.lastIndex;
     return at < keyEnd ? valueAtWord(text, at, keyEnd) : { at, lineEnd: lineEndOf(text, at) };
   };
   const happenedAt = (at) => {
@@ -729,12 +700,12 @@ function wordValue(text, words, { writtenAt, keyEnd, digitWordAfter }, read) {
     const secret = isSecretWord(words, i);
     if (!secret && !(holdsName(k) && !NOT_KEYS.has(singular(k)))) continue;
     if (i === words.length - 1) {
-      const value = read(secret ? SECRET_AFTER_KEY : NAME_AFTER_KEY, keyEnd) ?? (secret ? happenedAt(keyEnd) : null);
+      const value = read(secret ? SECRET_AFTER_KEY : NAME_AFTER_KEY, keyEnd) ?? happenedAt(keyEnd);
       if (value || !secret) return value;
       continue;
     }
     const next = words[i + 1][0];
-    const value = secret && HAPPENED_WORD.test(next) && afterHappened(writtenAt + words[i + 1].index + next.length);
+    const value = HAPPENED_WORD.test(next) && afterHappened(writtenAt + words[i + 1].index + next.length);
     if (value) return value;
     // A number a separator follows is the key's index ("password 2: ..."), not its value
     const startsValue = /^["'(]/.test(next) || (secret ? !/^#?\d+$/.test(next) && SECRET_WORD.test(next) : /^[A-Z]/.test(next));
@@ -787,7 +758,6 @@ function scrubText(original) {
   // Each sensitive key's value is read once
   let out = "";
   let kept = 0;
-  const digitWordAfter = digitWordsOf(text);
   KEY_IN_TEXT.lastIndex = 0;
   for (let key = KEY_IN_TEXT.exec(text); key; key = KEY_IN_TEXT.exec(text)) {
     const [match, , quotedKey, quotedIndex, keyInBrackets, bareKey, bareIndex, openingQuote, noSeparator] = key;
@@ -801,7 +771,6 @@ function scrubText(original) {
       noSeparator: noSeparator !== undefined,
       writtenAt: key.index + match.indexOf(written.whole),
       keyEnd,
-      digitWordAfter,
     });
     const end = span && valueEnd(text, span.from ?? span.at, span.lineEnd, {
       quote: openingQuote ? openingQuote.replace(/^\\/, "") : undefined,

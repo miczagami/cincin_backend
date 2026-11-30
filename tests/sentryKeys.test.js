@@ -266,13 +266,13 @@ test.each([
   expectGone(text, parts);
 });
 
-// A secret's value after a word that says what happened to it: the next word, when it holds a digit
+// A secret's or a name's value after a word that says what happened to it: from the first word after
+// it, whatever that word holds, to the end of the line
 test.each([
   ["an expired password", "Login: password expired hunter2xyz", ["hunter2xyz"]],
   ["an invalid token of digits", "token invalid 123456", ["123456"]],
   ["a token that didn't match", "CSRF token mismatch abc123def456", ["abc123def456"]],
   ["an invalid token", "token invalid abc123def456", ["abc123def456"]],
-  // or the first word after it on its line that holds a digit, and the rest of the line
   ["an expired token said invalid", "token expired invalid abc123", ["abc123"]],
   ["a token refreshed for a user", "Token refreshed for user-7f3a", ["7f3a"]],
   ["an expired token after words", "token expired, new value abc123def456 then", ["abc123def456", "then"]],
@@ -281,6 +281,16 @@ test.each([
   ["an expired token straight after a semicolon", "token expired;hunter2", ["hunter2"]],
   // after a separator, the value is all after it, as after any key
   ["an expired token after a separator", "token expired: please retry abc123", ["please", "retry", "abc123"]],
+  // a key and its value after it go with it: the value starts at the first word, digit or not
+  ["a password after an expired token", "token expired; password correcthorse retry 2", ["correcthorse"]],
+  ["a display name after an expired session token", "session token expired, display name: Jane Citizen, retry in 30s", ["Jane", "Citizen"]],
+  ["a user's password after an expired JWT", "jwt expired; user password: correcthorse; attempt 2", ["correcthorse"]],
+  ["a nickname after an expired API key", "api key expired, nickname: Jane, try 2", ["Jane"]],
+  ["an invalid token's words with no digit", "token invalid again", ["again"]],
+  ["a word after signs after an expired token", "token expired ... retry", ["retry"]],
+  ["a quoted value after an expired token", "token expired 'hunter2'", ["hunter2"]],
+  ["a name changed", "name changed Jane Citizen", ["Jane", "Citizen"]],
+  ["a name required for a guest", "name required for Jane Citizen", ["Jane", "Citizen"]],
 ])("scrubbing removes %s after what happened to it", (_kind, text, parts) => {
   expectGone(text, parts);
 });
@@ -313,19 +323,21 @@ test.each([
 });
 
 test.each([
-  "token expired", "password reset failed", "name taken", "Invalid password length", "token invalid again",
-  "the name of the game", "token expired ... retry", "token expired\nretry 42",
+  "token expired", "password reset failed", "name taken", "Invalid password length", "the name of the game",
+  "token expired\nretry 42", "token expired.", "token expired ...", "name changed", "name changed!\nretry 42",
 ])("scrubbing keeps %s", (text) => {
   expect(scrub(text)).toBe(text);
 });
 
-// After what happened to a secret, the value starts at the first word after it on its line that holds
-// a digit, whatever words and lines before the key hold one (a value at a line's end takes the next
-// line, as one after any key does)
+// After what happened to a secret, the value starts at the first word after it, whatever words and
+// lines before the key hold a digit (a value at a line's end takes the next line, as one after any
+// key does), and the signs before that word stay
 test("scrubbing keeps the words and lines before a secret's value after what happened to it", () => {
-  expect(scrub("a1 b2 c3 d4 e5 f6 token expired again abc123")).toBe("a1 b2 c3 d4 e5 f6 token expired again [Filtered]");
-  expect(scrub("a1\nb2\ntoken expired again c3 d4\ne5\nf6")).toBe("a1\nb2\ntoken expired again [Filtered]\nf6");
+  expect(scrub("a1 b2 c3 d4 e5 f6 token expired again abc123")).toBe("a1 b2 c3 d4 e5 f6 token expired [Filtered]");
+  expect(scrub("a1\nb2\ntoken expired again c3 d4\ne5\nf6")).toBe("a1\nb2\ntoken expired [Filtered]\nf6");
   expect(scrub("token expired,abc123def456")).toBe("token expired,[Filtered]");
+  expect(scrub("token expired; password correcthorse retry 2")).toBe("token expired; [Filtered]");
+  expect(scrub("token expired 'hunter2'")).toBe("token expired '[Filtered]");
 });
 
 // A quoted value that closes its quote at the end of its line keeps the closing quote

@@ -148,6 +148,10 @@ test.each([
   "Retrying in 5s - attempt 2", "Updated to v2.3", "Settings changed to default", "issue #42: fixed",
   // a shape's marker alone before a parting word is no key
   "Backup of [date] was retried", "[date] is a holiday",
+  // nor is a word in brackets that marks no shape
+  "[info]: server started",
+  // nor a marker with no separator after it, before a time
+  "[date] 2026-11-29T10:00:00Z failed",
 ])("scrubbing keeps %s", (text) => {
   expect(scrub(text)).toBe(text);
 });
@@ -316,6 +320,7 @@ test.each([
   // a date in brackets after a key, before a dash, a "#", a bar or a tilde
   ...["\u2014", "#", "|", "~"].map((sign) => [`a PIN after a date in brackets, before a spaced ${sign}`, `pin (1990-05-14) ${sign} hunter2`, ["hunter2"]]),
   ["a PIN after a date in brackets, before a #", "pin (1990-05-14)# hunter2", ["hunter2"]],
+  ["a password for a quoted email in angle brackets, before a spaced #", 'password for "<jane@example.com>" # hunter2', ["hunter2"]],
   // a marker in a key's brackets, before a dash, a "#" or a bar
   ["a password after a Stripe key in a key's brackets, before a dash", "customer[sk_live_abcdefghij123456] \u2014 hunter2", ["hunter2"]],
   ["a password after a Stripe key in a key's brackets, before a #", "Charge[sk_live_abcdefghij123456]# hunter2", ["hunter2"]],

@@ -61,6 +61,18 @@ test.each(["127.0.0.1", "db"])("scrubbing removes an address whole in a long pat
   expect(scrub(scrubbed)).toBe(scrubbed);
 });
 
+// and in a short path after the port of a host with a dot in it, or localhost
+test.each([
+  ["GET http://127.0.0.1:4194/a/{b}/jane@example.com/tail failed", "GET http://127.0.0.1:4194/a/{b}/[email]/tail failed"],
+  ["GET http://127.0.0.1:4194/jane@example.com/tail failed", "GET http://127.0.0.1:4194/[email]/tail failed"],
+  ['{"url":"http://localhost:4194/a/{b}/jane@example.com","x":"y"}', '{"url":"http://localhost:4194/a/{b}/[email]","x":"y"}'],
+  [`GET http://db.internal:4194/jane@example.com?pad=${"x".repeat(300)}@y.com failed`, "GET http://db.internal:4194/[email]?pad=[email] failed"],
+])("scrubbing removes an address whole in a short path after a host's port: %s", (text, scrubbed) => {
+  const b = "b".repeat(40);
+  expect(scrub(text.replace("{b}", b))).toBe(scrubbed.replace("{b}", b));
+  expect(scrub(scrubbed.replace("{b}", b))).toBe(scrubbed.replace("{b}", b));
+});
+
 // A link's query is no credentials, though it holds a ":" and an "@" (the address in it goes)
 test("scrubbing keeps the host and path of a link whose query holds a colon and an @", () => {
   expect(scrub("GET https://example.com/a?u=x:y@z.com failed")).toBe("GET https://example.com/a?u=x:[email] failed");

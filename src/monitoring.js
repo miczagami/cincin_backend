@@ -797,15 +797,15 @@ const MARKER_BEFORE_SEPARATOR = new RegExp(
   String.raw`${MARKER_IN_QUOTES}(?=[ \t]+${PARTING_WORD}|${AFTER_MARKER})`);
 
 // A shape's marker is a key of its own, whatever shape it marks: before a sign ("[date]: ..."), and
-// in brackets or quotes before a parting word too ("<[date]> is ...", "'[stripe id]': ..."), so a
-// value after a shape goes ("<1990-05-14>: hunter2"); one alone before a parting word is no key
-// ("[date] was retried")
+// in brackets or quotes, spaced or not, before a parting word too ("<[date]> is ...", "( [date] ) is
+// ...", "'[stripe id]': ..."), so a value after a shape goes ("<1990-05-14>: hunter2"); one alone
+// before a parting word is no key ("[date] was retried")
 const MARKER_NAMES = new Set(Object.values(MARKERS));
 const PARTING = new RegExp(PARTING_WORD);
 function isMarkerKey(text, keyAt, match, keyInBrackets) {
   const marker = `[${keyInBrackets}]`;
   if (!MARKER_NAMES.has(marker) || !match.startsWith(marker)) return false;
-  return /[<([{"'`]/.test(text[keyAt - 1] ?? "") || !PARTING.test(match.slice(marker.length));
+  return /[<([{"'`][ \t]{0,4}$/.test(text.slice(Math.max(0, keyAt - 5), keyAt)) || !PARTING.test(match.slice(marker.length));
 }
 
 // Emails, tokens, phone numbers and IBANs go by their shape first, so a key's value is read with

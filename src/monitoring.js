@@ -651,7 +651,7 @@ const isSensitiveWritten = ({ keys, whole, lastTwoWords, pairs }) =>
  * `writtenAt`: where its words start. After a separator the value runs to the end of the line, or
  * starts among the key's words, after a secret's or a name's ("Guest name (Jane Citizen) is taken").
  * With none, it is a number after the key (numberAfter), or what the key goes on to (KEY_GOES_ON),
- * or the word after the key's last word that is a secret's or a name's (SECRET_AFTER_KEY,
+ * or the word after the key's first word that is a secret's or a name's (SECRET_AFTER_KEY,
  * NAME_AFTER_KEY), first when the key ends in a secret's: the key's words can have run on into the
  * value ("name Jane Citizen").
  */
@@ -676,10 +676,10 @@ function valueSpan(text, written, { noSeparator, writtenAt, keyEnd }) {
   }
   return afterWord;
 }
-// The value after the key's last word that is a secret's or a name's, as `read` reads it; a secret's
-// word with no secret after it can be a word of the value of one before it ("secret key1 Jane
-// Doe"). The key's words can have run on into it, as they can before a separator too ("token
-// fcm_abc:..."): then its line is read from the key's end, as any value's (`from`).
+// The value after the key's first word that is a secret's or a name's and has one after it, as `read`
+// reads it, so a secret's or a name's word in the value is the value's ("token abc123 secret rotated",
+// "secret key1 Jane Doe"). The key's words can have run on into it, as they can before a separator
+// too ("token fcm_abc:..."): then its line is read from the key's end, as any value's (`from`).
 // After a word that says what happened to a secret or a name, the value is the next word on its line,
 // whatever it holds, and the rest of the line ("password expired hunter2xyz", "token expired; password
 // correcthorse retry 2", "name changed Jane Citizen"), and none when no word is left on it ("token
@@ -695,22 +695,17 @@ function wordValue(text, words, { writtenAt, keyEnd }, read) {
     HAPPENED_AT.lastIndex = at;
     return HAPPENED_AT.test(text) ? afterHappened(HAPPENED_AT.lastIndex) : null;
   };
-  for (let i = words.length - 1; i >= 0; i -= 1) {
+  for (let i = 0; i < words.length; i += 1) {
     const k = normaliseKey(words[i][0]);
     const secret = isSecretWord(words, i);
     if (!secret && !(holdsName(k) && !NOT_KEYS.has(singular(k)))) continue;
-    if (i === words.length - 1) {
-      const value = read(secret ? SECRET_AFTER_KEY : NAME_AFTER_KEY, keyEnd) ?? happenedAt(keyEnd);
-      if (value || !secret) return value;
-      continue;
-    }
+    if (i === words.length - 1) return read(secret ? SECRET_AFTER_KEY : NAME_AFTER_KEY, keyEnd) ?? happenedAt(keyEnd);
     const next = words[i + 1][0];
     const value = HAPPENED_WORD.test(next) && afterHappened(writtenAt + words[i + 1].index + next.length);
     if (value) return value;
     // A number a separator follows is the key's index ("password 2: ..."), not its value
     const startsValue = /^["'(]/.test(next) || (secret ? !/^#?\d+$/.test(next) && SECRET_WORD.test(next) : /^[A-Z]/.test(next));
     if (startsValue) return valueAtWord(text, writtenAt + words[i + 1].index, keyEnd);
-    if (!secret) return null;
   }
   return null;
 }

@@ -182,6 +182,18 @@ test.each([
   expectGone(text, parts);
 });
 
+// When a key holds several secret's or name's words, the value starts at the first one's
+test.each([
+  ["Using token abc123def456 refresh token failed", "Using token [Filtered]"],
+  ["password hunter2 password failed", "password [Filtered]"],
+  ["token abc123def456 secret rotated", "token [Filtered]"],
+  ["api key abc123def456 secret registered", "api key [Filtered]"],
+  ["name Jane Citizen token stored", "name [Filtered]"],
+])("scrubbing %s filters from the first secret's or name's value", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
 // A value straight after its key keeps the key's reading when a timestamp follows the value: the
 // timestamp is no value of a word of the key's
 test.each([

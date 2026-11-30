@@ -815,8 +815,11 @@ const MARKER_BEFORE_SEPARATOR = new RegExp(
 // in brackets or quotes, spaced or not, before a parting word too ("<[date]> is ...", "( [date] ) is
 // ...", "'[stripe id]': ..."), so a value after a shape goes ("<1990-05-14>: hunter2"); one alone
 // before a parting word is no key ("[date] was retried") but after a key's word, one only as the whole
-// of a key too ("Mail to [date] is ..."), nor one whose sign is on a next line ("[Filtered]\n#3")
+// of a key too ("Mail to [date] is ..."), nor one with a "#" or a sign URL-encoded twice on a next line
+// ("[Filtered]\n#3", as such a line starts a line of its own), but one with any other sign there is
+// ("[date]\n= hunter2")
 const MARKER_NAMES = new Set(Object.values(MARKERS));
+const HASH_ON_NEXT_LINE = new RegExp(String.raw`[\r\n][ \t\r\n]*(?:${HASH_OR_TWICE_ENCODED})`);
 const HAS_PARTING_WORD = new RegExp(PARTING_WORD);
 // A bracket or quote a marker is opened in, spaced from it as MARKER_IN_QUOTES reads it, read back
 // that far at most
@@ -827,7 +830,7 @@ const WORD_BEFORE = /([A-Za-z][\w-]*)[ \t]+$/;
 const WORD_BEFORE_LENGTH = 64;
 function isMarkerKey(text, keyAt, match, keyInBrackets) {
   const marker = `[${keyInBrackets}]`;
-  if (!MARKER_NAMES.has(marker) || !match.startsWith(marker) || /[\r\n]/.test(match.slice(marker.length))) return false;
+  if (!MARKER_NAMES.has(marker) || !match.startsWith(marker) || HASH_ON_NEXT_LINE.test(match.slice(marker.length))) return false;
   if (OPENED_BEFORE.test(text.slice(Math.max(0, keyAt - OPENED_LENGTH), keyAt)) || !HAS_PARTING_WORD.test(match.slice(marker.length))) return true;
   const wordBefore = text.slice(Math.max(0, keyAt - WORD_BEFORE_LENGTH), keyAt).match(WORD_BEFORE)?.[1];
   return wordBefore !== undefined && isSensitiveKey(wordBefore);

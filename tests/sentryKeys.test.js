@@ -362,6 +362,20 @@ test.each([
   expect(scrub(scrubbed)).toBe(scrubbed);
 });
 
+// Any other sign on the next line still parts a shape or its marker from its value there
+test.each([
+  ["pin (1990-05-14)\n: 4321", ["4321"]],
+  ["password for (1990-05-14)\n= hunter2", ["hunter2"]],
+  ["1990-05-14\n: hunter2", ["hunter2"]],
+  ["(jane@x.com)\r\n= Jane Citizen", ["Jane", "Citizen"]],
+  ["[date]\n= hunter2", ["hunter2"]],
+  ["1990-05-14\n=> hunter2", ["hunter2"]],
+  ["(1990-05-14)\n-> hunter2", ["hunter2"]],
+  ["1990-05-14\n%3Ahunter2", ["hunter2"]],
+])("scrubbing removes the value after a sign on the line after a shape: %j", (text, parts) => {
+  expectGone(text, parts);
+});
+
 // A code written straight on to its key, or before the words that say what it is
 test.each([
   ["a one-time code in capitals", "OTP482913", ["482913"]],

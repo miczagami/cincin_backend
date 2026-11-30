@@ -553,8 +553,11 @@ const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // The value's opening quote is not read with the key, so a quoted key straight after a key that
 // isn't sensitive ('Unknown arg: "name": ...') is read from its own quote. A key in brackets can be
 // quoted too, as a shape's marker is where the shape was ('"jane@example.com": ...' is '"[email]": ...')
+// What closes a key in brackets, as MARKER_IN_QUOTES's closers do a marker: brackets or quotes, three
+// at most, each spaced from the one before or not ("[date]  ): ...", '[email])": ...', '[date] ": ...')
+const KEY_CLOSERS = String.raw`(?:${MARKER_SPACING}(?:${QUOTE}|[>)\]])){0,3}`;
 const KEY_IN_TEXT = new RegExp(
-  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_QUOTED_WORD})*)(${QUOTED_INDEX})\1|[[(]-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})[\])](?:${QUOTE})?[ \t]?[>)\]]{0,2}|` +
+  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_QUOTED_WORD})*)(${QUOTED_INDEX})\1|[[(]-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})[\])]${KEY_CLOSERS}|` +
   String.raw`(?:(?<=%[\dA-Fa-f]{2})|(?<![\w%-]))(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +
   String.raw`(?:${SEPARATOR}[^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+(?=\S)|[ \t]*(?=[\r\n]|$)))`, "g");
 /**

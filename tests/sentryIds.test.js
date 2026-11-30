@@ -143,6 +143,9 @@ test.each([
   ["a hex run whose start is a grouped number's last group", "202-555-0123abc0412345678", ["0412345678", "555-0123"]],
   ["a hex run whose end is a card number's first group", "0412345678abc4242 4242 4242 4242", ["0412345678", "4242 4242"]],
   ["an IBAN in a hash that a grouped number runs into", "202-555-0123abcd4567abcd8901234567890123de89370400440532013000", ["555-0123", "de89", "3704"]],
+  // A run that only starts like an IBAN holds a real one after it, glued to a letter too
+  ["an IBAN in lower case after a run that only starts like one", "to61412345678de89370400440532013000", ["412345678", "de89", "3704"]],
+  ["an IBAN in lower case glued to a letter after a run that only starts like one", "to6141234567xde89370400440532013000", ["41234567", "de89", "3704"]],
 ])("scrubbing removes a shape with %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });

@@ -191,7 +191,15 @@ function ibanChecks(characters) {
   }
   return remainder === 1;
 }
-const ibanOrNot = (match) => (/^[A-Z]{2}/.test(match) || ibanChecks(match.replace(/[ -]/g, "")) ? MARKERS.iban : match);
+// A run that only starts like one can hold one after its start, glued to a letter too (IBAN_START),
+// read as the IBANs in groups are (IBAN_IN_GROUPS): "to61412345678de89370400440532013000"
+const IBAN_START = /[A-Za-z]{2}\d{2}/g;
+function ibanOrNot(match) {
+  if (/^[A-Z]{2}/.test(match) || ibanChecks(match.replace(/[ -]/g, ""))) return MARKERS.iban;
+  IBAN_START.lastIndex = 1;
+  const next = IBAN_START.exec(match);
+  return next ? match.slice(0, next.index) + match.slice(next.index).replace(IBAN_IN_GROUPS, ibanOrNot) : match;
+}
 
 // Between a phone number's digits: one or two spaces (no-break, thin and figure spaces too), dots or
 // dashes
@@ -301,6 +309,8 @@ function afterRow(row) {
 const TAKEN_KEY = /(Key \()([^()\r\n]{1,256})(\)=)\([^\r\n]*/g;
 // Where an IBAN ends: before no letter or digit, or where another starts ("...3000de8937...")
 const IBAN_END = String.raw`(?:(?![A-Za-z0-9])|(?=[A-Za-z]{2}\d{2}))`;
+const IBAN_IN_GROUPS = new RegExp(String.raw`(?<![A-Za-z])[A-Za-z]{2}\d{2}[ -]?[A-Za-z0-9]{4}(?:[ -]?(?=[A-Za-z]{0,3}\d)[A-Za-z0-9]{4}){1,6}` +
+  String.raw`(?:[ -]?(?=[A-Za-z]{0,2}\d)[A-Za-z0-9]{1,3})?${IBAN_END}`, "g");
 const TEXT_PATTERNS = [
   // A private key or certificate, over lines, to its END line, or to the next BEGIN or the end of the
   // text if it has none: the loop stops before either, so each block is read once
@@ -373,12 +383,12 @@ const TEXT_PATTERNS = [
   { pattern: new RegExp(String.raw`(?<!\w)${MONTH}[ -]${ORDINAL_DAY},?[ -](?:19|20)\d{2}(?!\d)`, "gi"), replacement: MARKERS.date },
   // IBANs: two letters, two digits, then groups of four, apart by a space or a dash or not, each with
   // a digit in it but the first (a bank's code: "GB33 BUKB 2020 ..."), and a last group of one to
-  // three; in either case (ibanOrNot). Or two capitals, two digits, then 11 to 30 capitals or digits.
+  // three; in either case (ibanOrNot, which reads one inside a run that only starts like one). Or
+  // two capitals, two digits, then 11 to 30 capitals or digits.
   // Not glued on to a letter, but straight after a digit, where another shape can end
   // ("0412345678DE89...", "4242 4242 4242 4242de89..."), and not to a letter or a digit after it, but
   // for another IBAN's start (IBAN_END)
-  { pattern: new RegExp(String.raw`(?<![A-Za-z])[A-Za-z]{2}\d{2}[ -]?[A-Za-z0-9]{4}(?:[ -]?(?=[A-Za-z]{0,3}\d)[A-Za-z0-9]{4}){1,6}` +
-    String.raw`(?:[ -]?(?=[A-Za-z]{0,2}\d)[A-Za-z0-9]{1,3})?${IBAN_END}`, "g"), replacement: outsideUuidsAndIbanIds(ibanOrNot) },
+  { pattern: IBAN_IN_GROUPS, replacement: outsideUuidsAndIbanIds(ibanOrNot) },
   { pattern: new RegExp(String.raw`(?<![A-Za-z])[A-Z]{2}\d{2}[A-Z0-9]{11,30}${IBAN_END}`, "g"), replacement: outsideUuidsAndIbanIds(MARKERS.iban) },
   // Not inside a run of digits, nor straight after a phone number's group ("+61 412 345 678 4242...",
   // "(02) 9876 5432..." are a phone number's digits), so each digit starts a number at most once, but after a number of

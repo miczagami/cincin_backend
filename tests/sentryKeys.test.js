@@ -344,6 +344,11 @@ test.each([
   expectGone(text, parts);
 });
 
+// The accepted over-filter: what a push token was registered for goes with it
+test("scrubbing filters a push token from the word that says it was registered", () => {
+  expect(scrub("[Push] Token registered (android)")).toBe("[Push] Token [Filtered]");
+});
+
 test.each([
   "token expired", "password reset failed", "name taken", "Invalid password length", "the name of the game",
   "token expired\nretry 42", "token expired.", "token expired ...", "name changed", "name changed!\nretry 42",

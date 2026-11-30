@@ -629,7 +629,6 @@ const SAYS_WHAT_HAPPENED = String.raw`(?:expired|invalid|missing|required|revoke
 // in it or of six letters or more, but for one that says what happened to the secret, and the rest
 // of the line after it
 const SECRET_VALUE_START = String.raw`(?:["'(]|(?!${SAYS_WHAT_HAPPENED})(?:[^\s"'(]*\d|[^\s"'(]{6}))`;
-const HAPPENED_WORD = new RegExp(String.raw`^${SAYS_WHAT_HAPPENED}`, "i");
 const HAPPENED_AT = new RegExp(SAYS_WHAT_HAPPENED, "iy");
 // Where a value starts after a word that says what happened to a secret or a name: at the next word
 // on its line, past the spaces and signs before it ("expired, abc", "expired,abc", "expired 'abc'"),
@@ -705,7 +704,7 @@ function wordValue(text, words, { writtenAt, keyEnd }, read) {
     if (!secret && !(holdsName(k) && !NOT_KEYS.has(singular(k)))) continue;
     if (i === words.length - 1) return read(secret ? SECRET_AFTER_KEY : NAME_AFTER_KEY, keyEnd) ?? happenedAt(keyEnd);
     const next = words[i + 1][0];
-    const value = HAPPENED_WORD.test(next) && afterHappened(writtenAt + words[i + 1].index + next.length);
+    const value = happenedAt(writtenAt + words[i + 1].index);
     if (value) return value;
     // A number a separator follows is the key's index ("password 2: ..."), not its value
     const startsValue = /^["'(]/.test(next) || (secret ? !/^#?\d+$/.test(next) && SECRET_WORD.test(next) : /^[A-Z]/.test(next));

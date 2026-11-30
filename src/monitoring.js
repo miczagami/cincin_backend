@@ -223,8 +223,9 @@ const TEXT_PATTERNS = [
   // A token in a link's path, after its reset, verification, invite, token, magic or share part (a
   // game's share token reads its results unsigned in), before any shape its characters could hold
   [/(\/(?:reset|verify|invite|token|magic|shared)[\w-]*\/)[\w-]{20,}/gi, "$1[token]"],
-  // The user and password in a URL ("postgresql://cincin:s3cret@db"), before the host
-  [/(?<=:\/\/)[^\s/@:]*:[^\s/@]+(?=@)/g, FILTERED],
+  // The user and password in a URL ("postgresql://cincin:s3cret@db"), before the host: up to the last
+  // "@" before a host, as a password can hold an "@" or a "/" ("p@ss/w0rd"), and at most so far
+  [/(?<=:\/\/)[^\s/@:]*:[^\s]{1,256}(?=@[^\s/@]*(?![^\s/]))/g, FILTERED],
   // The lookbehind starts a match only where an address can start, so a long run of word
   // characters is read once, not once from every position in it. It reads the text as it was,
   // so an address joined on to the one before ("jane@ex.com+bob@ex.org") can't start a match of

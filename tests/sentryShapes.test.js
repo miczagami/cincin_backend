@@ -8,12 +8,16 @@ const { scrub, expectGone } = require("./scrubHelpers");
 test.each([
   ["a database URL", "connect failed: postgresql://cincin:s3cret@db:5432/x", ["cincin:", "s3cret"]],
   ["a URL with a password and no user", "redis://:s3cret@redis:6379 refused", ["s3cret"]],
+  ["a URL whose password holds an @", "connect failed: postgresql://cincin:p@ssw0rd@db:5432/x", ["cincin:", "ssw0rd"]],
+  ["a URL whose password holds a /", "connect failed: postgresql://u:s3/cret@db/x", ["s3/", "cret"]],
 ])("scrubbing removes the credentials in %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });
 
-test("scrubbing keeps the host of a URL whose credentials it removes", () => {
-  expect(scrub("connect failed: postgresql://cincin:s3cret@db:5432/x")).toContain("@db:5432/x");
+test.each([
+  "connect failed: postgresql://cincin:s3cret@db:5432/x", "connect failed: postgresql://cincin:p@ssw0rd@db:5432/x",
+])("scrubbing keeps the host of a URL whose credentials it removes: %s", (text) => {
+  expect(scrub(text)).toBe("connect failed: postgresql://[Filtered]@db:5432/x");
 });
 
 // A number of 13 to 19 digits that passes the Luhn check, apart by spaces, dashes or dots or not

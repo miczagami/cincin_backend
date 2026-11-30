@@ -218,6 +218,22 @@ test.each([
   expect(scrub(scrubbed)).toBe(scrubbed);
 });
 
+// A host that is a sensitive key's word is no host: its "@" and the word are left, so the key's value
+// goes as any key's (backend QA round 21, NEW-6)
+test.each([
+  ["http://u:p@name Jane Citizen", "http://[Filtered]@name [Filtered]"],
+  ["http://u:p@password=hunter2", "http://[Filtered]@password=[Filtered]"],
+  ["redis://:s3cret@token:abc123", "redis://[Filtered]@token:[Filtered]"],
+  ["http://u:p@dob 1990-05-14/a/", "http://[Filtered]@dob [Filtered]"],
+  [":http://:@name '[;1990-05-14/a/", ":http://[Filtered]@name [Filtered]"],
+])("scrubbing leaves a key's word after a link's @ for the key: %j", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+test("scrubbing leaves a key's word after a link's @ for the key, its value to the end of its line", () => {
+  expectGone("GET https://u:p@password hunter2 failed", ["u:p", "hunter2"]);
+});
+
 // A user that is an address, or another shape's marker, is a key before its ":", so its value goes to
 // the end of its line, and the next line when its value is empty
 test.each([

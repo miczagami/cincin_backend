@@ -752,15 +752,14 @@ function scrubValue(value, { names = true, kept = () => false } = {}) {
     const used = new Set();
     return Object.fromEntries(Object.entries(value).map(([key, inner]) => {
       if (kept(key, inner)) return [key, inner];
-      const sensitive = !SHAPED_KEY.test(key) && isSensitiveKey(key, { names });
-      return [unused(shaped(key, KEY_SHAPES), used), sensitive ? FILTERED : scrubValue(inner, rules)];
+      // A key that is an address or a phone number is sensitive as its marker is
+      const shapedKey = shaped(key, KEY_SHAPES);
+      return [unused(shapedKey, used), isSensitiveKey(shapedKey, { names }) ? FILTERED : scrubValue(inner, rules)];
     }));
   }
   return value;
 }
 
-// A key an address or a phone number became, which a scrub again reads as it was read
-const SHAPED_KEY = new RegExp(String.raw`^(?:${markerPattern("email", "phone")})(?:#\d+)*$`);
 // `key`, or, when another key is already it (two addresses that are each "[email]"), it numbered:
 // "[email]#2". Marked as used.
 function unused(key, used) {

@@ -2,7 +2,7 @@
  * A long value leaves the API cut short, and cut after it is scrubbed: a shape or value the cut
  * splits would no longer be one the scrubber knows, and would leave in part.
  */
-const { scrubEvent, reportError } = require("../src/monitoring");
+const { scrubEvent, reportError, withReportDetail } = require("../src/monitoring");
 const { startRecordingSentry } = require("./recordingSentry");
 
 const sentry = startRecordingSentry();
@@ -79,4 +79,60 @@ test.each([
 
   expect(once.length).toBeLessThanOrEqual(CUT_AT + CUT.length);
   expect(scrubEvent({ message: once }).message).toBe(once);
+});
+
+// A provider's answer can be megabytes long, past where the SDK cuts an error's message: only as
+// much as the SDK keeps is read, and it is cut as any long text is
+test.each([
+  ["a quote and then 4 MB of words", '"' + "word ".repeat(800_000)],
+  ["the start of a private key and then 8 MB", "-----BEGIN PRIVATE KEY-----\n" + "MIIEvQIBADAN\n".repeat(650_000)],
+])("an error's detail of %s reaches the report scrubbed and cut", async (_kind, detail) => {
+  reportError(withReportDetail(new Error(`Onfido answered ${detail.length} characters`), detail));
+
+  const [event] = await sentry.events();
+  expect(event.extra.detail.length).toBeLessThanOrEqual(CUT_AT + CUT.length);
+  expect(event.extra.detail.endsWith(CUT)).toBe(true);
+});
+
+// Values that scrub far shorter than they are written, so what is read can end within the cut
+const COMPRESSING = [
+  ["addresses", "jane.citizen.of.somewhere@example.com, "],
+  ["JWTs", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTdmM2EifQ.c2lnbmF0dXJlLXNlY3JldA "],
+];
+const SPLIT_SHAPES = [...SHAPES, ["credentials in a URL", "postgresql://cincin:s3cret@db:5432/x", "s3cret"], ["a card number", "4242 4242 4242 4242", "4242"]];
+const plantedAt = (length, prefix, shape) => {
+  const before = prefix.repeat(Math.ceil(length / prefix.length)).slice(0, length - Math.ceil(shape.length / 2) - 1);
+  return `${before} ${shape} retrying`;
+};
+describe.each(COMPRESSING)("after a run of %s", (_values, prefix) => {
+  test.each(SPLIT_SHAPES)("%s across where the scrubber stops reading leaves nothing of itself", (_shape, shape, part) => {
+    const { extra } = scrubEvent({ extra: { detail: plantedAt(65536, prefix, shape) + " more".repeat(1000) } });
+
+    expect(extra.detail).not.toContain(part);
+    expect(extra.detail.endsWith(CUT)).toBe(true);
+    expect(scrubEvent({ extra }).extra).toEqual(extra);
+  });
+
+  test.each(SPLIT_SHAPES)("%s across where the SDK cuts an error's message leaves nothing of itself", async (kind, shape, part) => {
+    reportError(new Error(`${kind} ${prefix.length}\n${plantedAt(65536, prefix, shape).slice(kind.length + 6)}`));
+
+    const [event] = await sentry.events();
+    expect(event.exception.values[0].value).not.toContain(part);
+  });
+});
+
+// A string the scrubber fails on is sent as filtered, and the rest of the event as scrubbed
+test("a string scrubbing fails on is filtered, and the event is kept", () => {
+  const replace = String.prototype.replace;
+  const spy = jest.spyOn(String.prototype, "replace").mockImplementation(function (...args) {
+    if (String(this).includes("fails here")) throw new RangeError("Maximum call stack size exceeded");
+    return replace.apply(this, args);
+  });
+  try {
+    const event = scrubEvent({ message: "scrubbing fails here", extra: { game: "game-42 ended" } });
+
+    expect(event).toEqual({ message: "[Filtered]", extra: { game: "game-42 ended" } });
+  } finally {
+    spy.mockRestore();
+  }
 });

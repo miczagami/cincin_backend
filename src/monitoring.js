@@ -596,24 +596,28 @@ const CUT_MARGIN = 64;
  * A string scrubbed, and cut to VALUE_LENGTH once scrubbed, ending in CUT: a shape or value split
  * by the cut would no longer be one the scrubber knows. What is kept is scrubbed again (a marker the
  * cut splits is whole again), so a cut text scrubs to itself: one ending in CUT is scrubbed without
- * it, and keeps it.
+ * it, and keeps it. A string longer than the SDK keeps an error's message (one it cut, or one it
+ * doesn't cut, as an error's detail) is read only that far, and cut, however short it scrubs to.
+ * A string the scrubber fails on is filtered whole, and the rest of the event is kept.
  */
 function scrubString(text) {
-  const wasCut = text.endsWith(CUT);
-  const body = wasCut ? text.slice(0, -CUT.length) : text;
-  const sdkCut = body.length === SDK_VALUE_LENGTH + SDK_CUT.length && body.endsWith(SDK_CUT);
-  const scrubbed = sdkCut ? scrubbedBeforeSplit(body.slice(0, SDK_VALUE_LENGTH)) : scrubText(body);
-  if (scrubbed.length <= VALUE_LENGTH && !sdkCut) return wasCut ? scrubbed + CUT : scrubbed;
-  return scrubText(scrubbed.slice(0, VALUE_LENGTH - CUT_MARGIN)) + CUT;
+  try {
+    const wasCut = text.endsWith(CUT);
+    const body = wasCut ? text.slice(0, -CUT.length) : text;
+    const tooLong = body.length > SDK_VALUE_LENGTH;
+    const scrubbed = tooLong ? scrubbedBeforeSplit(body.slice(0, SDK_VALUE_LENGTH)) : scrubText(body);
+    if (scrubbed.length <= VALUE_LENGTH && !tooLong) return wasCut ? scrubbed + CUT : scrubbed;
+    return scrubText(scrubbed.slice(0, VALUE_LENGTH - CUT_MARGIN)) + CUT;
+  } catch {
+    return FILTERED;
+  }
 }
-
-// What the SDK ends a string it cut with
-const SDK_CUT = "...";
 // Longer than any shape the scrubber reads
 const SPLIT_MARGIN = 4096;
 /**
- * A text the SDK cut, scrubbed up to where it may hold part of a shape or value the cut split: that
- * part scrubs another way with the text cut shorter, so only what scrubs the same both ways is kept.
+ * A text cut where reading it stops, scrubbed up to where it may hold part of a shape or value the
+ * cut split: that part scrubs another way with the text cut shorter, so only what scrubs the same
+ * both ways is kept.
  */
 function scrubbedBeforeSplit(text) {
   const whole = scrubText(text);

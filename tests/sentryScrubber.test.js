@@ -868,8 +868,10 @@ test("scrubbing keeps what diagnosing the error needs", () => {
 });
 
 // Error text is as long as a player makes it (Prisma echoes a socket payload back), and scrubbing
-// runs on the event loop, so its time must grow with the text's length, never with its square
-const LONG = 1_000_000;
+// runs on the event loop, so its time must grow with the text's length, never with its square. A
+// text is read only as far as the SDK keeps an error's message (65,536 characters), so one is timed
+// just within that.
+const LONG = 64_000;
 test.each([
   ["a long run of word characters", (n) => "a".repeat(n)],
   ["many lists after a key that are never closed", (n) => "name: [a ".repeat(n / 9)],

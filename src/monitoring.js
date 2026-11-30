@@ -215,9 +215,11 @@ const QUOTED_LINES = 16;
 // A shape glued on to letters or digits is one ("phone0412345678", "0412345678x5555...", "B0412345678"),
 // but not inside a run of letters and digits that is an ID (inIdRun): 16 hex digits or more, with a
 // letter among them (an event, trace or span ID, a hash: "5150b1070412345678abcdef0123"), or a cuid
-// ("cmxzml7471078134r6vx46ghv"). The run is read a fixed way either side of the shape.
+// ("cmxzml7471078134r6vx46ghv"): Prisma's, "c", a time in base 36 that starts with "l" to "p" (2022
+// to 2034), 25 characters in all, so a word that starts with "c" is none
+// ("contactphone0412345678"). The run is read a fixed way either side of the shape.
 const HEX_ID = /^(?=[0-9a-f]*[a-f])[0-9a-f]{16,}$/;
-const CUID = /^c[a-z0-9]{20,31}$/;
+const CUID = /^c[l-p][a-z0-9]{23}$/;
 const RUN_READ = 64;
 const IS_ALNUM = /[A-Za-z0-9]/;
 // `match`, at `at` in `text`, with the letters and digits either side of it: the run it is in, when

@@ -960,6 +960,7 @@ test.each([
   ["a secret's key and what happened to it, then a sign and a long word with no digit", (n) => "token expired," + "a".repeat(n)],
   ["a secret's key and what happened to it, then a long word of letters and signs", (n) => "token expired," + "a,".repeat(n / 2)],
   ["many keys, each with a marker in brackets before a parting word", (n) => "password <[email]> is ".repeat(n / 22)],
+  ["many quoted markers, each before a parting word", (n) => '"[email]" IS '.repeat(n / 13)],
   ["many URLs' passwords with a / and no @", (n) => "x://u:a/".repeat(n / 8)],
   ["many keys, each with a shape before a parting word", (n) => "password for a@b.co is ".repeat(n / 23)],
   ["many keys, each with a quoted marker before a parting word", (n) => 'password "[email]" is '.repeat(n / 22)],

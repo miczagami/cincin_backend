@@ -493,9 +493,10 @@ const NUMBER_STARTS = String.raw`[+(]?\d|[A-Za-z]{2}\d{2}|${markerPattern("phone
 // ("&quot;"), JSON's "\u0022" or a URL ("%22")
 const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // The value's opening quote is not read with the key, so a quoted key straight after a key that
-// isn't sensitive ('Unknown arg: "name": ...') is read from its own quote
+// isn't sensitive ('Unknown arg: "name": ...') is read from its own quote. A key in brackets can be
+// quoted too, as a shape's marker is where the shape was ('"jane@example.com": ...' is '"[email]": ...')
 const KEY_IN_TEXT = new RegExp(
-  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_QUOTED_WORD})*)(${QUOTED_INDEX})\1|[[(]-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})[\])]|` +
+  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_QUOTED_WORD})*)(${QUOTED_INDEX})\1|[[(]-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})[\])](?:${QUOTE})?|` +
   String.raw`(?:(?<=%[\dA-Fa-f]{2})|(?<![\w%-]))(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +
   String.raw`(?:${SEPARATOR}[^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+(?=\S)|[ \t]*(?=[\r\n]|$)))`, "g");
 /**

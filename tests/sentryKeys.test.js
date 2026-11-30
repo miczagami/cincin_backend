@@ -303,6 +303,9 @@ test.each([
   ["a password after a Stripe key, after a plain word", "Charge sk_live_abcdefghij123456 = hunter2", ["hunter2"]],
   ["a password after a private key's marker, after a plain word", "Error for [private key] => hunter2", ["hunter2"]],
   ["a name after a quoted Stripe key's marker, after plain words", "Mail to '[stripe key]': Jane Citizen", ["Jane", "Citizen"]],
+  // a date in brackets after a key, before a dash, a "#", a bar or a tilde
+  ...["\u2014", "#", "|", "~"].map((sign) => [`a PIN after a date in brackets, before a spaced ${sign}`, `pin (1990-05-14) ${sign} hunter2`, ["hunter2"]]),
+  ["a PIN after a date in brackets, before a #", "pin (1990-05-14)# hunter2", ["hunter2"]],
   // a marker in a key's brackets, before a dash, a "#" or a bar
   ["a password after a Stripe key in a key's brackets, before a dash", "customer[sk_live_abcdefghij123456] \u2014 hunter2", ["hunter2"]],
   ["a password after a Stripe key in a key's brackets, before a #", "Charge[sk_live_abcdefghij123456]# hunter2", ["hunter2"]],

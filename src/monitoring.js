@@ -507,9 +507,12 @@ const MARKED_SEPARATOR = String.raw`[ \t]*(?:${SEPARATOR_SIGN})`;
 const HASH_OR_TWICE_ENCODED = String.raw`#|%253[AaDd]`;
 // A dash, a bar or a tilde between spaces ("name — Jane")
 const SPACED_DASH = String.raw`[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t])`;
+// What can part a shape's marker from the value after it: a sign, a "#" or a sign URL-encoded twice,
+// or a spaced dash ("pin ([date]) — 1234")
+const AFTER_MARKER = String.raw`(?:${MARKED_SEPARATOR}|\s*(?:${HASH_OR_TWICE_ENCODED})|${SPACED_DASH})`;
 // A sign, a "#" too or a sign URL-encoded twice, a parting word and any ":" or "=" after it ("is:
 // ..."), or a spaced dash
-const SEPARATOR = String.raw`(?:\s*(?:${SEPARATOR_SIGN}|${HASH_OR_TWICE_ENCODED})|[ \t]+${MARKER_IN_QUOTES}${MARKED_SEPARATOR}|` +
+const SEPARATOR = String.raw`(?:\s*(?:${SEPARATOR_SIGN}|${HASH_OR_TWICE_ENCODED})|[ \t]+${MARKER_IN_QUOTES}${AFTER_MARKER}|` +
   String.raw`[ \t]+(?:${MARKER_IN_QUOTES}[ \t]+)?${PARTING_WORD}(?:[ \t]*[:=])?|${SPACED_DASH})`;
 // An index or a key in brackets after a key, as a query string or a flattened object writes it
 // ("guestPlayerNames[]=", "names.1:", "name[first]=", "user[phone]="). A key can start after a
@@ -784,7 +787,7 @@ function parentPath(text, keyAt) {
 // "Mail to <[email]>: ...", "user[[private key]] | ..."): a key of the key's, as the marker is one
 // alone ("[email] is ...")
 const MARKER_BEFORE_SEPARATOR = new RegExp(
-  String.raw`${MARKER_IN_QUOTES}(?=[ \t]+${PARTING_WORD}|${MARKED_SEPARATOR}|\s*(?:${HASH_OR_TWICE_ENCODED})|${SPACED_DASH})`);
+  String.raw`${MARKER_IN_QUOTES}(?=[ \t]+${PARTING_WORD}|${AFTER_MARKER})`);
 
 // Emails, tokens, phone numbers and IBANs go by their shape first, so a key's value is read with
 // them gone, and a text scrubbed once is scrubbed whole ("user[]jane@ex.com=x" is "user[][email]=").

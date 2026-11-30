@@ -472,9 +472,12 @@ const MARKER_IN_QUOTES = String.raw`[<([]?["'\`]?(?:${markerPattern(...Object.ke
 // it ("is: ...")
 // A fullwidth colon or a "#" too ("Acc#1234"), a separator URL-encoded twice ("name%253DJane"), and a
 // dash, a bar or a tilde between spaces ("name — Jane"). A shape gone between a key and a parting word
-// is no key of its own, quoted, in brackets or not: the key reads past it ("password for
-// jane@example.com is ...", "password for <jane@example.com> is ...")
-const SEPARATOR = String.raw`(?:\s*(?:=>|->|[:=\uff1a#]|%3[AaDd]|%253[AaDd])|[ \t]+(?:${MARKER_IN_QUOTES}[ \t]+)?${PARTING_WORD}(?:[ \t]*[:=])?|[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t]))`;
+// or a ":", "=", "=>" or "->" is no key of its own, quoted, in brackets or not: the key reads past it
+// ("password for jane@example.com is ...", "password for <jane@example.com> is ...", "password for
+// (1990-05-14): ...")
+const MARKED_SEPARATOR = String.raw`[ \t]*(?:=>|->|[:=\uff1a])`;
+const SEPARATOR = String.raw`(?:\s*(?:=>|->|[:=\uff1a#]|%3[AaDd]|%253[AaDd])|[ \t]+${MARKER_IN_QUOTES}${MARKED_SEPARATOR}|` +
+  String.raw`[ \t]+(?:${MARKER_IN_QUOTES}[ \t]+)?${PARTING_WORD}(?:[ \t]*[:=])?|[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t]))`;
 // An index or a key in brackets after a key, as a query string or a flattened object writes it
 // ("guestPlayerNames[]=", "names.1:", "name[first]=", "user[phone]="). A key can start after a
 // dot ("card.number", "user.2fa_secret"), the path before it read with it (parentPath), but not at
@@ -496,7 +499,7 @@ const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // isn't sensitive ('Unknown arg: "name": ...') is read from its own quote. A key in brackets can be
 // quoted too, as a shape's marker is where the shape was ('"jane@example.com": ...' is '"[email]": ...')
 const KEY_IN_TEXT = new RegExp(
-  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_QUOTED_WORD})*)(${QUOTED_INDEX})\1|[[(]-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})[\])](?:${QUOTE})?|` +
+  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_QUOTED_WORD})*)(${QUOTED_INDEX})\1|[[(]-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})[\])](?:${QUOTE}|[>)\]])?|` +
   String.raw`(?:(?<=%[\dA-Fa-f]{2})|(?<![\w%-]))(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +
   String.raw`(?:${SEPARATOR}[^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+(?=\S)|[ \t]*(?=[\r\n]|$)))`, "g");
 /**
@@ -741,9 +744,9 @@ function parentPath(text, keyAt) {
   return text.slice(from, keyAt);
 }
 
-// A shape's marker a key reads past before a parting word ("password for [email] is"): a key of the
-// key's, as the marker is one alone ("[email] is ...")
-const MARKER_BEFORE_PARTING_WORD = new RegExp(String.raw`${MARKER_IN_QUOTES}(?=[ \t]+${PARTING_WORD})`);
+// A shape's marker a key reads past before a parting word or a separator ("password for [email] is",
+// "Mail to <[email]>: ..."): a key of the key's, as the marker is one alone ("[email] is ...")
+const MARKER_BEFORE_SEPARATOR = new RegExp(String.raw`${MARKER_IN_QUOTES}(?=[ \t]+${PARTING_WORD}|${MARKED_SEPARATOR})`);
 
 // Emails, tokens, phone numbers and IBANs go by their shape first, so a key's value is read with
 // them gone, and a text scrubbed once is scrubbed whole ("user[]jane@ex.com=x" is "user[][email]=").
@@ -756,7 +759,7 @@ function scrubText(original) {
   KEY_IN_TEXT.lastIndex = 0;
   for (let key = KEY_IN_TEXT.exec(text); key; key = KEY_IN_TEXT.exec(text)) {
     const [match, , quotedKey, quotedIndex, keyInBrackets, bareKey, bareIndex, openingQuote, noSeparator] = key;
-    const marker = MARKER_BEFORE_PARTING_WORD.exec(match)?.[0] ?? "";
+    const marker = MARKER_BEFORE_SEPARATOR.exec(match)?.[0] ?? "";
     const written = keysWritten(quotedKey ?? keyInBrackets ?? bareKey, `${parentPath(text, key.index)}${quotedIndex ?? bareIndex ?? ""}${marker}`);
     // A key in brackets is one only with a separator or a number after it, so a marker ("[token] ...")
     // isn't one

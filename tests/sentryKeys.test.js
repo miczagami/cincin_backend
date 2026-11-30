@@ -263,7 +263,17 @@ test.each([
   ["a name after a quoted phone number", "'0412345678' was Jane Citizen", ["Jane", "Citizen"]],
   ["a password under a quoted email", '"jane@example.com": hunter2', ["hunter2"]],
   ["a password after a quoted marker", '"[email]" = hunter2', ["hunter2"]],
-])("scrubbing removes the value of %s, with a shape or a marker before a parting word", (_kind, text, parts) => {
+  // in brackets, before a separator too, with a key before it or not
+  ["a password for a card in brackets, before a colon", "password for (4242 4242 4242 4242): hunter2", ["hunter2"]],
+  ["a password for an email in brackets, before a colon", "password for (jane@example.com): hunter2", ["hunter2"]],
+  ["a password for an email in angle brackets, before a colon", "password for <jane@example.com>: hunter2", ["hunter2"]],
+  ["a password for an email in brackets, before an equals sign", "password for (jane@example.com) = hunter2", ["hunter2"]],
+  ["a name after an email in angle brackets, before a colon", "Mail to <jane@example.com>: Jane Citizen", ["Jane", "Citizen"]],
+  ["a password after an email in angle brackets", "<jane@example.com> is hunter2", ["hunter2"]],
+  ["a password after an email in square brackets", "[jane@example.com] is hunter2", ["hunter2"]],
+  ["a password for a date in brackets, before a colon", "password for (1990-05-14): hunter2", ["hunter2"]],
+  ["a password for a quoted customer, before an equals sign", "password for 'cus_abcdefgh123' = hunter2", ["hunter2"]],
+])("scrubbing removes the value of %s, with a shape or a marker before a parting word or a separator", (_kind, text, parts) => {
   expectGone(text, parts);
 });
 

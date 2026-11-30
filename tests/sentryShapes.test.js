@@ -90,6 +90,10 @@ test.each([
   // where the email shape reads one, with more joined on to its domain
   ["GET http://127.0.0.1:4194/a/jane@example.com-x/t failed", "GET http://[Filtered]-x/t failed"],
   ["GET http://127.0.0.1:4194/a/jane@example.com.evil.org/t failed", "GET http://[Filtered]/t failed"],
+  // an address straight after a "?", a "#" or a "&"
+  ["GET https://example.com:8443?jane@x.com failed", "GET https://[Filtered] failed"],
+  ["GET https://example.com:8443/#jane@x.com failed", "GET https://[Filtered] failed"],
+  ["GET https://example.com:8443?a=1&jane@x.com failed", "GET https://[Filtered] failed"],
   // before another "@"
   ["GET http://127.0.0.1:4194/a/b/jane@example.com/t@later failed", "GET http://[Filtered]/t@later failed"],
   [`GET http://db.internal:4194/jane@example.com?pad=${"x".repeat(300)}@y.com failed`, "GET http://[Filtered]?pad=[email] failed"],

@@ -163,8 +163,8 @@ router.post("/:gameId/opt-out", async (req, res, next) => {
 // the game tells the room, as the host's End does.
 router.post("/:gameId/advance", async (req, res, next) => {
   try {
-    const { result, endedNow, reason } = await gameService.advanceRound(req.params.gameId, req.user.id);
-    if (endedNow) await announceEnded(req.params.gameId, reason);
+    const { result, endedNow, reason, unread } = await gameService.advanceRound(req.params.gameId, req.user.id);
+    if (endedNow) await announceEnded(req.params.gameId, reason, { userId: req.user.id, unread });
     res.json(result);
   } catch (err) { next(err); }
 });
@@ -188,9 +188,9 @@ router.post("/:gameId/auto-skip", async (req, res, next) => {
 // POST /api/games/:gameId/end — host manually ends the game
 router.post("/:gameId/end", async (req, res, next) => {
   try {
-    const { game, endedNow } = await gameService.hostEndGame(req.params.gameId, req.user.id);
+    const { game, endedNow, unread } = await gameService.hostEndGame(req.params.gameId, req.user.id);
 
-    if (endedNow) await announceEnded(req.params.gameId, "HOST_ENDED");
+    if (endedNow) await announceEnded(req.params.gameId, "HOST_ENDED", { userId: req.user.id, unread });
 
     res.json(game);
   } catch (err) { next(err); }

@@ -594,8 +594,9 @@ async function endGame(gameId, reason, { userId, answered = false } = {}) {
   const gameService = require("../services/gameService");
 
   let endedNow;
+  let unread;
   try {
-    ({ endedNow } = await gameService.endGameOnce(gameId, reason, { userId }));
+    ({ endedNow, unread } = await gameService.endGameOnce(gameId, reason, { userId }));
   } catch (err) {
     if (err.waitedOnAnotherEnd) return false;
     console.error(`[WS] endGame failed, game ${gameId} left in progress: ${err.message}`);
@@ -607,7 +608,7 @@ async function endGame(gameId, reason, { userId, answered = false } = {}) {
     return false;
   }
   // Another end completed the game meanwhile, and told the room
-  if (endedNow) await announceEnded(gameId, reason, { userId });
+  if (endedNow) await announceEnded(gameId, reason, { userId, unread });
   return true;
 }
 
@@ -616,15 +617,16 @@ async function endGame(gameId, reason, { userId, answered = false } = {}) {
  * end that ended the game calls this, over REST or a socket, so the room is told once. The results
  * go only to the game's players and host, as GET /results shows them only to those: a socket in the
  * room whose user is neither (no longer in the game) is told with results null. `userId`: the user
- * whose action ended the game, named in the report of a fault.
+ * whose action ended the game, named in the report of a fault. `unread`: the end could not read the
+ * game it ended (and reported that), so the room is told with no results, and they are not read.
  */
-async function announceEnded(gameId, reason, { userId } = {}) {
+async function announceEnded(gameId, reason, { userId, unread = false } = {}) {
   gamesToldEndFailed.delete(gameId);
   if (!io) return;
   const gameService = require("../services/gameService");
   // The results are part of the news, not the news: a fault reading them, or who is in the game,
   // still tells the room, with no results to anyone, and is reported
-  const room = await gameService.getRoomResults(gameId).catch((err) => {
+  const room = unread ? null : await gameService.getRoomResults(gameId).catch((err) => {
     console.error(`[WS] results of ended game ${gameId} not read: ${err.message}`);
     reportError(err, { userId, tags: { game_end: reason } });
     return null;

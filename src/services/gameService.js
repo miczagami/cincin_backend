@@ -844,8 +844,8 @@ async function everyoneOut(gameId) {
 async function advanceRound(gameId, hostId) {
   const advanced = await advanceGame(gameId, hostId);
   if (!advanced.endBy) return { result: advanced, endedNow: false };
-  const { game, endedNow } = await endGameOnce(gameId, advanced.endBy, { userId: hostId });
-  return { result: game, endedNow, reason: advanced.endBy };
+  const { game, endedNow, unread } = await endGameOnce(gameId, advanced.endBy, { userId: hostId });
+  return { result: game, endedNow, reason: advanced.endBy, unread };
 }
 
 /** Advance the game, as advanceRound does, resolving to its answer, or to { endBy } to end it. */
@@ -1031,8 +1031,9 @@ class OverlappingEndFailed extends AppError {
 }
 
 /**
- * End the game with `reason`. Resolves to { game, endedNow, waited }: the game, with its players
- * and guesses, whether this call ended it, and whether it waited on another end. Ends of one game
+ * End the game with `reason`. Resolves to { game, endedNow, waited, unread }: the game, with its
+ * players and guesses, whether this call ended it, whether it waited on another end, and whether
+ * the game this call ended could not be read after (then `game` is only its ID and how it ended). Ends of one game
  * run one at a time: an end that comes while another is running waits for it and is answered by
  * how it went: never endedNow, and if the game did not end, an OverlappingEndFailed (with
  * waitedOnAnotherEnd set). So of several ends, only the one that ended the game says so.
@@ -1140,7 +1141,17 @@ async function runEnd(gameId, reason, { userId }) {
     return 0;
   });
 
-  const game = await findEndedGame(gameId);
+  // Once this end has committed, the game has ended whatever goes wrong after: a fault reading the
+  // game it ended is reported, not passed on, and the end is answered with the game as it ended,
+  // unread (`unread`), so its room is told with no results
+  let unread = false;
+  const game = await findEndedGame(gameId).catch((err) => {
+    if (!transitioned) throw err;
+    console.error(`[Game] ended game ${gameId} not read: ${err.message}`);
+    reportError(taggedWithEnd(err, reason), { userId });
+    unread = true;
+    return { id: gameId, ...completed };
+  });
 
   // Both tries end the game at the same time, so when a try committed but its answer was lost (the
   // next try, or the check, then finds the game completed), the game's end time shows this end did
@@ -1150,14 +1161,14 @@ async function runEnd(gameId, reason, { userId }) {
 
   // Update palate profile stats + trend snapshots for registered players. The game has ended by
   // now, and ending it again would find nothing to end, so a fault here is reported, not passed on.
-  if (endedNow) {
+  if (endedNow && !unread) {
     await updatePalateStats(game).catch((err) => {
       console.error(`[Game] palate stats for ended game ${gameId} not recorded: ${err.message}`);
       reportError(taggedWithEnd(err, reason), { userId });
     });
   }
 
-  return { game, endedNow, waited: false };
+  return { game, endedNow, waited: false, unread };
 }
 
 /** Add bonus points, [{ gamePlayerId, points }], to the players' scores. */
@@ -1168,7 +1179,7 @@ async function addBonusPoints(tx, bonuses) {
 }
 
 /**
- * The host's End over the API. Resolves to { game, endedNow } as endGameOnce does. A game that has
+ * The host's End over the API. Resolves to { game, endedNow, unread } as endGameOnce does. A game that has
  * ended is refused, also when another end completed it after the check here, unless this End
  * waited on that end: then it is answered with the game it ended.
  */
@@ -1179,9 +1190,9 @@ async function hostEndGame(gameId, hostId) {
   if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
 
   // A failed end reaches the error handler, which reports it tagged as endGameOnce tags it
-  const { game: ended, endedNow, waited } = await endGameOnce(gameId, "HOST_ENDED", { userId: hostId });
+  const { game: ended, endedNow, waited, unread } = await endGameOnce(gameId, "HOST_ENDED", { userId: hostId });
   if (!endedNow && !waited) throw new AppError("Game is not in progress", 400);
-  return { game: ended, endedNow };
+  return { game: ended, endedNow, unread };
 }
 
 /**

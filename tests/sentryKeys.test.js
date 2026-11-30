@@ -3,15 +3,15 @@
  * and a value written with nothing between it and its key.
  */
 const { scrubEvent } = require("../src/monitoring");
+const { scrub, expectFiltered: expectGone } = require("./scrubHelpers");
 
-const scrub = (message) => scrubEvent({ message }).message;
-
-function expectGone(text, parts) {
-  const once = scrub(text);
-  for (const part of parts) expect(once).not.toContain(part);
-  expect(once).toContain("[Filtered]");
-  expect(scrub(once)).toBe(once);
-}
+// A key straight after a closing bracket, as an object printed into text or an index leaves it
+test.each([
+  ["Error: [object Object]password=hunter2", "hunter2"], ["a[1]password=hunter2", "hunter2"],
+  ["users[0]email=jane@x", "jane"], ["[object Object]name: Jane Citizen", "Jane"],
+])("scrubbing removes the value in %s", (text, part) => {
+  expectGone(text, [part]);
+});
 
 // Credentials, sessions and the people a record names
 test.each([
@@ -61,6 +61,66 @@ test.each([
   ["a number that is the value", "payout failed: account 12 3456 7890 now", "payout failed: account [Filtered]"],
 ])("scrubbing reads %s as the value, not part of its key", (_kind, text, expected) => {
   expect(scrub(text)).toBe(expected);
+});
+
+// A number before a ":" or "=" is a key's index only after a name ("Guest name 2:"): after a secret's,
+// a code's or a number's key it is the value
+test.each([
+  ["pin 1234: wrong", "1234"], ["Invalid pin 1234: try again", "1234"], ["cvv 123: wrong", "123"], ["otp 4829: expired", "4829"],
+  ["security code 123: invalid", "123"], ["PIN 0000: rejected", "0000"], ["Acc 1234: closed", "1234"], ["bsb 062: x", "062"],
+  ["mobile 0412: x", "0412"], ["token 1234: bad", "1234"], ["card 4242: declined", "4242"], ["password 1234: wrong", "1234"],
+  ["user pin 9876 = locked", "9876"], ["PIN for card 4242: 1234", "4242"],
+])("scrubbing removes the number after the key in %s", (text, number) => {
+  expectGone(text, [number]);
+});
+
+// A timestamp is no word of a key: after a key with no separator it is the value, whole, and after
+// any other word it stays
+test.each(["Report", "Session", "label", "owner", "contact", "address", "password", "[email]"])(
+  "scrubbing removes a timestamp after %s whole", (key) => {
+    expect(scrub(`${key} 2026-11-29T10:00:00.000Z failed`)).toBe(`${key} [Filtered]`);
+  });
+
+test.each([
+  "Game 2026-11-29T10:00:00.000Z ended", "Game started 2026-11-29 10:00:00 and ended",
+])("scrubbing keeps a timestamp after a word that is no key: %s", (text) => {
+  expect(scrub(text)).toBe(text);
+});
+
+test.each([
+  "address 2026-11-29 10:00:00 x", "Report 10:00:00 failed",
+])("scrubbing a time after a key again leaves it as scrubbing it once did: %s", (text) => {
+  expectGone(text, ["00:00"]);
+});
+
+// A key of two words, run together a secret's or one that ends in "key" or "code", has its value
+// straight after it too
+test.each([
+  ["API key abc123def", "abc123def"], ["secret key abc123def", "abc123def"], ["private key abc123def", "abc123def"],
+  ["access key AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"], ["Invalid API key sk-ant-api03-abcDEF123456ghiJKL", "abcDEF123456"],
+  ["invite code X7Y8Z9 rejected", "X7Y8Z9"], ["secret key1 Jane Doe", "Jane"], ['secret key1 ["Jane Citizen","Bob Smith"]', "Bob"], ["secret code_1 two words here", "words"],
+])("scrubbing removes the value straight after the key in %s", (text, value) => {
+  expectGone(text, [value]);
+});
+
+test.each(["error code E1234 returned", "primary key abc123 conflicts", "status code 500x seen"])(
+  "scrubbing keeps a value after a key of two words that only looks like one: %s", (text) => {
+    expect(scrub(text)).toBe(text);
+  });
+
+// After a secret's key, a word with a digit in it is the secret, whatever follows it
+test.each([
+  ["Invalid password 12345678: too common", "12345678"], ["secret 9f8e7d6c: bad", "9f8e7d6c"]
+])("scrubbing removes the secret in %s", (text, secret) => {
+  expectGone(text, [secret]);
+});
+
+test("scrubbing reads a number after a name's key as its index", () => {
+  expect(scrub("Guest name 2: Jane Citizen")).toBe("Guest name 2: [Filtered]");
+});
+
+test("scrubbing reads a number after a hash as a key's index, after any key", () => {
+  expect(scrub("Card #2: 4242 4242 4242 4242")).toBe("Card #2: [Filtered]");
 });
 
 // What parts a key from its value: a fullwidth colon, a dash, a bar or a tilde between spaces, and

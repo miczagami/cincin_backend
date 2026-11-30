@@ -3,25 +3,23 @@
  * before them: card numbers, dates, IBANs, phone numbers, credentials in a URL and provider keys.
  * A text scrubbed once is scrubbed whole.
  */
-const { scrubEvent } = require("../src/monitoring");
-
-const scrub = (message) => scrubEvent({ message }).message;
-
-function expectGone(text, parts) {
-  const once = scrub(text);
-  for (const part of parts) expect(once).not.toContain(part);
-  expect(scrub(once)).toBe(once);
-}
+const { scrub, expectGone } = require("./scrubHelpers");
 
 test.each([
   ["a database URL", "connect failed: postgresql://cincin:s3cret@db:5432/x", ["cincin:", "s3cret"]],
   ["a URL with a password and no user", "redis://:s3cret@redis:6379 refused", ["s3cret"]],
+  ["a URL whose password holds an @", "connect failed: postgresql://cincin:p@ssw0rd@db:5432/x", ["cincin:", "ssw0rd"]],
+  ["a URL whose password holds a /", "connect failed: postgresql://u:s3/cret@db/x", ["s3/", "cret"]],
 ])("scrubbing removes the credentials in %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });
 
-test("scrubbing keeps the host of a URL whose credentials it removes", () => {
-  expect(scrub("connect failed: postgresql://cincin:s3cret@db:5432/x")).toContain("@db:5432/x");
+test.each([
+  "connect failed: postgresql://cincin:s3cret@db:5432/x", "connect failed: postgresql://cincin:p@ssw0rd@db:5432/x",
+  "connect failed: postgresql://cincin:s3cret@db:5432/x?owner=ops@example.com",
+  "connect failed: postgresql://cincin:s3cret@db:5432/x/@archive",
+])("scrubbing keeps the host of a URL whose credentials it removes: %s", (text) => {
+  expect(scrub(text)).toMatch(/^connect failed: postgresql:\/\/\[Filtered\]@db:5432\/x/);
 });
 
 // A number of 13 to 19 digits that passes the Luhn check, apart by spaces, dashes or dots or not
@@ -34,6 +32,17 @@ test.each([
   ["a card number in dots", "card 4242.4242.4242.4242", ["4242"]],
   ["a card number after words", "Card ending 4242 4242 4242 4242", ["4242"]],
   ["a card number with a group of digits after it", "paid with 4242 4242 4242 4242 99 times", ["4242"]],
+  ["a card number after a number", "order 12 4242424242424242 declined", ["4242"]],
+  ["a card number in no-break spaces", "card 4242\u00a04242\u00a04242\u00a04242", ["4242"]],
+  ["a card number in thin spaces", "4242\u20094242\u20094242\u20094242", ["4242"]],
+  ["a card number in en dashes", "4242\u20134242\u20134242\u20134242", ["4242"]],
+  ["a card number in underscores", "4242_4242_4242_4242", ["4242"]],
+  ["a card number in slashes", "4242/4242/4242/4242", ["4242"]],
+  ["a card number in underscores with a group of digits after it", "paid with 4242_4242_4242_4242_99 times", ["4242"]],
+  ["a card number in groups after a number", "qty 3 4242 4242 4242 4242", ["4242"]],
+  ["a card number after a digit", "Card ending 2 4242424242424242", ["4242"]],
+  ["a phone number with its area code in brackets, and a date straight after it", "(02) 9876 54321990-05-141", ["9876", "5432"]],
+  ["a card number after another glued on to a word", "Payment4242424242424242 5555555555554444", ["4242", "5555"]],
 ])("scrubbing removes %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });
@@ -107,13 +116,37 @@ test.each([
   ["a number under a key that isn't a phone word", "msisdn=61412345678", ["412345678"]],
   ["a UK number with no plus", "SMS to 447911123456 failed", ["7911123456"]],
   ["a US number with no plus", "SMS to 12025550123 failed", ["2025550123"]],
+  ["a US number in dashes", "Call 202-555-0123 now", ["202-555", "0123"]],
+  ["a US number in dots", "Call 202.555.0123", ["202.555", "0123"]],
+  ["a US number in spaces", "Call 202 555 0123", ["202 555", "0123"]],
+  ["a US number with its country code in dashes", "Call 1-202-555-0123", ["202-555", "0123"]],
+  ["a US number written whole", "Call 2025550123", ["2025550123"]],
+  ["groups apart by thin spaces", "+61\u2009412\u2009345\u2009678", ["412", "345"]],
+  ["groups apart by narrow no-break spaces", "+61\u202f412\u202f345\u202f678", ["412", "345"]],
+  ["groups apart by figure spaces", "0412\u2007345\u2007678", ["412", "345"]],
 ])("scrubbing removes a phone number with %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });
 
+test("a US number's country code goes with it", () => {
+  expect(scrub("Call 1-202-555-0123 now")).toBe("Call [phone] now");
+});
+
 test.each([
+  ["a JWT of two parts", "sent eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0 back", ["eyJhbGci", "eyJzdWIi"]],
+  ["a row Postgres failed on", 'new row for relation "users" violates check constraint\nDETAIL: Failing row contains (u1, Jane Citizen, jane, 1990-05-14 00:00:00, x).',
+    ["Jane", "jane,", "1990-05-14"]],
   ["a Slack token", "xoxb-123456789012-abcdefABCDEF", ["xoxb", "abcdefABCDEF"]],
   ["a GitHub token", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", ["ghp_", "abcdefghij"]],
+  ["a GitHub fine-grained token", "github_pat_11ABCDEFG0123456789_abcdefghijklmnop", ["github_pat_", "11ABCDEFG", "abcdefghij"]],
+  ["a Stripe payment's client secret", "pi_3ABCdef123456_secret_XYZabc123", ["3ABCdef", "XYZabc123"]],
+  ["a Stripe setup's client secret", "seti_1ABC_secret_DEFghi456", ["1ABC", "DEFghi456"]],
+  ["an Anthropic key", "sk-ant-api03-abcDEF123456ghiJKL789", ["sk-ant", "abcDEF"]],
+  ["an OpenAI project key", "sk-proj-abcDEF123456ghiJKL789", ["sk-proj", "abcDEF"]],
+  ["a SendGrid key", "SG.abcdefghijklmnop.qrstuvwxyz0123456789ABCDEFG", ["SG.", "abcdefghij", "qrstuvwxyz"]],
+  ["an AWS access key", "AKIAIOSFODNN7EXAMPLE rejected", ["AKIAIOSFODNN7"]],
+  ["a Google API key", "AIzaSyA1234567890abcdefghijklmnopqrstu", ["AIzaSy", "abcdefghij"]],
+  ["a Slack webhook", "POST https://hooks.slack.com/services/T000/B000/XXXXabcdXXXXabcd failed", ["T000", "B000", "XXXXabcd"]],
   ["a Stripe customer", "No such customer cus_NffrFeUfNV2Hib", ["cus_", "NffrFeUfNV2Hib"]],
   ["a Stripe payment method", "pm_1MqLiJLkdIwHu7ixUEgbFdYF declined", ["pm_", "1MqLiJ"]],
   ["a restricted Stripe key", "rk_live_abc123", ["abc123"]],
@@ -139,4 +172,17 @@ test("a private key goes as one marker, its END line with it", () => {
 // A number in groups doesn't start a card number inside a phone number before it
 test("a card number's digits straight after a phone number's go too", () => {
   expectGone("+61 412 345 67804123456781", ["412", "345"]);
+});
+
+// Credentials, who is signed in and an account number go straight after a digit or a word too, as a
+// shape gone before them leaves them, so one scrub reads them
+test.each([
+  ["credentials straight after a phone number", "0412 345 678Bearer abc12345", ["abc12345"]],
+  ["credentials straight after a letter", "xBearer abc12345", ["abc12345"]],
+  ["credentials straight after a digit", "1Bearer abc12345", ["abc12345"]],
+  ["who is signed in, straight after a digit", "1signed in as Jane Citizen", ["Jane"]],
+  ["an account number straight after a digit", "1A/C 12345678", ["12345678"]],
+  ["an account number straight after a phone number", "0412 345 678A/C 12345678", ["12345678"]],
+])("scrubbing removes %s", (_kind, text, parts) => {
+  expectGone(text, parts);
 });

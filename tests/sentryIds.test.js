@@ -1,0 +1,118 @@
+/**
+ * IDs are not personal data: Sentry's own fields and the records' IDs reach Sentry as they are, so an
+ * event can be found by its ID and a record by its, wherever the ID is written.
+ */
+const { isDeepStrictEqual } = require("util");
+const { scrubEvent } = require("../src/monitoring");
+const { scrub, expectGone } = require("./scrubHelpers");
+
+// Random IDs from a fixed seed (mulberry32), so a run is repeatable
+function randomFrom(seed) {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const random = randomFrom(12);
+const charsOf = (alphabet, length) => Array.from({ length }, () => alphabet[Math.floor(random() * alphabet.length)]).join("");
+const HEX = "0123456789abcdef";
+const BASE36 = "0123456789abcdefghijklmnopqrstuvwxyz";
+// Sentry's event and trace IDs (32 hex), span IDs (16 hex), UUIDs, and Prisma's cuid(): "c", a time,
+// a count, a fingerprint and random characters, in base 36
+const hexId = () => charsOf(HEX, 32);
+const spanId = () => charsOf(HEX, 16);
+const uuid = () => [8, 4, 4, 4, 12].map((length) => charsOf(HEX, length)).join("-");
+const cuid = () => `c${(1764400000000 + Math.floor(random() * 1e10)).toString(36)}${charsOf(BASE36, 16)}`;
+const ids = (make) => Array.from({ length: 5000 }, make);
+
+test.each([
+  ["event and trace IDs", hexId],
+  ["span IDs", spanId],
+  ["UUIDs", uuid],
+  ["record IDs", cuid],
+])("scrubbing keeps %s whole, in Sentry's fields and written in text", (_kind, make) => {
+  const changed = ids(make).filter((id) => {
+    const event = {
+      event_id: id,
+      contexts: { trace: { trace_id: id, span_id: id, parent_span_id: id } },
+      user: { id },
+      transaction: `POST /api/games/${id}/opt-out`,
+      message: `Game ${id} not found`,
+      request: { method: "POST", url: `https://api.playcincin.com/api/games/${id}/opt-out`, headers: { "content-type": "application/json" } },
+      tags: { gameId: id },
+      extra: { game: `{"id":"${id}","hostId":"${id}"}` },
+    };
+    return !isDeepStrictEqual(scrubEvent(structuredClone(event)), event);
+  });
+
+  expect(changed).toEqual([]);
+});
+
+test("scrubbing keeps the player's ID as it is, whatever it holds", () => {
+  expect(scrubEvent({ user: { id: "user-0412345678", email: "jane@example.com" } }).user).toEqual({ id: "user-0412345678" });
+});
+
+test("scrubbing keeps the numbers and versions Sentry records about the host", () => {
+  const contexts = {
+    device: { memory_size: 16777216000, free_memory: 8123456789, processor_count: 8 },
+    app: { app_memory: 104857600 },
+    os: { name: "Linux", kernel_version: "6.18.44" },
+    runtime: { name: "node", version: "v22.23.5" },
+  };
+
+  expect(scrubEvent({ contexts: structuredClone(contexts) }).contexts).toEqual(contexts);
+});
+
+test("scrubbing keeps the event's and trace's IDs, the modules, SDK, release, environment and server Sentry records, whatever they hold", () => {
+  const event = {
+    event_id: "DE89370400440532013000ABCDEF0123",
+    contexts: { trace: { trace_id: "DE89370400440532013000ABCDEF0123", span_id: "0412345678901234", parent_span_id: "0412345678901234" } },
+    modules: { "google-auth-library": "9.15.1", "@sentry/node": "10.20.0", semver: "4.12.25" },
+    sdk: { name: "sentry.javascript.node", version: "10.20.0", packages: [{ name: "npm:@sentry/node", version: "10.20.0" }] },
+    release: "cincin-api@0412345678",
+    environment: "staging_0412345678",
+    server_name: "srv-0412345678",
+  };
+
+  expect(scrubEvent(structuredClone(event))).toEqual(event);
+});
+
+// A shape is not read inside an ID, but a word glued on to it is no ID: the shape goes
+test.each([
+  ["a word before a phone number", "phone0412345678", ["0412345678"]],
+  ["a word before a card number", "Payment4242424242424242", ["4242424242424242"]],
+  ["a word and a digit after a phone number", "0412345678x1", ["0412345678"]],
+  ["letters and digits after a phone number with a country code", "+61412345678a1", ["412345678"]],
+  ["letters and digits after a phone number in brackets", "(02) 9876 5432a1", ["9876"]],
+  ["letters and digits after a card number in groups", "4242 4242 4242 4242a1", ["4242"]],
+  ["an IBAN in capitals straight after a phone number", "0412345678DE89370400440532013000", ["0412345678", "DE89"]],
+  ["an IBAN in lower case", "iban: x, de89370400440532013000", ["de89", "3704"]],
+  ["hex letters after a phone number in groups", "Call 0412 345 678abc now", ["345 678"]],
+  ["hex letters after a phone number in dotted groups", "Call 0412.345.678fa now", ["345.678"]],
+  ["hex letters before a phone number in groups", "abc0412 345 678", ["345 678"]],
+  ["a word after a phone number with a country code", "SMS +61412345678x", ["412345678"]],
+  ["a dash and hex letters after a phone number", "Call 0412 345 678-abc now", ["345 678"]],
+  ["hex letters after a card number in groups", "4242 4242 4242 4242abc", ["4242"]],
+  ["hex letters before a card number in groups", "abc4242 4242 4242 4242", ["4242"]],
+  ["an IBAN in capitals, in groups, straight after a phone number", "0412345678DE89 3704 0044 0532 0130 00", ["0412345678", "DE89", "3704"]],
+])("scrubbing removes a shape with %s", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+// Part of a run of hex digits, or of a UUID, is no shape
+test.each([
+  ["hex letters before a phone number", "dea0412345678"],
+  ["hex letters after a phone number", "0412345678fa"],
+  ["hex letters and a digit after a card number", "4242424242424242a1"],
+  ["a digit and letters before a phone number", "3ab0412345678"],
+  ["an IBAN in lower case straight after a digit", "9de89370400440532013000"],
+  ["an IBAN in lower case whose check digits are wrong", "de89370400440532013001"],
+  ["an IBAN in lower case longer than its country's, with right check digits", "de543704004405320130001"],
+  ["a UUID's groups of digits", "3af51700-0412-4123-8123-ab12cd34ef56"],
+  ["a UUID's last group of digits", "3af51700-ab12-4c34-8d56-041234567890"],
+])("scrubbing keeps %s", (_kind, text) => {
+  expect(scrub(text)).toBe(text);
+});

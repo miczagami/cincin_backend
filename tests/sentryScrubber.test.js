@@ -242,6 +242,7 @@ test.each([
   ["an object of indented lines", "address: {\n\tstreet: 12 Vine St\n\tcity: Sydney\n}", "address: [Filtered]\n}"],
   ["lines apart by a carriage return", "names=Jane Citizen,\r\n  Bob Smith\r\nretrying", "names=[Filtered]\r\nretrying"],
   ["a list's next line past a blank line", "guestPlayerNames=Jane Citizen,\n\nBob Smith", "guestPlayerNames=[Filtered]"],
+  ["a list whose lines start with its comma", "names = ['Jane Citizen'\n, 'Bob Smith'\n, 'Carol White']\nretrying", "names = [Filtered]\nretrying"],
 ])("a value that runs on to the lines after it goes with them: %s", (_shape, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
@@ -569,9 +570,9 @@ test.each([
 // A word that starts like a number or an IBAN ends a key's words, but when no number is the key's
 // value, its separator after that word still parts it from the value
 test.each([
-  ["password DE89: SECRETZ", "password DE89: [Filtered]"],
+  ["password DE89: SECRETZ", "password [Filtered]"],
   ["name DE89 x: Jane Citizen", "name DE89 x: [Filtered]"],
-  ["password 2: hunter2", "password 2: [Filtered]"],
+  ["password 2: hunter2", "password [Filtered]"],
 ])("scrubbing removes the value after a key with a word like a number in it: %s", (text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
@@ -822,6 +823,7 @@ test.each([
   ["a JWT straight after a phone number", "0412345678eyJabc.def.ghi"],
   ["a phone number straight after another", "+61 412 345 678+61 498 765 432"],
   ["an IBAN straight after a phone number", "0412345678DE89370400440532013000"],
+  ["a date straight after a phone number with its area code in brackets", "(02) 9876 54321990-05-141"],
   ["a Stripe key straight after a phone number", "0412345678sk_live_abc123"],
   ["a webhook secret straight after a phone number", "+61412345678whsec_abc"],
 ])("scrubbing %s again leaves it as scrubbing it once did", (_kind, text) => {
@@ -868,8 +870,10 @@ test("scrubbing keeps what diagnosing the error needs", () => {
 });
 
 // Error text is as long as a player makes it (Prisma echoes a socket payload back), and scrubbing
-// runs on the event loop, so its time must grow with the text's length, never with its square
-const LONG = 1_000_000;
+// runs on the event loop, so its time must grow with the text's length, never with its square. A
+// text is read only as far as the SDK keeps an error's message (65,536 characters), so one is timed
+// just within that.
+const LONG = 64_000;
 test.each([
   ["a long run of word characters", (n) => "a".repeat(n)],
   ["many lists after a key that are never closed", (n) => "name: [a ".repeat(n / 9)],

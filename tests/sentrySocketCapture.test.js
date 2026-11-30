@@ -327,6 +327,32 @@ test("a fault reading the game as its room is told it ended sends no socket the 
   });
 });
 
+// The end committed, so the game has ended: the host is told so, the room too, with no results, as
+// none were read, and the fault is reported once
+test("a fault reading the game the host's end committed tells the host and the room it ended, and is reported once", async () => {
+  const game = {
+    id: "game-1", hostId: USER.id, status: "IN_PROGRESS",
+    bottle: { category: "WINE", tastingNotes: [] }, players: [PLAYER], guestPlayers: [],
+  };
+  prisma.game.findUnique
+    .mockResolvedValueOnce(game) // the host's end checks the game
+    .mockImplementation(() => Promise.reject(new Error("Connection refused after the end"))); // the end commits, and the database goes
+  prisma.$transaction.mockResolvedValue(1);
+  const ends = joinRoomAndRecordEnds("game-1");
+
+  const ack = await emit("game:end", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: true, ended: true });
+  expect(ends).toEqual([{ gameId: "game-1", reason: "HOST_ENDED", results: null }]);
+  const events = await sentry.events();
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({
+    exception: { values: [{ value: "Connection refused after the end" }] },
+    tags: { game_end: "HOST_ENDED" },
+    user: { id: USER.id },
+  });
+});
+
 test("a fault recording palate stats after the game has ended is reported, and the host is told the game ended", async () => {
   prisma.game.findUnique.mockResolvedValue({
     id: "game-1", hostId: USER.id, status: "IN_PROGRESS",

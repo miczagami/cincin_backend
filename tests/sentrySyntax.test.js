@@ -4,14 +4,7 @@
  * personal data, and numbers in the shape of one, go too.
  */
 const { scrubEvent } = require("../src/monitoring");
-
-const scrub = (message) => scrubEvent({ message }).message;
-
-function expectGone(text, parts) {
-  const once = scrub(text);
-  for (const part of parts) expect(once).not.toContain(part);
-  expect(scrub(once)).toBe(once);
-}
+const { scrub, expectGone } = require("./scrubHelpers");
 
 test.each([
   ["an express-validator error", '{"type":"field","value":"Jane Citizen","msg":"Invalid value","path":"displayName","location":"body"}', ["Jane"]],
@@ -19,6 +12,8 @@ test.each([
   ["a password in XML", "<password>hunter2</password>", ["hunter2"]],
   ["a name in XML", "<displayName>Jane Citizen</displayName>", ["Jane"]],
   ["a name in an XML tag with attributes", '<guestName lang="en">Jane Citizen</guestName>', ["Jane"]],
+  ["a password in XML over lines", "<password>\nhunter2\n</password>", ["hunter2"]],
+  ["a name in XML over lines", "<displayName>Jane\nCitizen\n</displayName>", ["Jane", "Citizen"]],
   ["HTML-escaped quotes", "&quot;displayName&quot;:&quot;Jane Citizen&quot;", ["Jane"]],
   ["HTML-escaped quotes by number", "&#34;displayName&#34;:&#34;Jane Citizen&#34;", ["Jane"]],
   ["JSON's escaped quotes", "{\\u0022displayName\\u0022:\\u0022Jane Citizen\\u0022}", ["Jane"]],
@@ -68,6 +63,9 @@ test.each([
   ["a verification link", "GET /verify/abcDEFghiJKLmnoPQRstuVWX 404", ["abcDEFghi"]],
   ["an email verification link", "GET /verify-email/abcDEFghiJKLmnoPQRstuVWX 404", ["abcDEFghi"]],
   ["an invite link", "GET /invite/abcDEFghiJKLmnoPQRstuVWX", ["abcDEFghi"]],
+  ["a game's share link", "GET /api/games/shared/0123456789abcdef0123456789abcdef", ["0123456789abcdef"]],
+  ["a game's share link to its results", "https://api.playcincin.com/api/games/shared/9f86d081884c7d659a2feaa0c55ad015/results", ["9f86d081"]],
+  ["a reset link by its short path", "/reset/abcdefghij0123456789XYZ", ["abcdefghij", "XYZ"]],
   ["a magic link", "GET /magic/abcDEFghiJKLmnoPQRstuVWX", ["abcDEFghi"]],
   ["a token in a path", "GET /token/abcDEFghiJKLmnoPQRstuVWX", ["abcDEFghi"]],
   ["a token holding a phone number's digits in a path", "GET /invite/abcDEF0123456789abcdef01", ["abcDEF", "abcdef01"]],
@@ -77,6 +75,13 @@ test.each([
 
 test("scrubbing keeps a short part of a path after a token's", () => {
   expect(scrub("GET /invite/accept 404")).toBe("GET /invite/accept 404");
+});
+
+test("object keys that become the same marker each keep their value", () => {
+  const { extra } = scrubEvent({ extra: { "jane@a.com": "first", "bob@b.com": "second", "[email]#2": "third" } });
+
+  expect(Object.values(extra).sort()).toEqual(["first", "second", "third"]);
+  expect(scrubEvent({ extra }).extra).toEqual(extra);
 });
 
 test("an object key that is an email address or a phone number becomes a marker", () => {

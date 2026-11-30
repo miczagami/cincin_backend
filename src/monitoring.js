@@ -37,6 +37,7 @@ function sentryOptions(env = process.env) {
     // cut far shorter once scrubbed (scrubString)
     maxValueLength: SDK_VALUE_LENGTH,
     beforeSend: scrubEvent,
+    beforeBreadcrumb: scrubBreadcrumb,
     integrations: [
       // The error handler reports faults itself (reportError), with the 4xx rule the API answers by
       Sentry.expressIntegration({ shouldHandleError: false }),
@@ -786,14 +787,14 @@ const CUT_MARGIN = 64;
  * (failedStrings), so scrubEvent can say so in the log.
  */
 let failedStrings = 0;
-function scrubString(text) {
+function scrubString(text, length = VALUE_LENGTH) {
   try {
     const wasCut = text.endsWith(CUT);
     const body = wasCut ? text.slice(0, -CUT.length) : text;
     const tooLong = body.length > SDK_VALUE_LENGTH;
     const scrubbed = tooLong ? scrubbedBeforeSplit(body.slice(0, SDK_VALUE_LENGTH)) : scrubText(body);
-    if (scrubbed.length <= VALUE_LENGTH && !tooLong) return wasCut ? scrubbed + CUT : scrubbed;
-    return scrubText(withoutSplitMarker(scrubbed.slice(0, VALUE_LENGTH - CUT_MARGIN))) + CUT;
+    if (scrubbed.length <= length && !tooLong) return wasCut ? scrubbed + CUT : scrubbed;
+    return scrubText(withoutSplitMarker(scrubbed.slice(0, length - CUT_MARGIN))) + CUT;
   } catch {
     failedStrings += 1;
     return FILTERED;
@@ -914,6 +915,19 @@ function scrubEvent(event) {
     console.warn(`[Sentry] scrubbing failed on ${failedStrings} of an event's strings, sent as ${FILTERED}`);
   }
   return scrubbed;
+}
+
+// How long the SDK lets a breadcrumb's message be: it cuts it there, and adds "...", as the breadcrumb
+// is added, after beforeBreadcrumb and long before beforeSend
+const BREADCRUMB_MESSAGE_LENGTH = 2048;
+/**
+ * A breadcrumb with its message scrubbed as it is added, and cut short of where the SDK cuts it, with
+ * room for CUT (scrubString), so the SDK's cut splits no shape; the event it goes with is scrubbed
+ * whole after.
+ */
+function scrubBreadcrumb(crumb) {
+  if (typeof crumb.message !== "string") return crumb;
+  return { ...crumb, message: scrubString(crumb.message, BREADCRUMB_MESSAGE_LENGTH - CUT.length) };
 }
 
 // ─── Reporting ───

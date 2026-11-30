@@ -2,6 +2,7 @@
  * A long value leaves the API cut short, and cut after it is scrubbed: a shape or value the cut
  * splits would no longer be one the scrubber knows, and would leave in part.
  */
+const Sentry = require("@sentry/node");
 const { scrubEvent, reportError, withReportDetail } = require("../src/monitoring");
 const { startRecordingSentry } = require("./recordingSentry");
 const { captureConsole } = require("./captureConsole");
@@ -139,6 +140,39 @@ describe.each(COMPRESSING)("after a run of %s", (_values, prefix) => {
     expect(value).not.toContain(part);
     expect(value.endsWith(CUT)).toBe(true);
   });
+});
+
+// The SDK cuts a breadcrumb's message to 2048 characters and "..." when it is added, long before the
+// event is scrubbed: it is scrubbed as it is added, and cut short of that, after scrubbing
+const BREADCRUMB_CUT_AT = 2048;
+test.each(SPLIT_SHAPES)("a breadcrumb's message with %s across where the SDK cuts it leaves nothing of itself", async (kind, shape, part) => {
+  Sentry.addBreadcrumb({ category: `app ${kind}`, message: across(BREADCRUMB_CUT_AT, shape) });
+  reportError(new Error(`after a breadcrumb with ${kind}`));
+
+  const [event] = await sentry.events();
+  const { message } = event.breadcrumbs.find((crumb) => crumb.category === `app ${kind}`);
+  expect(message).not.toContain(part);
+  expect(message.startsWith("x x x")).toBe(true);
+  expect(message.length).toBeLessThanOrEqual(BREADCRUMB_CUT_AT);
+  expect(message.endsWith(CUT)).toBe(true);
+});
+
+test("a breadcrumb whose message was cut short already stays within where the SDK cuts it", async () => {
+  Sentry.addBreadcrumb({ category: "app cut short", message: `${"x ".repeat(1022)}ab${CUT}` });
+  reportError(new Error("after a breadcrumb cut short"));
+
+  const [event] = await sentry.events();
+  const { message } = event.breadcrumbs.find((crumb) => crumb.category === "app cut short");
+  expect(message.length).toBeLessThanOrEqual(BREADCRUMB_CUT_AT);
+  expect(message.endsWith(CUT)).toBe(true);
+});
+
+test("a breadcrumb with no message is added with none", async () => {
+  Sentry.addBreadcrumb({ category: "app no message", data: { gameId: "game-1" } });
+  reportError(new Error("after a breadcrumb with no message"));
+
+  const [event] = await sentry.events();
+  expect(event.breadcrumbs.find((crumb) => crumb.category === "app no message")).not.toHaveProperty("message");
 });
 
 // Scrubbing fails on a string that holds `text`, as a crash in the scrubber would (the spy, to restore)

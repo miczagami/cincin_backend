@@ -334,6 +334,8 @@ test.each([
   ['password: "hunter2"', 'password: "[Filtered]"'],
   ["name='Jane Citizen'", "name='[Filtered]'"],
   ['{\\"password\\":\\"hunter2\\"', '{\\"password\\":\\"[Filtered]\\"'],
+  ['password: ""', 'password: "[Filtered]"'],
+  ["password: &quot;&quot;", "password: &quot;[Filtered]&quot;"],
 ])("scrubbing %s keeps its closing quote", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);

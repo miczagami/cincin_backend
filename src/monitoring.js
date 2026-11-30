@@ -320,33 +320,27 @@ const IBAN_IN_GROUPS = new RegExp(String.raw`(?<![A-Za-z])[A-Za-z]{2}\d{2}[ -]?[
 // An address's part before its "@" and its domain, as the email shape reads them
 const ADDRESS_LOCAL = String.raw`[A-Za-z0-9._%+-]+`;
 const ADDRESS_DOMAIN = String.raw`[A-Za-z0-9.-]+\.[A-Za-z]{2,}`;
+// More joined on to an address's domain, up to its last ".tld" ("jane@ex.com+bob@ex.org")
+const MORE_JOINED_ON = String.raw`(?:[A-Za-z0-9._%+@-]*\.[A-Za-z]{2,})?`;
 // An address, its "@" URL-encoded or not, and any more joined on to its domain (see TEXT_PATTERNS)
-const EMAIL = new RegExp(String.raw`(?<![A-Za-z0-9._%+-])${ADDRESS_LOCAL}(?:@|%40)${ADDRESS_DOMAIN}(?:[A-Za-z0-9._%+@-]*\.[A-Za-z]{2,})?`, "gi");
+const EMAIL = new RegExp(String.raw`(?<![A-Za-z0-9._%+-])${ADDRESS_LOCAL}(?:@|%40)${ADDRESS_DOMAIN}${MORE_JOINED_ON}`, "gi");
 // A URL's user and its ":" (see TEXT_PATTERNS), then its password, which ends at an "@" read one of
 // these ways: within so far, before the end of its host; within so far, before its host's query; in
-// compact JSON, before the double quote that ends its host; or however far, but for a host's port.
+// compact JSON, before the double quote that ends its host; or however far. A user can't be told
+// from a host, so digits after one are a password's too, not a port's: a host, a port and a path
+// read with the password are the accepted over-filter.
 // A sign a password holds far on: no space, "@" or double quote, and no "://"
 const URL_USER = String.raw`(?<=:\/\/)[^\s/@:]*:`;
 const FAR_SIGN = String.raw`(?:(?!:\/\/)[^\s@"])`;
 const PASSWORD_BEFORE_HOST_END = String.raw`\S{1,256}?(?=@[^\s/@]*(?:[\s/]|$))`;
 const PASSWORD_BEFORE_QUERY = String.raw`[^\s?#]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$))`;
 const PASSWORD_IN_JSON = String.raw`${FAR_SIGN}+(?=@[^\s/@"]*")`;
-// A host's port is digits, then a path whose segment after the first starts with an address, or a
-// query or a fragment whose value or segment does ("example.com:8443?next=jane@x.com",
-// "127.0.0.1:4194/<a long path>/jane@x.com"), or with the address's marker, as it is once the
-// address is gone. Digits and "/" or "#" before an "@" with no address there are a password's
-// ("u:12345/@db", "u:2024/(x)@db", "u:007#bond@db.example.com&a=...").
-const PORT_BEFORE_ADDRESS = String.raw`\d+(?:\/${FAR_SIGN}*\/|[?#]${FAR_SIGN}*[=&/])` +
-  String.raw`(?:${ADDRESS_LOCAL}@${ADDRESS_DOMAIN}|${markerPattern("email")})`;
-const PASSWORD_TO_AN_AT = String.raw`(?!${PORT_BEFORE_ADDRESS})${FAR_SIGN}+(?=@)`;
-// After what reads as a host, a name with a dot or localhost, a port is one before an address in
-// any part of its path or query, the first too, however near ("http://127.0.0.1:4194/a/b/jane@x.com",
-// "http://localhost:4194/jane@x.com"), so no reading of a password takes it; after a user, digits
-// and a short path are a password ("u:2024/x/y@db.example.com/x")
-const HOST_PORT_BEFORE_ADDRESS = String.raw`(?<=\/\/(?:[^\s/@:]*\.[^\s/@:]*|localhost):)\d+[/?#]${FAR_SIGN}*?(?<=[/=&])` +
-  String.raw`(?:${ADDRESS_LOCAL}@${ADDRESS_DOMAIN}|${markerPattern("email")})`;
-const URL_CREDENTIALS = new RegExp(String.raw`${URL_USER}(?!${HOST_PORT_BEFORE_ADDRESS})` +
-  String.raw`(?:${[PASSWORD_BEFORE_HOST_END, PASSWORD_BEFORE_QUERY, PASSWORD_IN_JSON, PASSWORD_TO_AN_AT].join("|")})`, "g");
+const PASSWORD_TO_AN_AT = String.raw`${FAR_SIGN}+(?=@)`;
+// A password read that ends in an address's part before its "@", after a "/", "?", "#", "=" or "&"
+// ("u:4194/a/jane@example.com/x"), ends at the address's domain, which goes with it
+const ADDRESS_DOMAIN_AFTER = String.raw`(?:(?<=[/?#=&]${ADDRESS_LOCAL})@${ADDRESS_DOMAIN}${MORE_JOINED_ON})?`;
+const URL_CREDENTIALS = new RegExp(String.raw`${URL_USER}` +
+  String.raw`(?:${[PASSWORD_BEFORE_HOST_END, PASSWORD_BEFORE_QUERY, PASSWORD_IN_JSON, PASSWORD_TO_AN_AT].join("|")})${ADDRESS_DOMAIN_AFTER}`, "g");
 const TEXT_PATTERNS = [
   // A private key or certificate, over lines, to its END line, or to the next BEGIN or the end of the
   // text if it has none: the loop stops before either, so each block is read once

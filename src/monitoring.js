@@ -389,12 +389,15 @@ const PASSWORD_TO_AN_AT = String.raw`\S{1,256}(?:@|(?<![/"])${markerPattern("ema
 const URL_CREDENTIALS = new RegExp(String.raw`(?:${URL_USER}(?:${PASSWORD_CHAR}*(?:@|${markerPattern("email")})|${PASSWORD_TO_AN_AT})` +
   String.raw`|${WORD_USER}${PASSWORD_TO_AN_AT})${HOST}`, "g");
 // What a link's credentials and host become: a host that is a sensitive key's word ("u:p@name Jane",
-// "u:p@password=hunter2") is no host, so it is left with its "@", its port too, for the key rules
-// (read from its last "@", and its name's last part apart, so a long name is read once)
-const linkCredentials = (credentials) => {
+// "u:p@password=hunter2"), a word as a key is written, numbered or not ("pin1", "secret_key"), is no
+// host, so it is left with its "@", its port too, for the key rules; but not one with a "." or "-" or
+// a digit and letters in it, as a host's name has ("auth-db", "token-service", "passwordZq9valueQ"), nor
+// one before a double quote ('password":"...'), which no key rule reads, where a marker before its
+// sign is a key (read from its last "@", so a long name is read once)
+const linkCredentials = (credentials, at, text) => {
   const host = /^@([\w.-]+)(?::\d+)?$/.exec(credentials.slice(credentials.lastIndexOf("@")));
-  const named = host && /[A-Za-z]/.test(host[1].slice(host[1].lastIndexOf(".") + 1));
-  return named && isSensitiveKey(host[1]) ? `${FILTERED}${host[0]}` : FILTERED;
+  const keyWord = host && /^[A-Za-z_]+\d*-*$/.test(host[1]) && text[at + credentials.length] !== '"';
+  return keyWord && isSensitiveKey(host[1]) ? `${FILTERED}${host[0]}` : FILTERED;
 };
 // A phone number (see TEXT_PATTERNS), which ends before a digit only where a UUID starts
 // ("202-555-0123" of "202-555-012312345678-1234-...")

@@ -259,7 +259,25 @@ test.each([
   ["http://u:p@pin:1234 failed", "http://[Filtered]@pin:[Filtered]"],
   ["http://u:p@dob 1990-05-14/a/", "http://[Filtered]@dob [Filtered]"],
   [":http://:@name '[;1990-05-14/a/", ":http://[Filtered]@name [Filtered]"],
+  // numbered, or before an arrow (review round 21)
+  ["http://u:p@password1=hunter2", "http://[Filtered]@password1=[Filtered]"],
+  ["http://u:p@password->hunter2", "http://[Filtered]@password->[Filtered]"],
+  ["http://u:p@secret_key is hunter2", "http://[Filtered]@secret_key is [Filtered]"],
+  // after a password with an "@" in it
+  ["http://u:p@ss@name Jane Citizen", "http://[Filtered]@name [Filtered]"],
 ])("scrubbing leaves a key's word after a link's @ for the key: %j", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+// but a host that only holds a key's word, or is followed by a double quote, is a host, taken with
+// the credentials (review round 21)
+test.each([
+  ["postgres://u:s3cret@auth-db:5432/app", "postgres://[Filtered]/app"],
+  ["postgres://u:s3cret@token-service/app", "postgres://[Filtered]/app"],
+  ["postgres://u:s3cret@password.example.com/app", "postgres://[Filtered]/app"],
+  ["postgres://u:p4ss@passwordZq9valueQ", "postgres://[Filtered]"],
+  ['https://u:p@password":"Zq9valueQ', 'https://[Filtered]":"[Filtered]'],
+])("scrubbing takes a host that is no key's word with a link's credentials: %j", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);
 });

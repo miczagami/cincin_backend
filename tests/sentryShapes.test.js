@@ -138,7 +138,9 @@ test.each([
 test.each(["127.0.0.1:4194", "127.0.0.1", "localhost:4194", "db:4194", "db.internal", "example.com:8443"].flatMap((host) => ["?", "#"].map((mark) => [host, mark])))(
   "scrubbing removes the credentials and an address after a %s and a %s", (host, mark) => {
     const text = `GET http://u:pw@${host}${mark}next=jane.citizen@example.com failed`;
-    expect(scrub(text)).toBe("GET http://[Filtered] failed");
+    const once = scrub(text);
+    expect(once).toBe("GET http://[Filtered] failed");
+    expect(scrub(once)).toBe(once);
   });
 test.each([
   ["a user's digits and a short path, an address far after it", `dsn=postgres://u:2024/admin/b@db.internal&a=${"x".repeat(260)}&to=ops@example.com`,

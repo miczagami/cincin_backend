@@ -382,6 +382,7 @@ function keysWritten(written, index) {
     keys: [...new Set([keyWords.join(""), ...words, ...lastParts, ...inBrackets])],
     whole: written,
     lastTwoWords: words.slice(-2).join(""),
+    pairs: words.slice(1).map((word, i) => words[i] + word),
   };
 }
 
@@ -491,9 +492,10 @@ const NAME_AFTER_KEY = /["'(A-Z][^\r\n]*/y;
 // A value in text is personal data whatever it is under ('"value": ...', as an express-validator
 // error holds the input it refused). Not under an object key: Sentry's own exception values are one.
 const TEXT_ONLY_KEYS = new Set(["value"]);
-const isSensitiveWritten = ({ keys, whole, lastTwoWords }) =>
+const isSensitiveWritten = ({ keys, whole, lastTwoWords, pairs }) =>
   TEXT_ONLY_KEYS.has(normaliseKey(whole)) || keys.some((key) => isSensitiveKey(key, { end: false, whole: false })) ||
-  isSensitiveKey(lastTwoWords, { held: false, whole: false }) || isSensitiveKey(whole, { held: false, end: false });
+  [lastTwoWords, ...pairs].some((key) => isSensitiveKey(key, { held: false, whole: false })) ||
+  isSensitiveKey(whole, { held: false, end: false });
 
 /**
  * Where the value after a sensitive key written in text is: { at, lineEnd }, where it starts and
@@ -518,7 +520,7 @@ function valueSpan(text, written, { noSeparator, writtenAt, keyEnd }) {
       { at: keyEnd, lineEnd: keyEnd };
   }
   // After a secret's word, its value is read first ("password 12345678: too common")
-  if (afterWord && holdsSecret(normaliseKey(words.at(-1)[0]))) return afterWord;
+  if (afterWord && isSecretWord(words, words.length - 1)) return afterWord;
   for (const reader of [numberAfter(written.lastTwoWords, written.whole), TIMESTAMP_AFTER_KEY, KEY_GOES_ON]) {
     const value = reader && read(reader, keyEnd);
     if (value) return value;
@@ -531,7 +533,7 @@ function valueSpan(text, written, { noSeparator, writtenAt, keyEnd }) {
 function wordValue(text, words, { writtenAt, keyEnd }, read) {
   for (let i = words.length - 1; i >= 0; i -= 1) {
     const k = normaliseKey(words[i][0]);
-    const secret = holdsSecret(k);
+    const secret = isSecretWord(words, i);
     if (!secret && !(holdsName(k) && !NOT_KEYS.has(singular(k)))) continue;
     if (i === words.length - 1) return read(secret ? SECRET_AFTER_KEY : NAME_AFTER_KEY, keyEnd);
     const next = words[i + 1][0];
@@ -548,6 +550,13 @@ function numberInKey(text, words, { writtenAt, keyEnd }) {
   const last = words.at(-1);
   if (!/^\d{1,4}$/.test(last[0]) || holdsName(normaliseKey(words.at(-2)[0]))) return null;
   return { at: writtenAt + last.index, from: keyEnd, lineEnd: lineEndOf(text, keyEnd) };
+}
+// Whether the key's word `i` is a secret's: by itself, or as a "key" or a "code" after another word
+// ("API key", "access key", "invite code"), but for the keys that only look like one ("primary key")
+function isSecretWord(words, i) {
+  const k = normaliseKey(words[i][0]);
+  if (holdsSecret(k)) return true;
+  return i > 0 && CODE_OR_KEY.test(singular(k)) && !NOT_KEYS.has(normaliseKey(words[i - 1][0] + k));
 }
 const lineEndOf = (text, at) => {
   TO_LINE_END.lastIndex = at;

@@ -93,6 +93,21 @@ test.each([
   expectGone(text, ["00:00"]);
 });
 
+// A key of two words, run together a secret's or one that ends in "key" or "code", has its value
+// straight after it too
+test.each([
+  ["API key abc123def", "abc123def"], ["secret key abc123def", "abc123def"], ["private key abc123def", "abc123def"],
+  ["access key AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"], ["Invalid API key sk-ant-api03-abcDEF123456ghiJKL", "abcDEF123456"],
+  ["invite code X7Y8Z9 rejected", "X7Y8Z9"],
+])("scrubbing removes the value straight after the key in %s", (text, value) => {
+  expectGone(text, [value]);
+});
+
+test.each(["error code E1234 returned", "primary key abc123 conflicts", "status code 500x seen"])(
+  "scrubbing keeps a value after a key of two words that only looks like one: %s", (text) => {
+    expect(scrub(text)).toBe(text);
+  });
+
 // After a secret's key, a word with a digit in it is the secret, whatever follows it
 test.each([
   ["Invalid password 12345678: too common", "12345678"], ["secret 9f8e7d6c: bad", "9f8e7d6c"]

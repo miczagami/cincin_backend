@@ -177,6 +177,7 @@ test.each([
   ["the value of a column Postgres found taken whose name holds a card number", "cvcKey (/4242424242424242)=(jane@x.com) already exists.", ["4242", "jane@"]],
   ["the value of a column Postgres found taken whose name is an address", "Key (jane@x.com)=(hunter2) already exists.", ["jane@", "hunter2"]],
   ["the value of a column Postgres found taken whose name is a phone number", "Key (0412345678)=(Jane Citizen) already exists.", ["0412345678", "Jane"]],
+  ["the value of a column Postgres found taken whose name is a code with digits glued on", "Key (code123456)=(Jane Citizen) already exists.", ["123456", "Jane"]],
   ["two rows Postgres failed on", "Failing row contains (u1, Jane).\nFailing row contains (u2,\nBob Smith).", ["Jane", "Bob"]],
   ["a row Postgres failed on with a value holding a closing bracket", "Failing row contains (u1, ':-)' Jane\nCitizen, x).", ["Citizen"]],
   ["a row Postgres failed on that the text cuts before it closes", "Failing row contains (u1, Jane\nCitizen", ["Citizen"]],

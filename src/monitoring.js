@@ -323,10 +323,12 @@ const TEXT_PATTERNS = [
   // The values Postgres found taken ("Key (email)=(jane@example.com) already exists."), to the end of
   // the line, when a column of them is a sensitive key, quoted or not ('Key ("userId", token)=(...)'),
   // read as the shapes the patterns after this one find in it leave it ("Key (jane@x.com)=" is
-  // "Key ([email])="), so a text scrubbed again reads it as it did
+  // "Key ([email])="), so a text scrubbed again reads it as it did; a column is sensitive with a value
+// gone from it too ("code123456" is "code[Filtered]")
   {
     pattern: TAKEN_KEY,
-    replacement: (key, open, columns, close) => (shaped(columns, AFTER_TAKEN_KEY).split(",").some((column) => isSensitiveKey(column.replace(/"/g, "")))
+    replacement: (key, open, columns, close) => (shaped(columns, AFTER_TAKEN_KEY).split(",").some((column) => isSensitiveKey(column.replace(/"/g, "")) ||
+      isSensitiveKey(column.replace(/"/g, "").replaceAll(FILTERED, "")))
       ? `${open}${columns}${close}${FILTERED}` : key),
   },
   // A Slack webhook's path, which posts to its channel

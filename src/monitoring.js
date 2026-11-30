@@ -605,8 +605,11 @@ const TIMESTAMP_AFTER_KEY = /(?:19|20)\d{2}-\d{2}-\d{2}(?:T|[ \t]+(?:at[ \t]+)?)
 // Words a secret's value can follow with nothing between them ("password hunter2", "token abc123")
 const holdsSecret = holdsOneOf(["token", "secret", "password", "passwd", "pwd", "passcode", "credential", "apikey", "jwt"],
   ["pass", "pw", "sid", "session"]);
-// Words after a secret's key that say what happened to it, not what it is ("token expired")
-const SAYS_WHAT_HAPPENED = String.raw`(?:expired|invalid|missing|required|revoked|rejected|refresh(?:ed)?|rotated|stored|registered|failed|mismatch|incorrect|` +
+// Words after a secret's key that say what happened to it, not what it is ("token expired"). Not
+// "refresh", "rotated", "stored", "registered" or "failed": a value is written after them as often
+// ("token rotated to ...", "password stored as ..."), so they go as a value's first word would
+// ("Token registered (android)" is "Token [Filtered]")
+const SAYS_WHAT_HAPPENED = String.raw`(?:expired|invalid|missing|required|revoked|rejected|refreshed|mismatch|incorrect|` +
   String.raw`changed|updated|verified|created|deleted|provided|accepted|generated|unavailable|malformed|length|policy|` +
   String.raw`strength|format)(?![\w-])`;
 // A secret's value with nothing between it and its key: a quote or a bracket, or a word with a digit
@@ -677,7 +680,7 @@ function wordValue(text, words, { writtenAt, keyEnd }, read) {
     const next = words[i + 1][0];
     // After a word that says what happened to a secret, the word after it is the value when it holds a
     // digit ("password expired hunter2xyz", "token invalid 123456"), and none when it doesn't ("token
-    // expired", "Token registered (android)")
+    // expired", "token invalid again")
     if (secret && HAPPENED_WORD.test(next)) {
       const after = words[i + 2];
       if (after && /\d/.test(after[0])) return { at: writtenAt + after.index, from: keyEnd, lineEnd: lineEndOf(text, keyEnd), inKey: true };

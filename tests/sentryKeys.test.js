@@ -264,10 +264,34 @@ test.each([
   expectGone(text, parts);
 });
 
+// A word that says a secret was refreshed, rotated, stored, registered or failed is read as the
+// secret's value, as any word of six letters or more is: what it says happened tells no value apart
+// from the words after it
+test.each([
+  ["a token whose refresh failed", "Token refresh failed abc123def456", ["abc123def456"]],
+  ["a token rotated to a value", "token rotated to abc123def456", ["abc123def456"]],
+  ["a token rotated to a new value", "token rotated, new value abc123def456", ["abc123def456"]],
+  ["a password stored", "password stored as hunter2", ["hunter2"]],
+  ["a token that failed", "token failed with abc123def456", ["abc123def456"]],
+  ["a password that failed a check", "password failed check hunter2", ["hunter2"]],
+  ["a password that failed a check, with a sign", "password failed check Hunter2!", ["Hunter2"]],
+  ["a token refreshed", "token refresh for abc123def456", ["abc123def456"]],
+  ["a token refreshed with a value", "token refresh with abc123def456", ["abc123def456"]],
+  ["a token stored in a cache", "token stored in cache abc123def456", ["abc123def456"]],
+  ["a secret rotated", "secret rotated by ops abc123def456", ["abc123def456"]],
+  ["a secret stored", "secret stored in vault s3cr3t99", ["s3cr3t99"]],
+  ["a password registered", "password registered as hunter22", ["hunter22"]],
+  ["a token that failed validation", "token failed validation abc123def456", ["abc123def456"]],
+  ["a refresh token that failed", "Refresh token failed verification 9f8e7d6c5b4a3", ["9f8e7d6c5b4a3"]],
+  ["a token rotated to letters", "token rotated abcdefghijkl", ["abcdefghijkl"]],
+  ["a password stored as letters", "password stored correcthorse", ["correcthorse"]],
+])("scrubbing removes %s", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
 test.each([
   "token expired", "password reset failed", "name taken", "Token refreshed for user-7f3a", "Invalid password length",
-  "the name of the game", "Token registered (android)", "token stored", "token rotated", "password failed", "token refresh",
-  "token expired ... retry",
+  "the name of the game", "token expired ... retry",
 ])("scrubbing keeps %s", (text) => {
   expect(scrub(text)).toBe(text);
 });

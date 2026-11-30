@@ -182,6 +182,11 @@ test.each([
   ["a UUID's groups of digits", "3af51700-0412-4123-8123-ab12cd34ef56"],
   ["a UUID's last group of digits", "3af51700-ab12-4c34-8d56-041234567890"],
   ["a hash ending in a phone number's digits, before a UUID", "Hash deadbeefdeadbeef0412345678 3af51700-0412-4123-8123-ab12cd34ef56"],
+  // QA round 19: a part of a phone number before a UUID is none of its own, the UUID's digits after it
+  // no phone number's, so both stay
+  ["a country code and a digit before a UUID", "game +61 2 89120023-7758-433e-9e28-5d0b2e89ab53 ended"],
+  ["an area code and four digits before a UUID", "game (02) 9876 89120023-7758-433e-9e28-5d0b2e89ab53 ended"],
+  ["an area code alone before a UUID", "game (02) 12345678-1234-4123-8123-123456789abc ended"],
 ])("scrubbing keeps %s", (_kind, text) => {
   expect(scrub(text)).toBe(text);
 });
@@ -191,6 +196,8 @@ test.each([
 test.each([
   ["SMS to 0412345678 3af51700-0412-4123-8123-ab12cd34ef56", "SMS to [phone] [Filtered]"],
   ["SMS to +61 412 345 678 8c433548-0412-4123-8123-ab12cd34ef56", "SMS to [phone] [Filtered]"],
+  // glued on to it: the number ends where the UUID starts, which stays whole
+  ["SMS to 202-555-012312345678-1234-4123-8123-123456789012", "SMS to [phone]12345678-1234-4123-8123-123456789012"],
 ])("scrubbing removes a phone number before a UUID: %s", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);

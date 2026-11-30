@@ -330,6 +330,7 @@ test.each([
   // any shape's marker is a key of its own: alone before a sign, or in brackets or quotes before a
   // parting word too
   ["a password after a date in angle brackets", "<1990-05-14>: hunter2", ["hunter2"]],
+  ["a password after an email in escaped quotes", '\\"jane@example.com\\": hunter2', ["hunter2"]],
   ["a name after a quoted Stripe customer, after plain words", "Mail to 'cus_abcdefgh123': Jane Citizen", ["Jane", "Citizen"]],
   ["a name after a date's marker", "[date]: Jane Citizen", ["Jane", "Citizen"]],
   ["a name after a Stripe customer's marker", "x [stripe id] = Jane Citizen", ["Jane", "Citizen"]],
@@ -337,6 +338,7 @@ test.each([
   ["a name after a date in brackets, before a parting word", "Mail to (1990-05-14) is Jane Citizen", ["Jane", "Citizen"]],
   ["a name after a date in spaced brackets, before a parting word", "( 1990-05-14 ) is Jane Citizen", ["Jane", "Citizen"]],
   ["a password after a date in spaced square brackets, before a parting word", "[ 1990-05-14 ] was hunter2", ["hunter2"]],
+  ["a password after a date opened in a brace, before a parting word", "{1990-05-14 is hunter2", ["hunter2"]],
   // a date in brackets after a key, before a dash, a "#", a bar or a tilde
   ...["\u2014", "#", "|", "~"].map((sign) => [`a PIN after a date in brackets, before a spaced ${sign}`, `pin (1990-05-14) ${sign} hunter2`, ["hunter2"]]),
   ["a PIN after a date in brackets, before a #", "pin (1990-05-14)# hunter2", ["hunter2"]],
@@ -357,9 +359,31 @@ test.each([
   ["pin 1234\n\n#1234 issue", "pin [Filtered]\n\n#1234 issue"],
   ["pin 1234 \n%253A next", "pin [Filtered]\n%253A next"],
   ["[Filtered]\n#3", "[Filtered]\n#3"],
+  // after a shape's marker too, spaced on either line or not
+  ["(1990-05-14) \n # hunter2", "([date]) \n # hunter2"],
+  ["1990-05-14\n%253A hunter2", "[date]\n%253A hunter2"],
 ])("scrubbing leaves a next line that starts with a # or an encoded sign: %j", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
+// A marker closed by a bracket then a quote is a key of the key's, so only its value goes
+test("scrubbing keeps an email's marker in angle brackets and quotes after a key, and removes the value after it", () => {
+  expect(scrub('password "<jane@example.com>": hunter2')).toBe('password "<[email]>": [Filtered]');
+});
+
+// Any other sign on the next line still parts a shape or its marker from its value there
+test.each([
+  ["pin (1990-05-14)\n: 4321", ["4321"]],
+  ["password for (1990-05-14)\n= hunter2", ["hunter2"]],
+  ["1990-05-14\n: hunter2", ["hunter2"]],
+  ["(jane@x.com)\r\n= Jane Citizen", ["Jane", "Citizen"]],
+  ["[date]\n= hunter2", ["hunter2"]],
+  ["1990-05-14\n=> hunter2", ["hunter2"]],
+  ["(1990-05-14)\n-> hunter2", ["hunter2"]],
+  ["1990-05-14\n%3Ahunter2", ["hunter2"]],
+])("scrubbing removes the value after a sign on the line after a shape: %j", (text, parts) => {
+  expectGone(text, parts);
 });
 
 // A code written straight on to its key, or before the words that say what it is

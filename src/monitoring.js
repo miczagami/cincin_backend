@@ -276,12 +276,21 @@ const ibanInId = inRunOf(({ run, before, after }) => isCuid(run, before) || (HEX
 // ("3af51700-0412-4123-..."). A shape that runs into a UUID from before it ("0412345678 3af51700-...")
 // is read up to the UUID's start, its signs there left as they are, and that part checked against
 // the ID rule in the text up to the UUID, so it is in an ID only as it would be with no UUID after
-// it; the UUID is left as it is.
+// it; the UUID is left as it is. With `shape`, that part goes only when it is a whole shape of its
+// own, as `shape` reads it there ("+61 2 89120023-..." is no phone number: the UUID's digits made it one).
 // `marker`: what a shape found anywhere else becomes, or a function of it.
 const UUID = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/g;
 const UUID_LENGTH = 36;
-const outsideUuidsAnd = (inId) => (marker) => {
+const outsideUuidsAnd = (inId) => (marker, shape) => {
   const mark = (match) => (typeof marker === "function" ? marker(match) : marker);
+  // The shape read from the part's start within it: as the part starts a match and ends at a digit,
+  // a shape found there reads it whole
+  const shapeAt = shape && new RegExp(shape.source, `${shape.flags.replace("g", "")}y`);
+  const isWhole = (before, at, text) => {
+    if (!shapeAt) return true;
+    shapeAt.lastIndex = at;
+    return shapeAt.test(text.slice(0, at + before.length));
+  };
   return (match, ...rest) => {
     const [at, text] = rest.slice(-2);
     if (inId(match, at, text)) return match;
@@ -291,7 +300,7 @@ const outsideUuidsAnd = (inId) => (marker) => {
       const uuidAt = from + uuid.index;
       if (uuidAt < at + match.length && at < uuidAt + uuid[0].length) {
         const before = uuidAt > at ? match.slice(0, uuidAt - at).replace(/[^A-Za-z0-9]+$/, "") : "";
-        return before && !inId(before, at, text.slice(0, uuidAt)) ? mark(before) + match.slice(before.length) : match;
+        return before && isWhole(before, at, text) && !inId(before, at, text.slice(0, uuidAt)) ? mark(before) + match.slice(before.length) : match;
       }
     }
     return mark(match);
@@ -335,24 +344,63 @@ const ADDRESS_DOMAIN = String.raw`[A-Za-z0-9.-]+\.[A-Za-z]{2,}`;
 const MORE_JOINED_ON = String.raw`(?:[A-Za-z0-9._%+@-]*\.[A-Za-z]{2,})?`;
 // An address, its "@" URL-encoded or not, and any more joined on to its domain (see TEXT_PATTERNS)
 const EMAIL = new RegExp(String.raw`(?<![A-Za-z0-9._%+-])${ADDRESS_LOCAL}(?:@|%40)${ADDRESS_DOMAIN}${MORE_JOINED_ON}`, "gi");
+// A word that parts a key from its value ("pin was 1234", "phone is 0412") is not a key's word, nor
+// is a word that starts like an IBAN ("DE89"), a value
+// ("Names are ...", "Display name set to ..."), in any case ("IS", "SET TO")
+const inAnyCase = (word) => word.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`);
+const PARTING_WORD = String.raw`(?:${["is", "was", "on", "are", "were"].map(inAnyCase).join("|")}|` +
+  String.raw`(?:${["set", "changed", "updated"].map(inAnyCase).join("|")})[ \t]+${inAnyCase("to")})(?![\w-])`;
+// The signs that part a key from its value: ":", "=" (URL-encoded too: "name%3DJane"), "=>", "->" or
+// a fullwidth colon
+const SEPARATOR_SIGN = String.raw`=>|->|[:=\uff1a]|%3[AaDd]`;
+// A dash, a bar or a tilde between spaces ("name — Jane")
+const SPACED_DASH = String.raw`[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t])`;
 // A URL's user and its ":" (see TEXT_PATTERNS), then its password, which ends at an "@" read one of
 // these ways: within so far, before the end of its host; within so far, before its host's query; in
 // compact JSON, before the double quote that ends its host; or however far. A user can't be told
 // from a host, so digits after one are a password's too, not a port's: a host, a port and a path
-// read with the password are the accepted over-filter.
+// read with the password, or after it in its run, are the accepted over-filter.
 // A sign a password holds far on: no space, "@" or double quote, and no "://"
 const URL_USER = String.raw`(?<=:\/\/)[^\s/@:]*:`;
 const FAR_SIGN = String.raw`(?:(?!:\/\/)[^\s@"])`;
-const PASSWORD_BEFORE_HOST_END = String.raw`\S{1,256}?(?=@[^\s/@]*(?:[\s/]|$))`;
-const PASSWORD_BEFORE_QUERY = String.raw`[^\s?#]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$))`;
+// No password is read across a double quote, which ends a link in compact JSON (an "@" in a later
+// field is no link's)
+const PASSWORD_BEFORE_HOST_END = String.raw`[^\s"]{1,256}?(?=@[^\s/@]*(?:[\s/]|$))`;
+const PASSWORD_BEFORE_QUERY = String.raw`[^\s?#"]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$))`;
 const PASSWORD_IN_JSON = String.raw`${FAR_SIGN}+(?=@[^\s/@"]*")`;
 const PASSWORD_TO_AN_AT = String.raw`${FAR_SIGN}+(?=@)`;
-// A password read that ends in an address's part before its "@", after a "/", "?", "#", "=" or "&"
-// ("u:4194/a/jane@example.com/x"), or in one joined on to another address there
-// ("u:4194/a/jane@ex.com+bob@ex.org"), ends at the address's domain, which goes with it
-const ADDRESS_DOMAIN_AFTER = String.raw`(?:(?<=[/?#=&][A-Za-z0-9._%+@-]+)@${ADDRESS_DOMAIN}${MORE_JOINED_ON})?`;
+// A quote: ", ' or `, or one escaped with a backslash, as JSON inside a string writes it, or by HTML
+// ("&quot;"), JSON's "\u0022" or a URL ("%22")
+const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
+// After a password, the rest of its run goes with it: its host, port and path, and an address glued
+// on to them after any sign ("u:pw@127.0.0.1:4194,jane@ex.com"), the accepted over-filter, up to a
+// space, a quote or a closing bracket, so a closing quote in JSON and what is after it stay
+// A number in groups glued on to its end goes whole with it, its closing bracket too ("x(02) 9876 5432",
+// "x+61 412 345 678"), so no group of it is left after the run.
+// A key in the run keeps its value from it, so when the run holds a sign that parts a key from its
+// value (a ":" that starts no port: KEY_SIGN_IN_RUN), or a parting word, a sign or a spaced dash
+// follows it, or a parting word ends it after a "-" or "_" ("?password-is hunter2"), the rest of the
+// line goes with it, and the next line with text when the sign ends the line ("?password:\nhunter2"),
+// not across a double quote, so the next field of compact JSON stays
+const RUN_CHAR = String.raw`(?:(?!${QUOTE})[^\s>)\]])`;
+const KEY_SIGN_IN_RUN = String.raw`=|:(?!\d)|%3[AaDd]`;
+const RUN_TO_LINE_END = String.raw`(?:(?!\\?")[^\r\n])*`;
+const NEXT_LINE_AFTER_SIGN = String.raw`(?:(?<=(?:[=:]|%3[AaDd])[ \t]*)(?:\r\n|\r|\n)\s*${RUN_TO_LINE_END})?`;
+const RUN_AFTER_PASSWORD = String.raw`(?:(?:(?!${KEY_SIGN_IN_RUN})${RUN_CHAR})*(?:${KEY_SIGN_IN_RUN})${RUN_TO_LINE_END}${NEXT_LINE_AFTER_SIGN}|` +
+  String.raw`${RUN_CHAR}*(?:(?=[ \t]+(?:${PARTING_WORD}|${SEPARATOR_SIGN})|${SPACED_DASH})|(?<=[-_]${PARTING_WORD}))${RUN_TO_LINE_END}|` +
+  String.raw`${RUN_CHAR}*(?:(?<=\d)\)?(?:${CARD_GAP}{1,2}\d+)+)?)`;
 const URL_CREDENTIALS = new RegExp(String.raw`${URL_USER}` +
-  String.raw`(?:${[PASSWORD_BEFORE_HOST_END, PASSWORD_BEFORE_QUERY, PASSWORD_IN_JSON, PASSWORD_TO_AN_AT].join("|")})${ADDRESS_DOMAIN_AFTER}`, "g");
+  String.raw`(?:${[PASSWORD_BEFORE_HOST_END, PASSWORD_BEFORE_QUERY, PASSWORD_IN_JSON, PASSWORD_TO_AN_AT].join("|")})${RUN_AFTER_PASSWORD}`, "g");
+// A phone number (see TEXT_PATTERNS), which ends before a digit only where a UUID starts
+// ("202-555-0123" of "202-555-012312345678-1234-...")
+const PHONE_NUMBER_END = String.raw`(?:(?!\d)|(?=${UUID.source}))`;
+const PHONE_NUMBER = new RegExp([
+  String.raw`(?:(?<!\+)\+|\(\+)\d{1,3}\)?(?:${PHONE_GAP}(?:\(\d{1,4}\)|\d)){7,13}${PHONE_NUMBER_END}`,
+  String.raw`(?<![\d+])0(?:${PHONE_GAP}\d){8,12}${PHONE_NUMBER_END}`,
+  String.raw`\((?:0\d{1,3}|[2-9]\d{2})\)(?:${PHONE_GAP}\d){7,12}${PHONE_NUMBER_END}`,
+  String.raw`(?<![\d+.])(?:(?:61|64|44)\d{8,13}|1\d{10})${PHONE_NUMBER_END}`,
+  String.raw`(?<![\d+.])(?:1[ .-])?[2-9]\d{2}([ .-]?)\d{3}\1\d{4}${PHONE_NUMBER_END}`,
+].join("|"), "g");
 const TEXT_PATTERNS = [
   // A private key or certificate, over lines, to its END line, or to the next BEGIN or the end of the
   // text if it has none: the loop stops before either, so each block is read once
@@ -377,7 +425,8 @@ const TEXT_PATTERNS = [
   // A Slack webhook's path, which posts to its channel
   { pattern: /(hooks\.slack\.com\/services\/)[\w/-]+/gi, replacement: `$1${MARKERS.token}` },
   // The user and password in a URL ("postgresql://cincin:s3cret@db"), before the host: up to the "@"
-  // that has no other between it and the end of the host (a space, a "/" or the end), as a password
+  // that has no other between it and the end of the host (a space, a "/" or the end), and never
+  // across a double quote, as a password
   // can hold an "@", a "/", a "?" or a "#" ("p@ss/w0rd", "p@ss?w0rd"), and at most so far. An address
   // in the query after a path ("/x?owner=ops@example.com") is no host; one straight after the host
   // ("@redis?client=ops@example.com") is read as it, and the host goes with the password. With no
@@ -391,6 +440,7 @@ const TEXT_PATTERNS = [
   // address is in (PORT_BEFORE_ADDRESS: "http://127.0.0.1:4194/<a long path>/jane@x.com"), which goes
   // whole, so a host's port is none
   // ('"https://example.com:8443","b":"ops@x.com"'), and no "://", so no two URLs' are read alike.
+  // The rest of the run after the password goes with it (RUN_AFTER_PASSWORD), the host too.
   { pattern: URL_CREDENTIALS, replacement: FILTERED },
   // The lookbehind starts a match only where an address can start, so a long run of word
   // characters is read once, not once from every position in it. It reads the text as it was,
@@ -456,13 +506,7 @@ const TEXT_PATTERNS = [
   // a "1-" or not ("202-555-0123", "2025550123"). Digits can be apart by a PHONE_GAP. A number
   // never starts inside a run of digits, so each digit starts one at most once, and is not read in an
   // ID (outsideIds).
-  { pattern: new RegExp([
-    String.raw`(?:(?<!\+)\+|\(\+)\d{1,3}\)?(?:${PHONE_GAP}(?:\(\d{1,4}\)|\d)){7,13}(?!\d)`,
-    String.raw`(?<![\d+])0(?:${PHONE_GAP}\d){8,12}(?!\d)`,
-    String.raw`\((?:0\d{1,3}|[2-9]\d{2})\)(?:${PHONE_GAP}\d){7,12}(?!\d)`,
-    String.raw`(?<![\d+.])(?:(?:61|64|44)\d{8,13}|1\d{10})(?!\d)`,
-    String.raw`(?<![\d+.])(?:1[ .-])?[2-9]\d{2}([ .-]?)\d{3}\1\d{4}(?!\d)`,
-  ].join("|"), "g"), replacement: outsideIds(MARKERS.phone), shape: "phone" },
+  { pattern: PHONE_NUMBER, replacement: outsideIds(MARKERS.phone, PHONE_NUMBER), shape: "phone" },
   // What a sentence names ("Guest named Jane Citizen ..."), and an account number after "A/C", to the
   // end of the line, after no letter, but after a digit ("678A/C ...")
   { pattern: /(?<![A-Za-z_])([Nn]amed[ \t]+)\S[^\r\n]*/g, replacement: `$1${FILTERED}` },
@@ -493,12 +537,6 @@ const AFTER_TAKEN_KEY = TEXT_PATTERNS.slice(TEXT_PATTERNS.findIndex(({ pattern }
 // quoted key is read only from its quote. A number can
 // also follow a phone, card or bank number key straight after a space ("account number 12 3456").
 const KEY_WORD = String.raw`\w[\w-]*`;
-// A word that parts a key from its value ("pin was 1234", "phone is 0412") is not a key's word, nor
-// is a word that starts like an IBAN ("DE89"), a value
-// ("Names are ...", "Display name set to ..."), in any case ("IS", "SET TO")
-const inAnyCase = (word) => word.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`);
-const PARTING_WORD = String.raw`(?:${["is", "was", "on", "are", "were"].map(inAnyCase).join("|")}|` +
-  String.raw`(?:${["set", "changed", "updated"].map(inAnyCase).join("|")})[ \t]+${inAnyCase("to")})(?![\w-])`;
 // A word of a key, or words in brackets ("Password (old)", "Key (email, display_name)"), or a number
 // that a separator follows ("Name #2:", "Guest name 2:"; after a key not a name's it is the value:
 // numberInKey), else a number after a key is its value
@@ -509,22 +547,20 @@ const NEXT_QUOTED_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2})[A-Za-z_][\w-]*
 // in three brackets or quotes at most around those ("(([email]))", "<([date])>", '"([card])"',
 // "((([email])))"), each spaced from the next or not, by a few spaces or tabs at most ("( [card] )",
 // "< ( [date] ) >")
+// Its brackets and quotes are plain ones, an encoded quote opening none, so none closes one either
 const MARKER_OPENER = String.raw`[<(["'\`]`;
+const MARKER_CLOSER = String.raw`[>)\]"'\`]`;
+const MARKER_NESTING = 3;
 const MARKER_SPACING_LENGTH = 4;
 const MARKER_SPACING = String.raw`[ \t]{0,${MARKER_SPACING_LENGTH}}`;
-const MARKER_IN_QUOTES = String.raw`(?:${MARKER_OPENER}${MARKER_SPACING}){0,3}["'\`]?(?:${markerPattern(...Object.keys(MARKERS))})["'\`]?` +
-  String.raw`(?:${MARKER_SPACING}[>)\]"'\`]){0,3}`;
-// The signs that part a key from its value: ":", "=" (URL-encoded too: "name%3DJane"), "=>", "->" or
-// a fullwidth colon
-const SEPARATOR_SIGN = String.raw`=>|->|[:=\uff1a]|%3[AaDd]`;
+const MARKER_IN_QUOTES = String.raw`(?:${MARKER_OPENER}${MARKER_SPACING}){0,${MARKER_NESTING}}["'\`]?(?:${markerPattern(...Object.keys(MARKERS))})["'\`]?` +
+  String.raw`(?:${MARKER_SPACING}${MARKER_CLOSER}){0,${MARKER_NESTING}}`;
 // A shape gone between a key and a parting word or a sign is no key of its own, quoted, in brackets or
 // not: the key reads past it ("password for jane@example.com is ...", "password for
 // <jane@example.com> is ...", "password for (1990-05-14): ...")
 const MARKED_SEPARATOR = String.raw`[ \t]*(?:${SEPARATOR_SIGN})`;
 // A "#" ("Acc#1234") or a sign URL-encoded twice ("name%253DJane")
 const HASH_OR_TWICE_ENCODED = String.raw`#|%253[AaDd]`;
-// A dash, a bar or a tilde between spaces ("name — Jane")
-const SPACED_DASH = String.raw`[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t])`;
 // What can part a shape's marker from the value after it: a sign, a "#" or a sign URL-encoded twice,
 // or a spaced dash ("pin ([date]) — 1234")
 const AFTER_MARKER = String.raw`(?:${MARKED_SEPARATOR}|[ \t]*(?:${HASH_OR_TWICE_ENCODED})|${SPACED_DASH})`;
@@ -548,15 +584,13 @@ const QUOTED_INDEX = String.raw`(?:${IN_BRACKETS}|\.[\w-]+)*`;
 // How a number after a key with no separator starts (numberAfter), or a phone, card or IBAN number or
 // a date already gone by its shape, or a value already filtered, so a text scrubbed again reads as it did
 const NUMBER_STARTS = String.raw`[+(]?\d|[A-Za-z]{2}\d{2}|${markerPattern("phone", "iban", "card", "date", "filtered")}`;
-// A quote: ", ' or `, or one escaped with a backslash, as JSON inside a string writes it, or by HTML
-// ("&quot;"), JSON's "\u0022" or a URL ("%22")
-const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // The value's opening quote is not read with the key, so a quoted key straight after a key that
 // isn't sensitive ('Unknown arg: "name": ...') is read from its own quote. A key in brackets can be
 // quoted too, as a shape's marker is where the shape was ('"jane@example.com": ...' is '"[email]": ...')
-// What closes a key in brackets, as MARKER_IN_QUOTES's closers do a marker: brackets or quotes, three
-// at most, each spaced from the one before or not ("[date]  ): ...", '[email])": ...', '[date] ": ...')
-const KEY_CLOSERS = String.raw`(?:${MARKER_SPACING}(?:${QUOTE}|[>)\]])){0,3}`;
+// What closes a key in brackets, as MARKER_IN_QUOTES's closers do a marker: brackets or quotes, as
+// many at most, each spaced from the one before or not ("[date]  ): ...", '[email])": ...', '[date] ": ...'),
+// a quote escaped or encoded too, as QUOTE reads one, as a key's quotes can be
+const KEY_CLOSERS = String.raw`(?:${MARKER_SPACING}(?:${QUOTE}|${MARKER_CLOSER})){0,${MARKER_NESTING}}`;
 const KEY_IN_TEXT = new RegExp(
   String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_QUOTED_WORD})*)(${QUOTED_INDEX})\1|[[(]-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})[\])]${KEY_CLOSERS}|` +
   String.raw`(?:(?<=%[\dA-Fa-f]{2})|(?<![\w%-]))(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +
@@ -815,19 +849,22 @@ const MARKER_BEFORE_SEPARATOR = new RegExp(
 // in brackets or quotes, spaced or not, before a parting word too ("<[date]> is ...", "( [date] ) is
 // ...", "'[stripe id]': ..."), so a value after a shape goes ("<1990-05-14>: hunter2"); one alone
 // before a parting word is no key ("[date] was retried") but after a key's word, one only as the whole
-// of a key too ("Mail to [date] is ..."), nor one whose sign is on a next line ("[Filtered]\n#3")
+// of a key too ("Mail to [date] is ..."), nor one with a "#" or a sign URL-encoded twice on a next line
+// ("[Filtered]\n#3", as such a line starts a line of its own), but one with any other sign there is
+// ("[date]\n= hunter2")
 const MARKER_NAMES = new Set(Object.values(MARKERS));
+const HASH_ON_NEXT_LINE = new RegExp(String.raw`[\r\n][ \t\r\n]*(?:${HASH_OR_TWICE_ENCODED})`);
 const HAS_PARTING_WORD = new RegExp(PARTING_WORD);
-// A bracket or quote a marker is opened in, spaced from it as MARKER_IN_QUOTES reads it, read back
-// that far at most
-const OPENED_BEFORE = new RegExp(String.raw`${MARKER_OPENER}${MARKER_SPACING}$`);
+// A bracket or quote a marker is opened in, spaced from it as MARKER_IN_QUOTES reads it, or a brace
+// ("{1990-05-14 is ..."), read back that far at most
+const OPENED_BEFORE = new RegExp(String.raw`(?:${MARKER_OPENER}|\{)${MARKER_SPACING}$`);
 const OPENED_LENGTH = 1 + MARKER_SPACING_LENGTH;
 // The word before a marker, from its first letter ("from" of "2from"), read back a fixed way at most
 const WORD_BEFORE = /([A-Za-z][\w-]*)[ \t]+$/;
 const WORD_BEFORE_LENGTH = 64;
 function isMarkerKey(text, keyAt, match, keyInBrackets) {
   const marker = `[${keyInBrackets}]`;
-  if (!MARKER_NAMES.has(marker) || !match.startsWith(marker) || /[\r\n]/.test(match.slice(marker.length))) return false;
+  if (!MARKER_NAMES.has(marker) || !match.startsWith(marker) || HASH_ON_NEXT_LINE.test(match.slice(marker.length))) return false;
   if (OPENED_BEFORE.test(text.slice(Math.max(0, keyAt - OPENED_LENGTH), keyAt)) || !HAS_PARTING_WORD.test(match.slice(marker.length))) return true;
   const wordBefore = text.slice(Math.max(0, keyAt - WORD_BEFORE_LENGTH), keyAt).match(WORD_BEFORE)?.[1];
   return wordBefore !== undefined && isSensitiveKey(wordBefore);

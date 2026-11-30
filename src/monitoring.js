@@ -378,10 +378,11 @@ const CLOSING_QUOTE = String.raw`"(?=[,:}\]])`;
 // see WORD_USER). A user that ends in a shape's marker ("ftp://[email]:...") is none: the marker is a
 // key before its ":", whose value goes to the end of its line
 const URL_USER = String.raw`(?<=:\/\/)(?:(?!${CLOSING_QUOTE})[^\s/@:])*(?<!${markerPattern(...Object.keys(MARKERS))})"?:(?!\/\/)`;
-// A user before a "://" that is a word, as a scheme is, whose password starts with "//"
-// ("u://hunter2@db"): it runs as a password with no "@" before its run ends does
+// A user before a "://", whose password starts with "//" ("u://hunter2@db", "admin[1]://s3kr1t@db"),
+// as any link's user, but for one with a shape's marker in it, as a link before it left
+// ("http://[Filtered],ftp://jane@host"): it runs as a password with no "@" before its run ends does
 // (PASSWORD_TO_AN_AT), so a second link's user ("http://http://[email]:...") is still a key
-const WORD_USER = String.raw`(?<=:\/\/)[\w.-]*:`;
+const WORD_USER = String.raw`(?<=:\/\/)(?:(?!${CLOSING_QUOTE}|${markerPattern(...Object.keys(MARKERS))})[^\s/@:])*"?:`;
 const PASSWORD_CHAR = String.raw`(?:(?!:\/\/|${CLOSING_QUOTE})\S)`;
 const HOST = String.raw`(?:\d{1,3}(?:\.\d{1,3}){3}|\[[\dA-Fa-f:.]*\]|[\w.-]*[A-Za-z][\w-]*)?(?::\d+)?`;
 const PASSWORD_TO_AN_AT = String.raw`\S{1,256}(?:@|(?<![/"])${markerPattern("email")})[^\r\n]*`;

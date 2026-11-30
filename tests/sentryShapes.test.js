@@ -220,6 +220,13 @@ test.each([
   ["redis://://s3cret@cache", "redis://[Filtered]"],
   ["postgres://app.user-1://hunter2@db/x", "postgres://[Filtered]"],
   ["postgres://u://p$ss@db.example.com/x", "postgres://[Filtered]"],
+  // after a user with a bracket, a double quote or a sign in it, as any link's user (review round 21)
+  ["postgres://admin[1]://s3kr1t@db/x", "postgres://[Filtered]"],
+  ['postgres://"admin"://s3kr1t@db/x', "postgres://[Filtered]"],
+  ['postgres://a"b://s3kr1t@db/x', "postgres://[Filtered]"],
+  ["postgres://admin]://s3kr1t@db/x", "postgres://[Filtered]"],
+  ["postgres://u%40x://s3kr1t@db/x", "postgres://[Filtered]"],
+  ["postgres://u+x://s3kr1t@db/x", "postgres://[Filtered]"],
 ])("scrubbing reads a link's password across a closing quote or a \"://\" to an @ after it: %j", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);

@@ -394,13 +394,40 @@ const URL_CREDENTIALS = new RegExp(String.raw`(?:${URL_USER}(?:${PASSWORD_CHAR}*
 // not one with a "." in it, a "-" before more of it, or a digit and letters, as a host's name has
 // ("auth-db", "token-service", "passwordZq9valueQ"), nor one before a quote of any form
 // ('password":"...', "password&quot;:..."), which no key rule reads, where a marker before its sign
-// is a key (read from its last "@", so a long name is read once)
-const KEY_WORD_HOST = /^@([A-Za-z_]+\d*-*)(?::\d+)?$/;
+// is a key (read from its last "@", so a long name is read once). Its last word is a key's word whole
+// ("guestName", "api_key"): one that only starts with a key's word has a value glued on to it
+// ("passwordhunter2", "pinJane"), which goes, its key's word left for the key ("password[Filtered]")
+const KEY_WORD_HOST = /^@(([A-Za-z_]+)\d*-*)(?::\d+)?$/;
+// A key's words: apart by "_", or a capital after a small letter ("guestName", "api_key")
+const KEY_WORD_BREAK = /_|(?<=[a-z])(?=[A-Z])/;
+// A key's word that is a key whole, plural or not ("name", "PASSWORDS", the "key" of "api_key")
+const WHOLE_KEY_WORDS = new Set([...SENSITIVE_WORDS, ...NAME_WORDS, ...WHOLE_KEYS, ...ONLY_WHOLE_KEYS]);
+const LONGEST_KEY_WORD = Math.max(...[...WHOLE_KEY_WORDS].map((word) => word.length));
+const isWholeKeyWord = (word) => {
+  const k = normaliseKey(word);
+  return WHOLE_KEY_WORDS.has(k) || WHOLE_KEY_WORDS.has(singular(k)) || CODE_OR_KEY.test(singular(k));
+};
+// The longest key's word a name starts with ("password" of "passwordJane"), or ""; read up to the
+// longest key's word only, so a long name is read once
+const leadingKeyWord = (name) => {
+  let word = "";
+  let lead = 0;
+  for (let i = 0; i < name.length && word.length < LONGEST_KEY_WORD; i += 1) {
+    if (name[i] !== "_") {
+      word += name[i].toLowerCase();
+      if (WHOLE_KEY_WORDS.has(word)) lead = i + 1;
+    }
+  }
+  return name.slice(0, lead);
+};
 const QUOTE_HERE = new RegExp(QUOTE, "y");
 const filterLinkCredentials = (credentials, at, text) => {
   const host = KEY_WORD_HOST.exec(credentials.slice(credentials.lastIndexOf("@")));
   QUOTE_HERE.lastIndex = at + credentials.length;
-  return host && !QUOTE_HERE.test(text) && isSensitiveKey(host[1]) ? `${FILTERED}${host[0]}` : FILTERED;
+  if (!host || QUOTE_HERE.test(text) || !isSensitiveKey(host[1])) return FILTERED;
+  if (isWholeKeyWord(host[2].split(KEY_WORD_BREAK).at(-1))) return `${FILTERED}${host[0]}`;
+  const keyWord = leadingKeyWord(host[2]);
+  return keyWord ? `${FILTERED}@${keyWord}${FILTERED}` : FILTERED;
 };
 // A phone number (see TEXT_PATTERNS), which ends before a digit only where a UUID starts
 // ("202-555-0123" of "202-555-012312345678-1234-...")

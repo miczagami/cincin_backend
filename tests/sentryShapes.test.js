@@ -290,6 +290,14 @@ test.each([
   ["http://u:p@secret_key is hunter2", "http://[Filtered]@secret_key is [Filtered]"],
   // after a password with an "@" in it
   ["http://u:p@ss@name Jane Citizen", "http://[Filtered]@name [Filtered]"],
+  // a key that ends in a key's word, as a key's own words are written (backend QA round 23)
+  ["http://u:p@guestName Jane Citizen", "http://[Filtered]@guestName [Filtered]"],
+  ["http://u:p@api_key abc123", "http://[Filtered]@api_key [Filtered]"],
+  ["http://u:p@PASSWORDS2 hunter2", "http://[Filtered]@PASSWORDS2 [Filtered]"],
+  ["http://u:p@guest_name Jane Citizen", "http://[Filtered]@guest_name [Filtered]"],
+  ["http://u:p@born 19900412", "http://[Filtered]@born [Filtered]"],
+  ["http://u:p@pass=hunter2", "http://[Filtered]@pass=[Filtered]"],
+  ["http://u:p@api_keys=abc123", "http://[Filtered]@api_keys=[Filtered]"],
 ])("scrubbing leaves a key's word after a link's @ for the key: %j", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);
@@ -310,7 +318,24 @@ test.each([
   // whichever key's word a dotted host holds (backend QA round 22)
   ["http://u:p@api_key.example.com abc123", "http://[Filtered] abc123"],
   ["http://u:p@password.example.com hunter2", "http://[Filtered] hunter2"],
+  // or only looks like one
+  ["http://u:p@pinot/x", "http://[Filtered]/x"],
 ])("scrubbing takes a host that is no key's word with a link's credentials: %j", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+// A host that starts with a key's word, a value glued on to it, is no key's word: the value goes, the
+// key's word is left for the key (frontend QA round 17)
+test.each([
+  ["GET postgres://u:p4ss@passwordhunter2", "GET postgres://[Filtered]@password[Filtered]"],
+  ["GET postgres://u:p4ss@passwordJane Citizen failed", "GET postgres://[Filtered]@password[Filtered] [Filtered]"],
+  ["http://u:p@password_hunter2", "http://[Filtered]@password[Filtered]"],
+  ["http://u:p@PASSWORDhunter2 failed", "http://[Filtered]@PASSWORD[Filtered] [Filtered]"],
+  ["http://u:p@nameJaneCitizen failed", "http://[Filtered]@name[Filtered] failed"],
+  ["http://u:p@usernameJane Citizen", "http://[Filtered]@username[Filtered] [Filtered]"],
+  ["http://u:p@first_nameJane Citizen", "http://[Filtered]@first_name[Filtered] [Filtered]"],
+  ["http://u:p@paymentmethoddetailshunter2", "http://[Filtered]@paymentmethoddetails[Filtered]"],
+])("scrubbing takes a value glued on to a key's word after a link's @, the key's word left for the key: %j", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);
 });

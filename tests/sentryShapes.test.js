@@ -107,6 +107,11 @@ test.each([
   ["a number under a key that isn't a phone word", "msisdn=61412345678", ["412345678"]],
   ["a UK number with no plus", "SMS to 447911123456 failed", ["7911123456"]],
   ["a US number with no plus", "SMS to 12025550123 failed", ["2025550123"]],
+  ["a US number in dashes", "Call 202-555-0123 now", ["202-555", "0123"]],
+  ["a US number in dots", "Call 202.555.0123", ["202.555", "0123"]],
+  ["a US number in spaces", "Call 202 555 0123", ["202 555", "0123"]],
+  ["a US number with its country code in dashes", "Call 1-202-555-0123", ["202-555", "0123"]],
+  ["a US number written whole", "Call 2025550123", ["2025550123"]],
 ])("scrubbing removes a phone number with %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });

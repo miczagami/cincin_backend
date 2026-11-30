@@ -286,7 +286,8 @@ const TEXT_PATTERNS = [
   // and 7 to 13 digits more, among them an area or trunk code in brackets ("+61 (0) 412 ...",
   // "+1 (555) 123-4567"); a "0" and 8 to 12 more; an area code in brackets ("(02) 9876 5432",
   // "(202) 555-0123") and 7 to 12 more; or a country code with no "+": 61, 64 or 44 and 8 to 13 more,
-  // or 1 and 10 more. Digits can be apart by a PHONE_GAP. A number never starts inside a run of
+  // or 1 and 10 more; or a US number, three, three and four digits, apart the same way or not, with
+  // a "1-" or not ("202-555-0123", "2025550123"). Digits can be apart by a PHONE_GAP. A number never starts inside a run of
   // digits, so each digit starts one at most once. One that starts with a "+" or an area code in
   // brackets, as no ID does, can have letters and digits straight after it ("+61412345678a1").
   [new RegExp([
@@ -294,6 +295,8 @@ const TEXT_PATTERNS = [
     String.raw`(?<![\d+])(?:${NOT_IN_RUN_AFTER}|${GROUPED_FROM_HERE})0(?:${PHONE_GAP}\d){8,12}(?!\d)(?:${NOT_IN_RUN_BEFORE}|${GROUPED_TO_HERE})`,
     String.raw`\((?:0\d{1,3}|[2-9]\d{2})\)(?:${PHONE_GAP}\d){7,12}(?!\d)`,
     String.raw`(?<![\d+.])${NOT_IN_RUN_AFTER}(?:(?:61|64|44)\d{8,13}|1\d{10})(?!\d)${NOT_IN_RUN_BEFORE}`,
+    String.raw`(?<![\d+.])(?:${NOT_IN_RUN_AFTER}|${GROUPED_FROM_HERE})(?:1[ .-])?[2-9]\d{2}([ .-]?)\d{3}\1\d{4}(?!\d)` +
+      String.raw`(?:${NOT_IN_RUN_BEFORE}|${GROUPED_TO_HERE})`,
   ].join("|"), "g"), outsideUuids("[phone]"), "phone"],
   // What a sentence names ("Guest named Jane Citizen ..."), and an account number after "A/C", to the
   // end of the line, after no letter, but after a digit ("678A/C ...")

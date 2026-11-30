@@ -963,9 +963,10 @@ const BREADCRUMB_MESSAGE_LENGTH = 2048;
 /**
  * A breadcrumb with its message scrubbed as it is added, and cut short of where the SDK cuts it, with
  * room for CUT (scrubString), so the SDK's cut splits no shape; the event it goes with is scrubbed
- * whole after.
+ * whole after. A console breadcrumb, which scrubEvent drops, is dropped here, unread (null).
  */
 function scrubBreadcrumb(crumb) {
+  if (crumb.category === "console") return null;
   if (typeof crumb.message !== "string") return crumb;
   return { ...crumb, message: scrubString(crumb.message, BREADCRUMB_MESSAGE_LENGTH - CUT.length) };
 }

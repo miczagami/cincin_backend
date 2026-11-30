@@ -2,7 +2,7 @@
  * Every event passes through scrubEvent (the SDK's beforeSend) before it leaves the API,
  * so players' personal data never reaches Sentry.
  */
-const { scrubEvent } = require("../src/monitoring");
+const { scrubEvent, sentryOptions } = require("../src/monitoring");
 
 const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1c2VyLTdmM2EiLCJ0eXBlIjoiYWNjZXNzIn0.c2lnbmF0dXJlLXNlY3JldA";
 const ONFIDO_SDK_TOKEN = "eyJhbGciOiJFUzUxMiJ9.eyJhcHBsaWNhbnRfaWQiOiJhcHAtOTkifQ.b25maWRvLXNpZ25hdHVyZQ";
@@ -847,6 +847,15 @@ test("scrubbing drops console breadcrumbs, which can carry log lines about playe
   const { breadcrumbs } = scrubEvent(sampleEvent());
 
   expect(breadcrumbs.map((crumb) => crumb.category)).toEqual(["http", "auth", "onfido"]);
+});
+
+// A console breadcrumb would be dropped from the event anyway: it is dropped as it is added, before
+// its log line is read
+test("a console breadcrumb is dropped as it is added", () => {
+  const { beforeBreadcrumb } = sentryOptions({ SENTRY_DSN: "https://publickey@o0.ingest.de.sentry.io/0" });
+
+  expect(beforeBreadcrumb({ category: "console", level: "log", message: "[Email] Sent to jane.doe@example.com" })).toBeNull();
+  expect(beforeBreadcrumb({ category: "auth", message: "Sent to jane.doe@example.com" })).toEqual({ category: "auth", message: "Sent to [email]" });
 });
 
 test("scrubbing keeps what diagnosing the error needs", () => {

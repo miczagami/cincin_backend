@@ -146,6 +146,8 @@ test.each([
 
 test.each([
   "Retrying in 5s - attempt 2", "Updated to v2.3", "Settings changed to default", "issue #42: fixed",
+  // a shape's marker alone before a parting word is no key
+  "Backup of [date] was retried", "[date] is a holiday",
 ])("scrubbing keeps %s", (text) => {
   expect(scrub(text)).toBe(text);
 });
@@ -303,6 +305,14 @@ test.each([
   ["a password after a Stripe key, after a plain word", "Charge sk_live_abcdefghij123456 = hunter2", ["hunter2"]],
   ["a password after a private key's marker, after a plain word", "Error for [private key] => hunter2", ["hunter2"]],
   ["a name after a quoted Stripe key's marker, after plain words", "Mail to '[stripe key]': Jane Citizen", ["Jane", "Citizen"]],
+  // any shape's marker is a key of its own: alone before a sign, or in brackets or quotes before a
+  // parting word too
+  ["a password after a date in angle brackets", "<1990-05-14>: hunter2", ["hunter2"]],
+  ["a name after a quoted Stripe customer, after plain words", "Mail to 'cus_abcdefgh123': Jane Citizen", ["Jane", "Citizen"]],
+  ["a name after a date's marker", "[date]: Jane Citizen", ["Jane", "Citizen"]],
+  ["a name after a Stripe customer's marker", "x [stripe id] = Jane Citizen", ["Jane", "Citizen"]],
+  ["a name after a filtered value's marker", "[Filtered]: Jane Citizen", ["Jane", "Citizen"]],
+  ["a name after a date in brackets, before a parting word", "Mail to (1990-05-14) is Jane Citizen", ["Jane", "Citizen"]],
   // a date in brackets after a key, before a dash, a "#", a bar or a tilde
   ...["\u2014", "#", "|", "~"].map((sign) => [`a PIN after a date in brackets, before a spaced ${sign}`, `pin (1990-05-14) ${sign} hunter2`, ["hunter2"]]),
   ["a PIN after a date in brackets, before a #", "pin (1990-05-14)# hunter2", ["hunter2"]],

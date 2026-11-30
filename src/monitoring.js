@@ -789,6 +789,18 @@ function parentPath(text, keyAt) {
 const MARKER_BEFORE_SEPARATOR = new RegExp(
   String.raw`${MARKER_IN_QUOTES}(?=[ \t]+${PARTING_WORD}|${AFTER_MARKER})`);
 
+// A shape's marker is a key of its own, whatever shape it marks: before a sign ("[date]: ..."), and
+// in brackets or quotes before a parting word too ("<[date]> is ...", "'[stripe id]': ..."), so a
+// value after a shape goes ("<1990-05-14>: hunter2"); one alone before a parting word is no key
+// ("[date] was retried")
+const MARKER_NAMES = new Set(Object.values(MARKERS));
+const PARTING = new RegExp(PARTING_WORD);
+function isMarkerKey(text, keyAt, match, keyInBrackets) {
+  const marker = `[${keyInBrackets}]`;
+  if (!MARKER_NAMES.has(marker) || !match.startsWith(marker)) return false;
+  return /[<([{"'`]/.test(text[keyAt - 1] ?? "") || !PARTING.test(match.slice(marker.length));
+}
+
 // Emails, tokens, phone numbers and IBANs go by their shape first, so a key's value is read with
 // them gone, and a text scrubbed once is scrubbed whole ("user[]jane@ex.com=x" is "user[][email]=").
 function scrubText(original) {
@@ -807,7 +819,8 @@ function scrubText(original) {
     // isn't one
     const keyEnd = key.index + match.length + (openingQuote?.length ?? 0);
     const keyed = keyInBrackets === undefined || noSeparator === undefined || startsNumber(text, keyEnd);
-    const span = keyed && isSensitiveWritten(written) && valueSpan(text, written, {
+    const markerKey = keyInBrackets !== undefined && noSeparator === undefined && isMarkerKey(text, key.index, match, keyInBrackets);
+    const span = keyed && (markerKey || isSensitiveWritten(written)) && valueSpan(text, written, {
       noSeparator: noSeparator !== undefined,
       writtenAt: key.index + match.indexOf(written.whole),
       keyEnd,

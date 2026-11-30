@@ -362,12 +362,12 @@ const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // in it, gone by its shape ("u:s3cret@db.example.com" is "u:[email]"), whatever it holds before it
 // ("p@ss/w0rd", "1234#hunter2/x", 'hun"ter2'), as a password can hold any sign. Its run ends at a
 // space, at a double quote that closes a string (a ",", ":", "}" or "]" after it), as in compact
-// JSON, and at a second link's "://", so each link is read on its own. A
-// password with no "@" before its run ends runs on to a raw "@" up to 256 characters on instead,
-// across a closing quote or a "://" ('hun",ter2@db', "pa://ss@db"), or to an address there not
-// opened by a double quote, as one in a string of its own is, or by a "/" and before a ":", as a second
-// link's user is ('hun",[email]', "ab://[email]/x", but '"[email]"' and "http://[email]:"), and the rest of its line goes with it, as
-// what it crossed can be a later field or link with a key's value in it, PASSWORD_TO_AN_AT. Its host goes with it,
+// JSON, and at a second link's "://", so each link is read on its own. A password with no "@"
+// before its run ends runs on to a raw "@" up to 256 characters on instead, across a closing quote
+// or a "://" ('hun",ter2@db', "pa://ss@db"), or to an address there not opened by a double quote,
+// as one in a string of its own is ('hun",[email]', "ab://[email]:x", but '"[email]"'), and the rest
+// of its line goes with it, as what it crossed can be a later field or link with a key's value in
+// it, PASSWORD_TO_AN_AT. Its host goes with it,
 // its port too (the accepted over-filter): a name whose last part holds a letter ("db",
 // "db.example.com"), or an IPv4 or IPv6 address. What is after it, a path, a query or a shape glued on
 // ("@db.0412 345 678"), is read as any text is, its keys' values filtered by the keys.
@@ -381,11 +381,11 @@ const URL_USER = String.raw`(?<=:\/\/)(?:(?!${CLOSING_QUOTE})[^\s/@:])*(?<!${mar
 // A user before a "://", whose password starts with "//" ("u://hunter2@db", "admin[1]://s3kr1t@db"),
 // as any link's user, but for one with a shape's marker in it, as a link before it left
 // ("http://[Filtered],ftp://jane@host"): it runs as a password with no "@" before its run ends does
-// (PASSWORD_TO_AN_AT), so a second link's user ("http://http://[email]:...") is still a key
+// (PASSWORD_TO_AN_AT), to a second link's user too ("http://http://[email]:...")
 const WORD_USER = String.raw`(?<=:\/\/)(?:(?!${CLOSING_QUOTE}|${markerPattern(...Object.keys(MARKERS))})[^\s/@:])*"?:`;
 const PASSWORD_CHAR = String.raw`(?:(?!:\/\/|${CLOSING_QUOTE})\S)`;
 const HOST = String.raw`(?:\d{1,3}(?:\.\d{1,3}){3}|\[[\dA-Fa-f:.]*\]|[\w.-]*[A-Za-z][\w-]*)?(?::\d+)?`;
-const PASSWORD_TO_AN_AT = String.raw`\S{1,256}(?:@|(?<!")(?!(?<=\/)${markerPattern("email")}:)${markerPattern("email")})[^\r\n]*`;
+const PASSWORD_TO_AN_AT = String.raw`\S{1,256}(?:@|(?<!")${markerPattern("email")})[^\r\n]*`;
 const URL_CREDENTIALS = new RegExp(String.raw`(?:${URL_USER}(?:${PASSWORD_CHAR}*(?:@|${markerPattern("email")})|${PASSWORD_TO_AN_AT})` +
   String.raw`|${WORD_USER}${PASSWORD_TO_AN_AT})${HOST}`, "g");
 // What a link's credentials and host become (URL_CREDENTIALS's replacement): a host that is a sensitive key's word ("u:p@name Jane",

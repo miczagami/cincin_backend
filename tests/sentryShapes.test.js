@@ -215,6 +215,9 @@ test.each([
   ["postgres://u:pa://ss@db/x", "postgres://[Filtered]"],
   ["postgres://u:ab://cd@db/x", "postgres://[Filtered]"],
   ["postgres://Zuser9:ab://cd@db.example.com/x", "postgres://[Filtered]"],
+  ["postgres://Zuser9:ab://cd@db.example.com:Zq9valueQ", "postgres://[Filtered]"],
+  // a second link's user too, as a password starting with "//"
+  ["http://http://jane@ex.com:0412345678 Jane Citizen", "http://[Filtered]"],
   ["redis://:s3cret://@cache", "redis://[Filtered]"],
   // and one that starts with "//"
   ["postgres://u://hunter2@db/x", "postgres://[Filtered]"],
@@ -293,8 +296,6 @@ test.each([
   ['ftp://"jane@example.com":s3cret@files.example.com/x', 'ftp://"[email]":[Filtered]'],
   ["http://jane@ex.com:pw@db@<Jane Citizen,;x", "http://[email]:[Filtered]"],
   ["http://;[date][phone]:@\n was Jane Citizen", "http://;[date][phone]:[Filtered]"],
-  // and after another link's "://" (review round 20)
-  ["http://http://jane@ex.com:0412345678 Jane Citizen", "http://http://[email]:[Filtered]"],
 ])("scrubbing reads a shape before a link's \":\" as a key: %j", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);

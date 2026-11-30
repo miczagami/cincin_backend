@@ -388,16 +388,16 @@ const HOST = String.raw`(?:\d{1,3}(?:\.\d{1,3}){3}|\[[\dA-Fa-f:.]*\]|[\w.-]*[A-Z
 const PASSWORD_TO_AN_AT = String.raw`\S{1,256}(?:@|(?<!")(?!(?<=\/)${markerPattern("email")}:)${markerPattern("email")})[^\r\n]*`;
 const URL_CREDENTIALS = new RegExp(String.raw`(?:${URL_USER}(?:${PASSWORD_CHAR}*(?:@|${markerPattern("email")})|${PASSWORD_TO_AN_AT})` +
   String.raw`|${WORD_USER}${PASSWORD_TO_AN_AT})${HOST}`, "g");
-// What a link's credentials and host become: a host that is a sensitive key's word ("u:p@name Jane",
+// What a link's credentials and host become (URL_CREDENTIALS's replacement): a host that is a sensitive key's word ("u:p@name Jane",
 // "u:p@password=hunter2"), a word as a key is written, numbered or not ("pin1", "secret_key"), is no
 // host, so it is left with its "@", its port too, for the key rules; but not one with a "." or "-" or
 // a digit and letters in it, as a host's name has ("auth-db", "token-service", "passwordZq9valueQ"), nor
 // one before a double quote ('password":"...'), which no key rule reads, where a marker before its
 // sign is a key (read from its last "@", so a long name is read once)
-const linkCredentials = (credentials, at, text) => {
-  const host = /^@([\w.-]+)(?::\d+)?$/.exec(credentials.slice(credentials.lastIndexOf("@")));
-  const keyWord = host && /^[A-Za-z_]+\d*-*$/.test(host[1]) && text[at + credentials.length] !== '"';
-  return keyWord && isSensitiveKey(host[1]) ? `${FILTERED}${host[0]}` : FILTERED;
+const KEY_WORD_HOST = /^@([A-Za-z_]+\d*-*)(?::\d+)?$/;
+const filterLinkCredentials = (credentials, at, text) => {
+  const host = KEY_WORD_HOST.exec(credentials.slice(credentials.lastIndexOf("@")));
+  return host && text[at + credentials.length] !== '"' && isSensitiveKey(host[1]) ? `${FILTERED}${host[0]}` : FILTERED;
 };
 // A phone number (see TEXT_PATTERNS), which ends before a digit only where a UUID starts
 // ("202-555-0123" of "202-555-012312345678-1234-...")
@@ -441,7 +441,7 @@ const TEXT_PATTERNS = [
   // The user, password and host in a link ("postgresql://cincin:s3cret@db"), after the addresses, so
   // one in it is already gone and holds no "@", and before the other shapes, so none is read with
   // its host's port (URL_CREDENTIALS)
-  { pattern: URL_CREDENTIALS, replacement: linkCredentials },
+  { pattern: URL_CREDENTIALS, replacement: filterLinkCredentials },
   // AWS access and Google API keys, by their shape alone, glued on to letters or digits too
   // ("0412345678AKIA...", "AKIA...0412345678"), before the other keys, which can follow them
   { pattern: /AKIA[0-9A-Z]{16,}/g, replacement: MARKERS.token },
@@ -502,7 +502,7 @@ const TEXT_PATTERNS = [
   // ID (outsideIds).
   { pattern: PHONE_NUMBER, replacement: outsideIds(MARKERS.phone, PHONE_NUMBER), shape: "phone" },
   // and again once they are gone, as a run a spaced shape split is whole then ("u:+61 412 345 678pw@db")
-  { pattern: URL_CREDENTIALS, replacement: linkCredentials },
+  { pattern: URL_CREDENTIALS, replacement: filterLinkCredentials },
   // What a sentence names ("Guest named Jane Citizen ..."), and an account number after "A/C", to the
   // end of the line, after no letter, but after a digit ("678A/C ...")
   { pattern: /(?<![A-Za-z_])([Nn]amed[ \t]+)\S[^\r\n]*/g, replacement: `$1${FILTERED}` },

@@ -220,9 +220,9 @@ const TEXT_PATTERNS = [
   // A private key or certificate, over lines, to its END line, or to the next BEGIN or the end of the
   // text if it has none: the loop stops before either, so each block is read once
   [/-----BEGIN [A-Z0-9 ]{1,40}-----(?:(?!-----(?:BEGIN|END) )[\s\S])*(?:-----END [A-Z0-9 ]{1,40}-----)?/g, "[private key]"],
-  // A token in a link's path, after its reset, verification, invite, token or magic part, before any
-  // shape its characters could hold
-  [/(\/(?:reset-password|verify|invite|token|magic)[\w-]*\/)[\w-]{20,}/gi, "$1[token]"],
+  // A token in a link's path, after its reset, verification, invite, token, magic or share part (a
+  // game's share token reads its results unsigned in), before any shape its characters could hold
+  [/(\/(?:reset|verify|invite|token|magic|shared)[\w-]*\/)[\w-]{20,}/gi, "$1[token]"],
   // The user and password in a URL ("postgresql://cincin:s3cret@db"), before the host
   [/(?<=:\/\/)[^\s/@:]*:[^\s/@]+(?=@)/g, FILTERED],
   // The lookbehind starts a match only where an address can start, so a long run of word

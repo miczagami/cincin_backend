@@ -276,12 +276,19 @@ const ibanInId = inRunOf(({ run, before, after }) => isCuid(run, before) || (HEX
 // ("3af51700-0412-4123-..."). A shape that runs into a UUID from before it ("0412345678 3af51700-...")
 // is read up to the UUID's start, its signs there left as they are, and that part checked against
 // the ID rule in the text up to the UUID, so it is in an ID only as it would be with no UUID after
-// it; the UUID is left as it is.
+// it; the UUID is left as it is. With `shape`, that part goes only when it is a whole shape of its
+// own, as `shape` reads it there ("+61 2 89120023-..." is no phone number: the UUID's digits made it one).
 // `marker`: what a shape found anywhere else becomes, or a function of it.
 const UUID = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/g;
 const UUID_LENGTH = 36;
-const outsideUuidsAnd = (inId) => (marker) => {
+const outsideUuidsAnd = (inId) => (marker, shape) => {
   const mark = (match) => (typeof marker === "function" ? marker(match) : marker);
+  const whole = shape && new RegExp(String.raw`(?:${shape.source})$`, `${shape.flags.replace("g", "")}y`);
+  const isWhole = (before, at, text) => {
+    if (!whole) return true;
+    whole.lastIndex = at;
+    return whole.test(text.slice(0, at + before.length));
+  };
   return (match, ...rest) => {
     const [at, text] = rest.slice(-2);
     if (inId(match, at, text)) return match;
@@ -291,7 +298,7 @@ const outsideUuidsAnd = (inId) => (marker) => {
       const uuidAt = from + uuid.index;
       if (uuidAt < at + match.length && at < uuidAt + uuid[0].length) {
         const before = uuidAt > at ? match.slice(0, uuidAt - at).replace(/[^A-Za-z0-9]+$/, "") : "";
-        return before && !inId(before, at, text.slice(0, uuidAt)) ? mark(before) + match.slice(before.length) : match;
+        return before && isWhole(before, at, text) && !inId(before, at, text.slice(0, uuidAt)) ? mark(before) + match.slice(before.length) : match;
       }
     }
     return mark(match);
@@ -358,6 +365,16 @@ const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 const RUN_AFTER_PASSWORD = String.raw`(?:(?!${QUOTE})[^\s>)\]])*`;
 const URL_CREDENTIALS = new RegExp(String.raw`${URL_USER}` +
   String.raw`(?:${[PASSWORD_BEFORE_HOST_END, PASSWORD_BEFORE_QUERY, PASSWORD_IN_JSON, PASSWORD_TO_AN_AT].join("|")})${RUN_AFTER_PASSWORD}`, "g");
+// A phone number (see TEXT_PATTERNS), which ends before a digit only where a UUID starts
+// ("202-555-0123" of "202-555-012312345678-1234-...")
+const PHONE_NUMBER_END = String.raw`(?:(?!\d)|(?=${UUID.source}))`;
+const PHONE_NUMBER = new RegExp([
+  String.raw`(?:(?<!\+)\+|\(\+)\d{1,3}\)?(?:${PHONE_GAP}(?:\(\d{1,4}\)|\d)){7,13}${PHONE_NUMBER_END}`,
+  String.raw`(?<![\d+])0(?:${PHONE_GAP}\d){8,12}${PHONE_NUMBER_END}`,
+  String.raw`\((?:0\d{1,3}|[2-9]\d{2})\)(?:${PHONE_GAP}\d){7,12}${PHONE_NUMBER_END}`,
+  String.raw`(?<![\d+.])(?:(?:61|64|44)\d{8,13}|1\d{10})${PHONE_NUMBER_END}`,
+  String.raw`(?<![\d+.])(?:1[ .-])?[2-9]\d{2}([ .-]?)\d{3}\1\d{4}${PHONE_NUMBER_END}`,
+].join("|"), "g");
 const TEXT_PATTERNS = [
   // A private key or certificate, over lines, to its END line, or to the next BEGIN or the end of the
   // text if it has none: the loop stops before either, so each block is read once
@@ -463,13 +480,7 @@ const TEXT_PATTERNS = [
   // a "1-" or not ("202-555-0123", "2025550123"). Digits can be apart by a PHONE_GAP. A number
   // never starts inside a run of digits, so each digit starts one at most once, and is not read in an
   // ID (outsideIds).
-  { pattern: new RegExp([
-    String.raw`(?:(?<!\+)\+|\(\+)\d{1,3}\)?(?:${PHONE_GAP}(?:\(\d{1,4}\)|\d)){7,13}(?!\d)`,
-    String.raw`(?<![\d+])0(?:${PHONE_GAP}\d){8,12}(?!\d)`,
-    String.raw`\((?:0\d{1,3}|[2-9]\d{2})\)(?:${PHONE_GAP}\d){7,12}(?!\d)`,
-    String.raw`(?<![\d+.])(?:(?:61|64|44)\d{8,13}|1\d{10})(?!\d)`,
-    String.raw`(?<![\d+.])(?:1[ .-])?[2-9]\d{2}([ .-]?)\d{3}\1\d{4}(?!\d)`,
-  ].join("|"), "g"), replacement: outsideIds(MARKERS.phone), shape: "phone" },
+  { pattern: PHONE_NUMBER, replacement: outsideIds(MARKERS.phone, PHONE_NUMBER), shape: "phone" },
   // What a sentence names ("Guest named Jane Citizen ..."), and an account number after "A/C", to the
   // end of the line, after no letter, but after a digit ("678A/C ...")
   { pattern: /(?<![A-Za-z_])([Nn]amed[ \t]+)\S[^\r\n]*/g, replacement: `$1${FILTERED}` },

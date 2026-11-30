@@ -217,7 +217,8 @@ const QUOTED_LINES = 16;
 // letter among them (an event, trace or span ID, a hash: "5150b1070412345678abcdef0123"), or a cuid
 // ("cmxzml7471078134r6vx46ghv"): Prisma's, "c", a time in base 36 that starts with "l" to "p" (2022
 // to 2034), 25 characters in all, so a word that starts with "c" is none
-// ("contactphone0412345678"). The run is read a fixed way either side of the shape.
+// ("contactphone0412345678"), and with no phone number in groups running across its ends
+// (phoneAcross). The run is read a fixed way either side of the shape.
 const HEX_ID = /^(?=[0-9a-f]*[a-f])[0-9a-f]{16,}$/;
 const CUID = /^c[l-p][a-z0-9]{23}$/;
 const RUN_READ = 64;
@@ -229,19 +230,33 @@ function runAround(match, at, text) {
   while (from > 0 && at - from < RUN_READ && IS_ALNUM.test(text[from - 1])) from -= 1;
   let to = at + match.length;
   while (to < text.length && to - at - match.length < RUN_READ && IS_ALNUM.test(text[to])) to += 1;
-  return { run: text.slice(from, to), before: text.slice(from, at), after: text.slice(at + match.length, to) };
+  return { run: text.slice(from, to), before: text.slice(from, at), after: text.slice(at + match.length, to), from, to };
+}
+// A run is no ID when a phone number in groups runs into it or out of it: its digits at that end are
+// one of the number's groups ("0412345678abc202-555-0123", "202-555-0123abc0412345678"). A number
+// is read from each place a phone number's length at most before each end of the run.
+const ACROSS = 24;
+function phoneAcross(text, from, to) {
+  const crossing = (start, end, edge) => {
+    for (let at = start; at < end; at += 1) {
+      PHONE_AT.lastIndex = at;
+      if (PHONE_AT.test(text) && PHONE_AT.lastIndex > edge) return true;
+    }
+    return false;
+  };
+  return crossing(Math.max(0, from - ACROSS), from, from) || crossing(Math.max(from, to - ACROSS), to, to);
 }
 const inIdRun = (match, at, text) => {
-  const { run } = runAround(match, at, text);
-  return HEX_ID.test(run) || CUID.test(run);
+  const { run, from, to } = runAround(match, at, text);
+  return (HEX_ID.test(run) || CUID.test(run)) && !phoneAcross(text, from, to);
 };
 // An IBAN is read in a run of hex digits among digits alone ("4242de89370400440532013000") or other
 // IBANs, as its check digits tell it from them (ibanOrNot), but not with any other hex letter before
 // or after it, as in a hash (holdsHashLetter: a hex letter that starts no IBAN)
 const holdsHashLetter = (part) => /[a-f]/.test(part.replace(/[a-f]{2}(?=\d{2})/g, ""));
 const ibanInId = (match, at, text) => {
-  const { run, before, after } = runAround(match, at, text);
-  return CUID.test(run) || (HEX_ID.test(run) && (holdsHashLetter(before) || holdsHashLetter(after)));
+  const { run, before, after, from, to } = runAround(match, at, text);
+  return (CUID.test(run) || (HEX_ID.test(run) && (holdsHashLetter(before) || holdsHashLetter(after)))) && !phoneAcross(text, from, to);
 };
 // Nor inside a UUID, whose groups of hex digits are apart by dashes as a phone number's can be
 // ("3af51700-0412-4123-..."). `marker`: what a shape found anywhere else becomes, or a function of it.
@@ -770,6 +785,8 @@ function scrubbedBeforeSplit(text) {
 // in the shape of a card's or a phone's goes under any key
 const KEY_SHAPES = TEXT_PATTERNS.filter(({ shape }) => shape === "email" || shape === "phone");
 const NUMBER_SHAPES = TEXT_PATTERNS.filter(({ shape }) => shape === "phone" || shape === "card");
+// A phone number, read where it starts (phoneAcross)
+const PHONE_AT = new RegExp(TEXT_PATTERNS.find(({ shape }) => shape === "phone").pattern.source, "y");
 const shaped = (text, shapes) => shapes.reduce((scrubbed, { pattern, replacement }) => scrubbed.replace(pattern, replacement), text);
 function scrubNumber(number) {
   if (!Number.isSafeInteger(number)) return number;

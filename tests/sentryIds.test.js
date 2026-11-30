@@ -131,6 +131,18 @@ test.each([
   ["a customer word before a phone number with a country code", "customerphone61412345678", ["412345678"]],
   ["a contact word before a phone number, a run one shorter than a cuid's", "contactphone0412345678ab", ["0412345678"]],
   ["a contact word before a phone number, a run one longer than a cuid's", "contactmobile0412345678abc", ["0412345678"]],
+  ["a customer word before a phone number, after words", "SMS failed for customerphone0412345678", ["0412345678"]],
+  ["a contact word before a phone number, alone", "contactphone0412345678", ["0412345678"]],
+  ["a credit card word before a card number", "creditcard4242424242424242", ["4242"]],
+  ["a card word before a card number and a letter after it", "card4242424242424242x", ["4242"]],
+  ["a cell number word before a phone number with a country code", "cellnumber61412345678", ["412345678"]],
+  ["a card code word before a long run of digits", "cvc1234567890123456789", ["1234567890123456789"]],
+  // A run of hex digits is no ID when a number in groups runs out of it or into it: its digits at
+  // that end are one of the number's groups
+  ["a hex run whose end is a grouped number's first group", "0412345678abc202-555-0123", ["0412345678", "555-0123"]],
+  ["a hex run whose start is a grouped number's last group", "202-555-0123abc0412345678", ["0412345678", "555-0123"]],
+  ["a hex run whose end is a card number's first group", "0412345678abc4242 4242 4242 4242", ["0412345678", "4242 4242"]],
+  ["an IBAN in a hash that a grouped number runs into", "202-555-0123abcd4567abcd8901234567890123de89370400440532013000", ["555-0123", "de89", "3704"]],
 ])("scrubbing removes a shape with %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });

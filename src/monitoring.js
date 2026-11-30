@@ -221,24 +221,25 @@ const CUID = /^c[a-z0-9]{20,31}$/;
 const RUN_READ = 64;
 const IS_ALNUM = /[A-Za-z0-9]/;
 // `match`, at `at` in `text`, with the letters and digits either side of it: the run it is in, when
-// it holds no other character (as no ID does), and the part of it before the match
+// it holds no other character (as no ID does), and the parts of it before and after the match
 function runAround(match, at, text) {
   let from = at;
   while (from > 0 && at - from < RUN_READ && IS_ALNUM.test(text[from - 1])) from -= 1;
   let to = at + match.length;
   while (to < text.length && to - at - match.length < RUN_READ && IS_ALNUM.test(text[to])) to += 1;
-  return { run: text.slice(from, to), before: text.slice(from, at) };
+  return { run: text.slice(from, to), before: text.slice(from, at), after: text.slice(at + match.length, to) };
 }
 const inIdRun = (match, at, text) => {
   const { run } = runAround(match, at, text);
   return HEX_ID.test(run) || CUID.test(run);
 };
-// An IBAN is read in a run of hex digits after digits alone ("4242de89370400440532013000") or another
-// IBAN, as its check digits tell it from them (ibanOrNot), but not after any other hex letter, as in
-// a hash
+// An IBAN is read in a run of hex digits among digits alone ("4242de89370400440532013000") or other
+// IBANs, as its check digits tell it from them (ibanOrNot), but not with any other hex letter before
+// or after it, as in a hash
+const withHexLetters = (part) => /[a-f]/.test(part.replace(/[a-f]{2}(?=\d{2})/g, ""));
 const ibanInId = (match, at, text) => {
-  const { run, before } = runAround(match, at, text);
-  return CUID.test(run) || (HEX_ID.test(run) && /[a-f]/.test(before.replace(/[a-f]{2}(?=\d{2})/g, "")));
+  const { run, before, after } = runAround(match, at, text);
+  return CUID.test(run) || (HEX_ID.test(run) && (withHexLetters(before) || withHexLetters(after)));
 };
 // Nor inside a UUID, whose groups of hex digits are apart by dashes as a phone number's can be
 // ("3af51700-0412-4123-..."). `marker`: what a shape found anywhere else becomes, or a function of it.

@@ -237,11 +237,11 @@ const inIdRun = (match, at, text) => {
 };
 // An IBAN is read in a run of hex digits among digits alone ("4242de89370400440532013000") or other
 // IBANs, as its check digits tell it from them (ibanOrNot), but not with any other hex letter before
-// or after it, as in a hash
-const withHexLetters = (part) => /[a-f]/.test(part.replace(/[a-f]{2}(?=\d{2})/g, ""));
+// or after it, as in a hash (holdsHashLetter: a hex letter that starts no IBAN)
+const holdsHashLetter = (part) => /[a-f]/.test(part.replace(/[a-f]{2}(?=\d{2})/g, ""));
 const ibanInId = (match, at, text) => {
   const { run, before, after } = runAround(match, at, text);
-  return CUID.test(run) || (HEX_ID.test(run) && (withHexLetters(before) || withHexLetters(after)));
+  return CUID.test(run) || (HEX_ID.test(run) && (holdsHashLetter(before) || holdsHashLetter(after)));
 };
 // Nor inside a UUID, whose groups of hex digits are apart by dashes as a phone number's can be
 // ("3af51700-0412-4123-..."). `marker`: what a shape found anywhere else becomes, or a function of it.
@@ -261,6 +261,11 @@ const outsideIds = outsideUuidsAnd(inIdRun);
 const outsideUuidsAndIbanIds = outsideUuidsAnd(ibanInId);
 // A row Postgres failed to write and the lines after it, as many as a quote opened runs over
 const FAILED_ROW = new RegExp(String.raw`(Failing row contains )(\([^\r\n]*(?:${LINE_BREAK}[^\r\n]*){0,${QUOTED_LINES}})`, "g");
+// A line of a row, with its line break, and the line break a line ends in
+const ROW_LINE = new RegExp(String.raw`[^\r\n]*(?:${LINE_BREAK}|$)`, "g");
+const ENDS_IN_LINE_BREAK = new RegExp(`${LINE_BREAK}$`);
+// The row filtered (FAILED_ROW's match), and what follows it kept (afterRow)
+const filterRow = (_, before, row) => `${before}${FILTERED}${afterRow(row)}`;
 /**
  * What follows a row Postgres failed to write, in `row` (the row, from its "(", and the lines after):
  * the lines after the one that closes it, where the brackets it opens are all closed and that ends
@@ -269,11 +274,11 @@ const FAILED_ROW = new RegExp(String.raw`(Failing row contains )(\([^\r\n]*(?:${
  */
 function afterRow(row) {
   let depth = 0;
-  for (const line of row.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g)) {
+  for (const line of row.matchAll(ROW_LINE)) {
     for (const char of line[0]) depth += char === "(" ? 1 : char === ")" ? -1 : 0;
     if (depth <= 0 && /\)\.?\s*$/.test(line[0])) {
-      return row.slice(line.index + line[0].length - (line[0].match(/(?:\r\n?|\n)$/)?.[0].length ?? 0))
-        .replace(FAILED_ROW, (_, before, next) => `${before}${FILTERED}${afterRow(next)}`);
+      return row.slice(line.index + line[0].length - (line[0].match(ENDS_IN_LINE_BREAK)?.[0].length ?? 0))
+        .replace(FAILED_ROW, filterRow);
     }
   }
   return "";
@@ -289,7 +294,7 @@ const TEXT_PATTERNS = [
   // game's share token reads its results unsigned in), before any shape its characters could hold
   { pattern: /(\/(?:reset|verify|invite|token|magic|shared)[\w-]*\/)[\w-]{20,}/gi, replacement: `$1${MARKERS.token}` },
   // The row Postgres failed to write, which holds its columns' values, over lines too (failedRow)
-  { pattern: FAILED_ROW, replacement: (_, before, row) => `${before}${FILTERED}${afterRow(row)}` },
+  { pattern: FAILED_ROW, replacement: filterRow },
   // The values Postgres found taken ("Key (email)=(jane@example.com) already exists."), to the end of
   // the line, when a column of them is a sensitive key, quoted or not ('Key ("userId", token)=(...)'),
   // read as the shapes the patterns after this one find in it leave it ("Key (jane@x.com)=" is
@@ -487,7 +492,7 @@ const TO_LINE_END = /[^\r\n]+/y;
 // or one that closes a bracket.
 // Blank lines are passed over, after an open list too ("Jane,\n\nBob"), and go only with a line
 // after them. Each line is read once.
-const NEXT_LINE = /(?:\r\n?|\n)([^\r\n]*)/y;
+const NEXT_LINE = new RegExp(String.raw`${LINE_BREAK}([^\r\n]*)`, "y");
 const opensNext = (line) => /[,[{(\\]$/.test(line.trimEnd());
 const LIST_LINE = /^(?:\s|[-*•,]|\d{1,3}[.)]\s)/;
 // A line that starts with a key and a separator, or closes a bracket

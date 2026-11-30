@@ -6,7 +6,7 @@ jest.mock("../src/config/database", () => ({
   $transaction: jest.fn(),
   session: { findUnique: jest.fn() },
   game: { findUnique: jest.fn() },
-  gamePlayer: { findFirst: jest.fn(), update: jest.fn(), count: jest.fn() },
+  gamePlayer: { findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn(), count: jest.fn() },
   guestPlayer: { count: jest.fn() },
 }));
 
@@ -50,6 +50,9 @@ let token;
 beforeEach(async () => {
   consoleOut = captureConsole();
   token = signIn(prisma, HOST);
+  // The host's socket leaves the room at a test's end, playing no game in progress then, so the
+  // server's handling of it reports nothing into the next test
+  prisma.gamePlayer.findMany.mockResolvedValue([]);
   await sentry.clear();
 });
 afterEach(() => {
@@ -239,7 +242,7 @@ async function hostInRoom(gameId) {
     await marked;
     return told;
   };
-  return { told, toldSoFar, close: () => socket.disconnect() };
+  return { toldSoFar, close: () => socket.disconnect() };
 }
 
 // The end commits once let, and every read of the game after it fails: an end that waited on it is
@@ -276,8 +279,7 @@ test("an end that waits on an end that can't read the game it ended answers as i
     const events = await sentry.events();
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ exception: { values: [{ value: "Connection refused (both ends)" }] }, tags: { game_end: "HOST_ENDED" } });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(room.told).toEqual([["game:ended", { gameId: "game-1", reason: "HOST_ENDED", results: null }]]);
+    expect(await room.toldSoFar()).toEqual([["game:ended", { gameId: "game-1", reason: "HOST_ENDED", results: null }]]);
   } finally {
     room.close();
   }
@@ -308,8 +310,7 @@ test("an End whose first try commits but loses its answer, and can't read the ga
     const events = await sentry.events();
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ exception: { values: [{ value: "Connection refused (answer lost)" }] }, tags: { game_end: "HOST_ENDED" } });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(room.told).toEqual([["game:ended", { gameId: "game-1", reason: "HOST_ENDED", results: null }]]);
+    expect(await room.toldSoFar()).toEqual([["game:ended", { gameId: "game-1", reason: "HOST_ENDED", results: null }]]);
   } finally {
     room.close();
   }

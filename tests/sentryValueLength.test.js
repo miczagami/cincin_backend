@@ -141,13 +141,18 @@ describe.each(COMPRESSING)("after a run of %s", (_values, prefix) => {
   });
 });
 
-// A string the scrubber fails on is sent as filtered, and the rest of the event as scrubbed
-test("a string scrubbing fails on is filtered, and the event is kept", () => {
+// Scrubbing fails on a string that holds `text`, as a crash in the scrubber would (the spy, to restore)
+function failingOn(text) {
   const replace = String.prototype.replace;
-  const spy = jest.spyOn(String.prototype, "replace").mockImplementation(function (...args) {
-    if (String(this).includes("fails here")) throw new RangeError("Maximum call stack size exceeded");
+  return jest.spyOn(String.prototype, "replace").mockImplementation(function (...args) {
+    if (String(this).includes(text)) throw new RangeError("Maximum call stack size exceeded");
     return replace.apply(this, args);
   });
+}
+
+// A string the scrubber fails on is sent as filtered, and the rest of the event as scrubbed
+test("a string scrubbing fails on is filtered, and the event is kept", () => {
+  const spy = failingOn("fails here");
   const consoleOut = captureConsole();
   try {
     const event = scrubEvent({ message: "scrubbing fails here", extra: { game: "game-42 ended" } });
@@ -162,11 +167,7 @@ test("a string scrubbing fails on is filtered, and the event is kept", () => {
 
 // A crash in the scrubber is seen in the log, once for the event, with none of the text it failed on
 test("a string scrubbing fails on is logged once for the event, without the string", () => {
-  const replace = String.prototype.replace;
-  const spy = jest.spyOn(String.prototype, "replace").mockImplementation(function (...args) {
-    if (String(this).includes("fails here")) throw new RangeError("Maximum call stack size exceeded");
-    return replace.apply(this, args);
-  });
+  const spy = failingOn("fails here");
   const consoleOut = captureConsole();
   try {
     scrubEvent({ message: "password hunter2 fails here", extra: { a: "jane@example.com fails here", b: "game-42 ended" } });

@@ -156,8 +156,9 @@ test("scrubbing keeps the values of columns Postgres found taken that are not pe
 });
 
 // What follows the row's values is kept: they end at the line that closes the row, 16 lines on at most
-test("scrubbing keeps the lines after the row Postgres failed on", () => {
-  expect(scrub("Failing row contains (u1, Jane\nCitizen).\n    at insert (/app/src/x.js:1:2)")).toBe("Failing row contains [Filtered]\n    at insert (/app/src/x.js:1:2)");
+test.each(["\n", "\r\n", "\r"])("scrubbing keeps the lines after the row Postgres failed on, its lines apart by %j", (lineBreak) => {
+  expect(scrub(`Failing row contains (u1, Jane${lineBreak}Citizen).${lineBreak}    at insert (/app/src/x.js:1:2)`))
+    .toBe(`Failing row contains [Filtered]${lineBreak}    at insert (/app/src/x.js:1:2)`);
 });
 
 test("a US number's country code goes with it", () => {

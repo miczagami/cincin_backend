@@ -256,6 +256,8 @@ test.each([
   ["postgres://u:pa://ss@db.example.com:5432/x", "postgres://[Filtered]"],
   ['DATABASE_URL=postgresql://cincin:&{Sx`s8G"}jecqS-"1XH@db.example.com:5432/cincin', "DATABASE_URL=postgresql://[Filtered]"],
   ['DATABASE_URL=postgresql://cincin:9bzfx":S1ZcGN7M"eLIE@db.example.com:5432/cincin', "DATABASE_URL=postgresql://[Filtered]"],
+  ['DATABASE_URL=postgresql://cincin:DG9rT{f`k*&<[k",3["2@db.example.com:5432/cincin', "DATABASE_URL=postgresql://[Filtered]"],
+  ['DATABASE_URL=postgresql://cincin:""}0t(6P_>qw`:"rqroP@db.example.com:5432/cincin', "DATABASE_URL=postgresql://[Filtered]"],
 ])("scrubbing filters the rest of the line after a link's password read across a closing quote or a \"://\": %j", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);

@@ -85,6 +85,13 @@ test.each([
   expectGone(text, ["00:00"]);
 });
 
+// After a secret's key, a word with a digit in it is the secret, whatever follows it
+test.each([
+  ["Invalid password 12345678: too common", "12345678"], ["secret 9f8e7d6c: bad", "9f8e7d6c"]
+])("scrubbing removes the secret in %s", (text, secret) => {
+  expectGone(text, [secret]);
+});
+
 test("scrubbing reads a number after a name's key as its index", () => {
   expect(scrub("Guest name 2: Jane Citizen")).toBe("Guest name 2: [Filtered]");
 });

@@ -487,7 +487,8 @@ const isSensitiveWritten = ({ keys, whole, lastTwoWords }) =>
  * starts among the key's words, after a secret's or a name's ("Guest name (Jane Citizen) is taken").
  * With none, it is a number after the key (numberAfter), or what the key goes on to (KEY_GOES_ON),
  * or the word after the key's last word that is a secret's or a name's (SECRET_AFTER_KEY,
- * NAME_AFTER_KEY): the key's words can have run on into the value ("name Jane Citizen").
+ * NAME_AFTER_KEY), first when the key ends in a secret's: the key's words can have run on into the
+ * value ("name Jane Citizen").
  */
 function valueSpan(text, written, { noSeparator, writtenAt, keyEnd }) {
   const words = [...written.whole.matchAll(/\S+/g)];
@@ -501,6 +502,8 @@ function valueSpan(text, written, { noSeparator, writtenAt, keyEnd }) {
     return (afterWord?.inKey && afterWord) || numberInKey(text, words, { writtenAt, keyEnd }) || read(TO_LINE_END, keyEnd) ||
       { at: keyEnd, lineEnd: keyEnd };
   }
+  // After a secret's word, its value is read first ("password 12345678: too common")
+  if (afterWord && holdsSecret(normaliseKey(words.at(-1)[0]))) return afterWord;
   for (const reader of [numberAfter(written.lastTwoWords, written.whole), TIMESTAMP_AFTER_KEY, KEY_GOES_ON]) {
     const value = reader && read(reader, keyEnd);
     if (value) return value;

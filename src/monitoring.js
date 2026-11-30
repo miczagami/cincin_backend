@@ -538,8 +538,9 @@ const SEPARATOR = String.raw`(?:\s*(?:${SEPARATOR_SIGN}|${HASH_OR_TWICE_ENCODED}
 // an index's digits alone, so a long run of indexes is read once.
 // What brackets hold can be spaced or quoted ("names[ 1 ]", "user['first name']"), and brackets can
 // be URL-encoded ("guestPlayerNames%5B0%5D"), what they hold too, but for another bracket, unless it
-// is a shape's marker's ("password[[date]]", "password[<[email]>]")
-const IN_BRACKETS = String.raw`\[(?:[^\][\r\n]{0,64}|${MARKER_IN_QUOTES})\]|%5[Bb](?:[^\r\n%[\]]|%2[\dA-Fa-f]){0,64}%5[Dd]`;
+// is a shape's marker's, spaced in them or not ("password[[date]]", "password[<[email]>]",
+// "password[ [phone] ]")
+const IN_BRACKETS = String.raw`\[(?:[^\][\r\n]{0,64}|${MARKER_SPACING}${MARKER_IN_QUOTES}${MARKER_SPACING})\]|%5[Bb](?:[^\r\n%[\]]|%2[\dA-Fa-f]){0,64}%5[Dd]`;
 // A key can carry a mark or a plural in brackets too ("Name*:", "name(s):")
 const INDEX = String.raw`(?:${IN_BRACKETS}|\.\d+|\*|\([\w ,-]{0,32}\))*`;
 // In quotes, a dotted path is one key ('"card.number"')

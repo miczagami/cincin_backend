@@ -303,6 +303,8 @@ test.each([
   ["a password for a date in brackets, before a URL-encoded equals sign", "password for (1990-05-14)%3D hunter2", ["hunter2"]],
   ["a value under an email in angle brackets in a key's brackets", "password[<jane@example.com>]: x", ["x"]],
   ["a password under a date in a key's brackets", "password[1990-05-14]: hunter2", ["hunter2"]],
+  ["a password under a phone number spaced in a key's brackets, with no separator", "password[ +61412345678 ] hunter2", ["hunter2"]],
+  ["a password under an email's marker spaced in a key's brackets, before what happened", "password[ [email] ] expired: hunter2", ["hunter2"]],
   ["a password under an email in double brackets in a key's brackets", "password[((jane@example.com))]: hunter2", ["hunter2"]],
   ["a password under a date in brackets in angle brackets in a key's brackets", "password[<(1990-05-14)>] = hunter2", ["hunter2"]],
   ["a password under a card in brackets in quotes in a key's brackets", 'password["(4242 4242 4242 4242)"]: hunter2', ["hunter2"]],

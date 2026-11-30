@@ -200,8 +200,37 @@ test.each([
   ["a phone number after a digit", "SMS failed: 2+61412345678 is unreachable (game game-42)", "SMS failed: 2[phone] is unreachable (game game-42)"],
   ["a phone number", "SMS to +61412345678 was dropped (game game-42)", "SMS to [phone] was dropped (game game-42)"],
   ["an address", "Mail to jane@example.com is bouncing (game game-42)", "Mail to [email] is bouncing (game game-42)"],
+  ["a phone number on the line after a password", "password=hunter2\nSMS failed: 2+61412345678 is unreachable", "password=[Filtered]\nSMS failed: 2[phone] is unreachable"],
+  ["a phone number after a carriage return", "password=hunter2\rSMS failed: 2+61412345678 is unreachable", "password=[Filtered]\rSMS failed: 2[phone] is unreachable"],
 ])("scrubbing %s before a parting word keeps the words around it", (_kind, text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
+});
+
+// A sensitive key's value goes when a shape sits between the key and a parting word, or a marker is
+// the key or its index: only a phone number's marker, with no sensitive key before it on its line, is
+// no key ("[phone] is unreachable")
+test.each([
+  ["a password for an email", "password for jane@example.com is hunter2", ["hunter2"]],
+  ["a value after a marker in a key's brackets", "user[token] was s3cr3tv4lue", ["s3cr3tv4lue"]],
+  ["a token's value under a key in brackets", "Error: [token] was s3cr3tv4lue", ["s3cr3tv4lue"]],
+  ["a password after a phone number", "password for jane@example.com, +61412345678 is hunter2", ["hunter2"]],
+  ["a password that was", "Failed login: password for jane@example.com was hunter2 (attempt 3)", ["hunter2"]],
+  ["a password changed", "Password for jane@example.com changed to hunter2", ["hunter2"]],
+  ["a temporary password", "Temporary password for jane@example.com is Xy7pq2Lm", ["Xy7pq2Lm"]],
+  ["a secret", "secret for jane@example.com is s3cr3tValue", ["s3cr3tValue"]],
+  ["a token", "token for jane@example.com is abcdef123456", ["abcdef123456"]],
+  ["a reset token", "Reset token for jane@example.com is abc123def456ghi", ["abc123def456ghi"]],
+  ["a reset code", "reset code for jane@example.com is 834212", ["834212"]],
+  ["a verification code", "Verification code for jane@example.com is 482913", ["482913"]],
+  ["a new PIN", "New PIN for jane@example.com is 4821", ["4821"]],
+  ["an API key set", "api key for jane@example.com set to sk_abc123def456", ["sk_abc123def456"]],
+  ["a display name set", "display name of jane@example.com set to Jane Citizen", ["Jane", "Citizen"]],
+  ["a display name changed", "Display name for jane@example.com changed to Jane Citizen", ["Jane", "Citizen"]],
+  ["a password for a phone number", "password for +61412345678 is hunter2", ["hunter2"]],
+  ["a value after an email in a key's brackets", "user[]jane@ex.com is hunter2", ["hunter2"]],
+  ["a value after a marker in a query's key", "params[email] is jane.citizen", ["jane.citizen"]],
+])("scrubbing removes the value of %s, with a shape or a marker before a parting word", (_kind, text, parts) => {
+  expectGone(text, parts);
 });
 
 // A code written straight on to its key, or before the words that say what it is

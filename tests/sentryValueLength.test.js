@@ -4,6 +4,7 @@
  */
 const { scrubEvent, reportError, withReportDetail } = require("../src/monitoring");
 const { startRecordingSentry } = require("./recordingSentry");
+const { captureConsole } = require("./captureConsole");
 
 const sentry = startRecordingSentry();
 afterAll(() => sentry.stop());
@@ -147,11 +148,35 @@ test("a string scrubbing fails on is filtered, and the event is kept", () => {
     if (String(this).includes("fails here")) throw new RangeError("Maximum call stack size exceeded");
     return replace.apply(this, args);
   });
+  const consoleOut = captureConsole();
   try {
     const event = scrubEvent({ message: "scrubbing fails here", extra: { game: "game-42 ended" } });
 
     expect(event).toEqual({ message: "[Filtered]", extra: { game: "game-42 ended" } });
+    expect(consoleOut.output()).toContain("scrubbing failed on 1 of");
   } finally {
+    consoleOut.restore();
+    spy.mockRestore();
+  }
+});
+
+// A crash in the scrubber is seen in the log, once for the event, with none of the text it failed on
+test("a string scrubbing fails on is logged once for the event, without the string", () => {
+  const replace = String.prototype.replace;
+  const spy = jest.spyOn(String.prototype, "replace").mockImplementation(function (...args) {
+    if (String(this).includes("fails here")) throw new RangeError("Maximum call stack size exceeded");
+    return replace.apply(this, args);
+  });
+  const consoleOut = captureConsole();
+  try {
+    scrubEvent({ message: "password hunter2 fails here", extra: { a: "jane@example.com fails here", b: "game-42 ended" } });
+
+    const lines = consoleOut.output().split("\n");
+    expect(lines).toEqual([expect.stringContaining("[Sentry]")]);
+    expect(lines[0]).toContain("on 2 of");
+    expect(lines[0]).not.toMatch(/hunter2|jane|fails here/);
+  } finally {
+    consoleOut.restore();
     spy.mockRestore();
   }
 });

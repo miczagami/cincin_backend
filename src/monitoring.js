@@ -666,8 +666,10 @@ const CUT_MARGIN = 64;
  * none of a marker the cut splits ("[pho"), so a cut text scrubs to itself: one ending in CUT is
  * scrubbed without it, and keeps it. A string longer than the SDK keeps an error's message (one it cut, or one it
  * doesn't cut, as an error's detail) is read only that far, and cut, however short it scrubs to.
- * A string the scrubber fails on is filtered whole, and the rest of the event is kept.
+ * A string the scrubber fails on is filtered whole, and the rest of the event is kept; it is counted
+ * (failedStrings), so scrubEvent can say so in the log.
  */
+let failedStrings = 0;
 function scrubString(text) {
   try {
     const wasCut = text.endsWith(CUT);
@@ -677,6 +679,7 @@ function scrubString(text) {
     if (scrubbed.length <= VALUE_LENGTH && !tooLong) return wasCut ? scrubbed + CUT : scrubbed;
     return scrubText(withoutSplitMarker(scrubbed.slice(0, VALUE_LENGTH - CUT_MARGIN))) + CUT;
   } catch {
+    failedStrings += 1;
     return FILTERED;
   }
 }
@@ -785,9 +788,14 @@ function scrubEvent(event) {
       .map((crumb) => (crumb.data?.url ? { ...crumb, data: { ...crumb.data, url: withoutQuery(crumb.data.url) } } : crumb));
   }
 
+  failedStrings = 0;
   const scrubbed = scrubValue(event, { kept: (part) => part === "contexts" || SENTRY_OWN_FIELDS.includes(part) });
   if (event.contexts) scrubbed.contexts = scrubContexts(event.contexts);
   if (event.user) scrubbed.user = event.user;
+  // A scrubber that fails is a fault of its own, seen once for the event, with none of the text
+  if (failedStrings > 0) {
+    console.warn(`[Sentry] scrubbing failed on ${failedStrings} of an event's strings, sent as ${FILTERED}`);
+  }
   return scrubbed;
 }
 

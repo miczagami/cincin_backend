@@ -513,11 +513,14 @@ const NEXT_QUOTED_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2})[A-Za-z_][\w-]*
 // in three brackets or quotes at most around those ("(([email]))", "<([date])>", '"([card])"',
 // "((([email])))"), each spaced from the next or not, by a few spaces or tabs at most ("( [card] )",
 // "< ( [date] ) >")
+// Its brackets and quotes are plain ones, an encoded quote opening none, so none closes one either
 const MARKER_OPENER = String.raw`[<(["'\`]`;
+const MARKER_CLOSER = String.raw`[>)\]"'\`]`;
+const MARKER_NESTING = 3;
 const MARKER_SPACING_LENGTH = 4;
 const MARKER_SPACING = String.raw`[ \t]{0,${MARKER_SPACING_LENGTH}}`;
-const MARKER_IN_QUOTES = String.raw`(?:${MARKER_OPENER}${MARKER_SPACING}){0,3}["'\`]?(?:${markerPattern(...Object.keys(MARKERS))})["'\`]?` +
-  String.raw`(?:${MARKER_SPACING}[>)\]"'\`]){0,3}`;
+const MARKER_IN_QUOTES = String.raw`(?:${MARKER_OPENER}${MARKER_SPACING}){0,${MARKER_NESTING}}["'\`]?(?:${markerPattern(...Object.keys(MARKERS))})["'\`]?` +
+  String.raw`(?:${MARKER_SPACING}${MARKER_CLOSER}){0,${MARKER_NESTING}}`;
 // The signs that part a key from its value: ":", "=" (URL-encoded too: "name%3DJane"), "=>", "->" or
 // a fullwidth colon
 const SEPARATOR_SIGN = String.raw`=>|->|[:=\uff1a]|%3[AaDd]`;
@@ -555,9 +558,10 @@ const NUMBER_STARTS = String.raw`[+(]?\d|[A-Za-z]{2}\d{2}|${markerPattern("phone
 // The value's opening quote is not read with the key, so a quoted key straight after a key that
 // isn't sensitive ('Unknown arg: "name": ...') is read from its own quote. A key in brackets can be
 // quoted too, as a shape's marker is where the shape was ('"jane@example.com": ...' is '"[email]": ...')
-// What closes a key in brackets, as MARKER_IN_QUOTES's closers do a marker: brackets or quotes, three
-// at most, each spaced from the one before or not ("[date]  ): ...", '[email])": ...', '[date] ": ...')
-const KEY_CLOSERS = String.raw`(?:${MARKER_SPACING}(?:${QUOTE}|[>)\]])){0,3}`;
+// What closes a key in brackets, as MARKER_IN_QUOTES's closers do a marker: brackets or quotes, as
+// many at most, each spaced from the one before or not ("[date]  ): ...", '[email])": ...', '[date] ": ...'),
+// a quote escaped or encoded too, as QUOTE reads one, as a key's quotes can be
+const KEY_CLOSERS = String.raw`(?:${MARKER_SPACING}(?:${QUOTE}|${MARKER_CLOSER})){0,${MARKER_NESTING}}`;
 const KEY_IN_TEXT = new RegExp(
   String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_QUOTED_WORD})*)(${QUOTED_INDEX})\1|[[(]-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})[\])]${KEY_CLOSERS}|` +
   String.raw`(?:(?<=%[\dA-Fa-f]{2})|(?<![\w%-]))(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +

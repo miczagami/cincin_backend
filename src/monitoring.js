@@ -337,14 +337,14 @@ const PASSWORD_IN_JSON = String.raw`${FAR_SIGN}+(?=@[^\s/@"]*")`;
 // address is gone. Digits and "/" or "#" before an "@" with no address there are a password's
 // ("u:12345/@db", "u:2024/(x)@db", "u:007#bond@db.example.com&a=...").
 const PORT_BEFORE_ADDRESS = String.raw`\d+(?:\/${FAR_SIGN}*\/|[?#]${FAR_SIGN}*[=&/])` +
-  String.raw`(?:${ADDRESS_LOCAL}@${ADDRESS_DOMAIN}(?![\w.-])|${markerPattern("email")})`;
+  String.raw`(?:${ADDRESS_LOCAL}@${ADDRESS_DOMAIN}|${markerPattern("email")})`;
 const PASSWORD_TO_AN_AT = String.raw`(?!${PORT_BEFORE_ADDRESS})${FAR_SIGN}+(?=@)`;
 // After what reads as a host, a name with a dot or localhost, a port is one before an address in
 // any part of its path or query, the first too, however near ("http://127.0.0.1:4194/a/b/jane@x.com",
 // "http://localhost:4194/jane@x.com"), so no reading of a password takes it; after a user, digits
 // and a short path are a password ("u:2024/x/y@db.example.com/x")
 const HOST_PORT_BEFORE_ADDRESS = String.raw`(?<=\/\/(?:[^\s/@:]*\.[^\s/@:]*|localhost):)\d+[/?#]${FAR_SIGN}*?(?<=[/=&])` +
-  String.raw`(?:${ADDRESS_LOCAL}@${ADDRESS_DOMAIN}(?![\w.-])|${markerPattern("email")})`;
+  String.raw`(?:${ADDRESS_LOCAL}@${ADDRESS_DOMAIN}|${markerPattern("email")})`;
 const URL_CREDENTIALS = new RegExp(String.raw`${URL_USER}(?!${HOST_PORT_BEFORE_ADDRESS})` +
   String.raw`(?:${[PASSWORD_BEFORE_HOST_END, PASSWORD_BEFORE_QUERY, PASSWORD_IN_JSON, PASSWORD_TO_AN_AT].join("|")})`, "g");
 const TEXT_PATTERNS = [

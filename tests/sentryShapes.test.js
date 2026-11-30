@@ -42,6 +42,8 @@ test.each([
   ["a URL whose password starts with digits and a #, in a query, an address far after it",
     `dsn=postgres://u:007#bond@db.example.com&a=${"x".repeat(260)}&to=ops@example.com`, ["007#", "bond"]],
   // once its address is gone, a host's port and path are still read as before another "@"
+  ["a long path after a host's port to an address with more joined on to its domain",
+    `GET http://db:4194/${"a/".repeat(150)}jane@example.com_x/t failed`, ["jane", "example.com"]],
   ["a URL whose password starts with digits and a long path to an address, an @ after it",
     `postgres://u:1234/${"a/".repeat(150)}Secret@db.example.com@later`, ["Secret"]],
 ])("scrubbing removes the credentials in %s", (_kind, text, parts) => {
@@ -70,6 +72,8 @@ test.each([
   ["GET http://127.0.0.1:4194/jane@example.com/tail failed", "GET http://127.0.0.1:4194/[email]/tail failed"],
   ['{"url":"http://localhost:4194/a/{b}/jane@example.com","x":"y"}', '{"url":"http://localhost:4194/a/{b}/[email]","x":"y"}'],
   ["GET https://example.com:8443?next=jane@x.com failed", "GET https://example.com:8443?next=[email] failed"],
+  // where the email shape reads one, with more joined on to its domain
+  ["GET http://127.0.0.1:4194/a/jane@example.com-x/t failed", "GET http://127.0.0.1:4194/a/[email]-x/t failed"],
   // once the address is gone too, before another "@"
   ["GET http://127.0.0.1:4194/a/b/jane@example.com/t@later failed", "GET http://127.0.0.1:4194/a/b/[email]/t@later failed"],
   [`GET http://db.internal:4194/jane@example.com?pad=${"x".repeat(300)}@y.com failed`, "GET http://db.internal:4194/[email]?pad=[email] failed"],

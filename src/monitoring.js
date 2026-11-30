@@ -555,21 +555,24 @@ function valueSpan(text, written, { noSeparator, writtenAt, keyEnd }) {
   }
   return afterWord;
 }
-// The value after the key's last word that is a secret's or a name's, as `read` reads it. The key's
-// words can have run on into it, as they can before a separator too ("token fcm_abc:..."): then its
-// line is read from the key's end, as any value's (`from`).
+// The value after the key's last word that is a secret's or a name's, as `read` reads it; a secret's
+// word with no secret after it can be a word of the value of one before it ("secret key1 Jane
+// Doe"). The key's words can have run on into it, as they can before a separator too ("token
+// fcm_abc:..."): then its line is read from the key's end, as any value's (`from`).
 function wordValue(text, words, { writtenAt, keyEnd }, read) {
   for (let i = words.length - 1; i >= 0; i -= 1) {
     const k = normaliseKey(words[i][0]);
     const secret = isSecretWord(words, i);
     if (!secret && !(holdsName(k) && !NOT_KEYS.has(singular(k)))) continue;
-    if (i === words.length - 1) return read(secret ? SECRET_AFTER_KEY : NAME_AFTER_KEY, keyEnd);
+    if (i === words.length - 1) {
+      const value = read(secret ? SECRET_AFTER_KEY : NAME_AFTER_KEY, keyEnd);
+      if (value || !secret) return value;
+      continue;
+    }
     const next = words[i + 1][0];
     // A number a separator follows is the key's index ("password 2: ..."), not its value
     const startsValue = /^["'(]/.test(next) || (secret ? !/^#?\d+$/.test(next) && SECRET_WORD.test(next) : /^[A-Z]/.test(next));
     if (startsValue) return { at: writtenAt + words[i + 1].index, from: keyEnd, lineEnd: lineEndOf(text, keyEnd), inKey: true };
-    // A secret's word with no secret after it can be a word of the value of a key before it
-    // ("secret key1 Jane Doe")
     if (!secret) return null;
   }
   return null;

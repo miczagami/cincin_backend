@@ -98,7 +98,7 @@ test.each([
 test.each([
   ["API key abc123def", "abc123def"], ["secret key abc123def", "abc123def"], ["private key abc123def", "abc123def"],
   ["access key AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"], ["Invalid API key sk-ant-api03-abcDEF123456ghiJKL", "abcDEF123456"],
-  ["invite code X7Y8Z9 rejected", "X7Y8Z9"], ["secret key1 Jane Doe", "Jane"], ["secret code_1 two words here", "words"],
+  ["invite code X7Y8Z9 rejected", "X7Y8Z9"], ["secret key1 Jane Doe", "Jane"], ['secret key1 ["Jane Citizen","Bob Smith"]', "Bob"], ["secret code_1 two words here", "words"],
 ])("scrubbing removes the value straight after the key in %s", (text, value) => {
   expectGone(text, [value]);
 });

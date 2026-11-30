@@ -365,29 +365,29 @@ const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // JSON, and at a second link's "://", so each link is read on its own. A password with no "@"
 // before its run ends runs on to a raw "@" up to 256 characters on instead, across a closing quote
 // or a "://" ('hun",ter2@db', "pa://ss@db"), or to an address there, whatever is before it
-// ('hun",[email]', "ab://[email]", ',"[email]"'), and the rest of the text goes with it, as what it
-// crossed can be a later field or link with a key in it, its value on a later line
-// (PASSWORD_TO_AN_AT; the accepted over-filter). Its host goes with it, its port too (the accepted
-// over-filter): a name whose last part holds a letter ("db", "db.example.com"), or an IPv4 or IPv6
-// address. What is after it, a path, a query or a shape glued on ("@db.0412 345 678"), is read as
-// any text is, its keys' values filtered by the keys.
+// ('hun",[email]', "ab://[email]", ',"[email]"'), and the rest of the text goes with it, as what
+// it crossed can be a later field or link with a key in it, its value on a later line
+// (PASSWORD_TO_TEXT_END; the accepted over-filter). Its host goes with it, its port too (the
+// accepted over-filter): a name whose last part holds a letter ("db", "db.example.com"), or an IPv4
+// or IPv6 address. What is after it, a path, a query or a shape glued on ("@db.0412 345 678"), is
+// read as any text is, its keys' values filtered by the keys.
 const CLOSING_QUOTE = String.raw`"(?=[,:}\]])`;
 // A link's user and its ":" (see TEXT_PATTERNS), straight after its "://": a bracket in it too
 // ("admin[1]:"), and a double quote, but for one that closes a string, which ends it as in compact
-// JSON, unless its ":" is next ('"admin":'), and no "://" after it, where a second link starts (but
-// see WORD_USER). A user that ends in a shape's marker ("ftp://[email]:...") is none: the marker is a
-// key before its ":", whose value goes to the end of its line
+// JSON, unless its ":" is next ('"admin":'), and no "://" after it, where a second link starts
+// (but see USER_BEFORE_SCHEME). A user that ends in a shape's marker ("ftp://[email]:...") is none:
+// the marker is a key before its ":", whose value goes to the end of its line
 const URL_USER = String.raw`(?<=:\/\/)(?:(?!${CLOSING_QUOTE})[^\s/@:])*(?<!${markerPattern(...Object.keys(MARKERS))})"?:(?!\/\/)`;
 // A user before a "://", whose password starts with "//" ("u://hunter2@db", "admin[1]://s3kr1t@db"),
 // as any link's user, but for one with a shape's marker in it, as a link before it left
 // ("http://[Filtered],ftp://jane@host"): it runs as a password with no "@" before its run ends does
-// (PASSWORD_TO_AN_AT), to a second link's user too ("http://http://[email]:...")
-const WORD_USER = String.raw`(?<=:\/\/)(?:(?!${CLOSING_QUOTE}|${markerPattern(...Object.keys(MARKERS))})[^\s/@:])*"?:`;
+// (PASSWORD_TO_TEXT_END), to a second link's user too ("http://http://[email]:...")
+const USER_BEFORE_SCHEME = String.raw`(?<=:\/\/)(?:(?!${CLOSING_QUOTE}|${markerPattern(...Object.keys(MARKERS))})[^\s/@:])*"?:`;
 const PASSWORD_CHAR = String.raw`(?:(?!:\/\/|${CLOSING_QUOTE})\S)`;
 const HOST = String.raw`(?:\d{1,3}(?:\.\d{1,3}){3}|\[[\dA-Fa-f:.]*\]|[\w.-]*[A-Za-z][\w-]*)?(?::\d+)?`;
-const PASSWORD_TO_AN_AT = String.raw`\S{1,256}(?:@|${markerPattern("email")})[\s\S]*`;
-const URL_CREDENTIALS = new RegExp(String.raw`(?:${URL_USER}(?:${PASSWORD_CHAR}*(?:@|${markerPattern("email")})|${PASSWORD_TO_AN_AT})` +
-  String.raw`|${WORD_USER}${PASSWORD_TO_AN_AT})${HOST}`, "g");
+const PASSWORD_TO_TEXT_END = String.raw`\S{1,256}(?:@|${markerPattern("email")})[\s\S]*`;
+const URL_CREDENTIALS = new RegExp(String.raw`(?:${URL_USER}(?:${PASSWORD_CHAR}*(?:@|${markerPattern("email")})|${PASSWORD_TO_TEXT_END})` +
+  String.raw`|${USER_BEFORE_SCHEME}${PASSWORD_TO_TEXT_END})${HOST}`, "g");
 // What a link's credentials and host become (URL_CREDENTIALS's replacement): a host that is a
 // sensitive key's word ("u:p@name Jane", "u:p@password=hunter2"), written as a key is, numbered or not
 // ("pin1", "secret_key"), is no host, so it is left with its "@", its port too, for the key rules; but

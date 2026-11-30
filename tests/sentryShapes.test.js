@@ -31,6 +31,11 @@ test.each([
   ["a card number after words", "Card ending 4242 4242 4242 4242", ["4242"]],
   ["a card number with a group of digits after it", "paid with 4242 4242 4242 4242 99 times", ["4242"]],
   ["a card number after a number", "order 12 4242424242424242 declined", ["4242"]],
+  ["a card number in no-break spaces", "card 4242\u00a04242\u00a04242\u00a04242", ["4242"]],
+  ["a card number in thin spaces", "4242\u20094242\u20094242\u20094242", ["4242"]],
+  ["a card number in en dashes", "4242\u20134242\u20134242\u20134242", ["4242"]],
+  ["a card number in underscores", "4242_4242_4242_4242", ["4242"]],
+  ["a card number in slashes", "4242/4242/4242/4242", ["4242"]],
   ["a card number in groups after a number", "qty 3 4242 4242 4242 4242", ["4242"]],
   ["a card number after a digit", "Card ending 2 4242424242424242", ["4242"]],
   ["a card number after another glued on to a word", "Payment4242424242424242 5555555555554444", ["4242", "5555"]],
@@ -112,6 +117,9 @@ test.each([
   ["a US number in spaces", "Call 202 555 0123", ["202 555", "0123"]],
   ["a US number with its country code in dashes", "Call 1-202-555-0123", ["202-555", "0123"]],
   ["a US number written whole", "Call 2025550123", ["2025550123"]],
+  ["groups apart by thin spaces", "+61\u2009412\u2009345\u2009678", ["412", "345"]],
+  ["groups apart by narrow no-break spaces", "+61\u202f412\u202f345\u202f678", ["412", "345"]],
+  ["groups apart by figure spaces", "0412\u2007345\u2007678", ["412", "345"]],
 ])("scrubbing removes a phone number with %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });

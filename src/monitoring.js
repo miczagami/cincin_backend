@@ -158,7 +158,7 @@ function luhn(digits) {
 }
 // The run is tried whole, then up to each gap in it from the last ("4242 4242 4242 4242 1")
 function cardOrNot(match) {
-  const ends = [match.length, ...[...match.matchAll(/[ .-]/g)].map((gap) => gap.index).reverse()];
+  const ends = [match.length, ...[...match.matchAll(new RegExp(CARD_GAP, "g"))].map((gap) => gap.index).reverse()];
   for (const end of ends) {
     const digits = match.slice(0, end).replace(/\D/g, "");
     if (digits.length >= 13 && luhn(digits)) return `[card]${match.slice(end)}`;
@@ -186,8 +186,11 @@ function ibanChecks(characters) {
 }
 const ibanOrNot = (match) => (/^[A-Z]{2}/.test(match) || ibanChecks(match.replace(/[ -]/g, "")) ? "[iban]" : match);
 
-// Between a phone number's digits: one or two spaces, dots, no-break spaces or dashes
-const GAP = String.raw`[ .\u00a0\u2013-]`;
+// Between a phone number's digits: one or two spaces (no-break, thin and figure spaces too), dots or
+// dashes
+const GAP = String.raw`[ .\u00a0\u2007\u2009\u202f\u2013\u2014-]`;
+// Between a card number's: any of those, an underscore or a slash
+const CARD_GAP = String.raw`[ .\u00a0\u2007\u2009\u202f\u2013\u2014_/-]`;
 const PHONE_GAP = String.raw`${GAP}{0,2}`;
 const MONTH = String.raw`(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?`;
 // After a date: no digit, or the start of another date ("1990-05-141990-05-14")
@@ -210,8 +213,10 @@ const NOT_IN_RUN_AFTER = String.raw`(?<!\d[A-Za-z]{0,24}|(?<![A-Za-z0-9])[A-Fa-f
 const NOT_IN_RUN_BEFORE = String.raw`(?!\d|[A-Fa-f]{1,24}(?:\d|(?![A-Za-z0-9])))`;
 // A number written in groups, as no ID's digits are, can have anything glued on to it ("Call 0412 345
 // 678abc"): one with a gap in its first or last digits (fewer than a number written whole holds)
-const GROUPED_FROM_HERE = String.raw`(?=\d{1,8}${GAP})`;
-const GROUPED_TO_HERE = String.raw`(?<=${GAP}\d{1,8})`;
+const groupedFromHere = (gap) => String.raw`(?=\d{1,8}${gap})`;
+const groupedToHere = (gap) => String.raw`(?<=${gap}\d{1,8})`;
+const GROUPED_FROM_HERE = groupedFromHere(GAP);
+const GROUPED_TO_HERE = groupedToHere(GAP);
 // Nor inside a UUID, whose groups of hex digits are apart by dashes as a phone number's can be
 // ("3af51700-0412-4123-..."). `marker`: what a shape found anywhere else becomes, or a function of it.
 const UUID = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/g;
@@ -279,16 +284,16 @@ const TEXT_PATTERNS = [
   // is a phone number's digits), so each digit starts a number at most once, but after a number of
   // its own ("order 12 4242...", "...4242 5555..."). Written in groups, as no ID is, anything can
   // follow it.
-  [new RegExp(String.raw`(?<![\d+]|\d[.-]|(?:\d[ .-]|\+|\()\d{1,4}\)?[ ])(?:${NOT_IN_RUN_AFTER}|${GROUPED_FROM_HERE})[2-6]\d(?:[ .-]?\d){11,17}(?!\d)` +
-    String.raw`(?:${NOT_IN_RUN_BEFORE}|${GROUPED_TO_HERE})`, "g"),
+  [new RegExp(String.raw`(?<![\d+]|\d[.-]|(?:\d[ .-]|\+|\()\d{1,4}\)?[ ])(?:${NOT_IN_RUN_AFTER}|${groupedFromHere(CARD_GAP)})[2-6]\d(?:${CARD_GAP}?\d){11,17}(?!\d)` +
+    String.raw`(?:${NOT_IN_RUN_BEFORE}|${groupedToHere(CARD_GAP)})`, "g"),
     outsideUuids(cardOrNot), "card"],
   // Phone numbers, wherever they are written ("phone0412345678"): a country code ("+61", "(+61)")
   // and 7 to 13 digits more, among them an area or trunk code in brackets ("+61 (0) 412 ...",
   // "+1 (555) 123-4567"); a "0" and 8 to 12 more; an area code in brackets ("(02) 9876 5432",
   // "(202) 555-0123") and 7 to 12 more; or a country code with no "+": 61, 64 or 44 and 8 to 13 more,
   // or 1 and 10 more; or a US number, three, three and four digits, apart the same way or not, with
-  // a "1-" or not ("202-555-0123", "2025550123"). Digits can be apart by a PHONE_GAP. A number never starts inside a run of
-  // digits, so each digit starts one at most once. One that starts with a "+" or an area code in
+  // a "1-" or not ("202-555-0123", "2025550123"). Digits can be apart by a PHONE_GAP. A number
+  // never starts inside a run of digits, so each digit starts one at most once. One that starts with a "+" or an area code in
   // brackets, as no ID does, can have letters and digits straight after it ("+61412345678a1").
   [new RegExp([
     String.raw`(?:(?<!\+)\+|\(\+)\d{1,3}\)?(?:${PHONE_GAP}(?:\(\d{1,4}\)|\d)){7,13}(?!\d)`,

@@ -356,8 +356,10 @@ const SEPARATOR_SIGN = String.raw`=>|->|[:=\uff1a]|%3[AaDd]`;
 // A dash, a bar or a tilde between spaces ("name — Jane")
 const SPACED_DASH = String.raw`[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t])`;
 // A link's user and its ":" (see TEXT_PATTERNS), straight after its "://", with no double quote in it,
-// which ends a string in JSON, and no "://" after it, where a second link starts
-const URL_USER = String.raw`(?<=:\/\/)[^\s/@:"]*:(?!\/\/)`;
+// which ends a string in JSON, and no "://" after it, where a second link starts. A user that ends
+// in a shape's marker ("ftp://[email]:...") is none: the marker is a key before its ":", whose value
+// goes to the end of its line
+const URL_USER = String.raw`(?<=:\/\/)[^\s/@:"]*(?<!\]):(?!\/\/)`;
 // A quote: ", ' or `, or one escaped with a backslash, as JSON inside a string writes it, or by HTML
 // ("&quot;"), JSON's "\u0022" or a URL ("%22")
 const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;

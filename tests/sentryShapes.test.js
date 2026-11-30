@@ -189,6 +189,17 @@ test.each([
   expect(scrub(scrubbed)).toBe(scrubbed);
 });
 
+// A user that is an address, or another shape's marker, is a key before its ":", so its value goes to
+// the end of its line, and the next line when its value is empty
+test.each([
+  ["ftp://jane@example.com:s3cret@files.example.com/x", "ftp://[email]:[Filtered]"],
+  ["http://jane@ex.com:pw@db@<Jane Citizen,;x", "http://[email]:[Filtered]"],
+  ["http://;[date][phone]:@\n was Jane Citizen", "http://;[date][phone]:[Filtered]"],
+])("scrubbing reads a shape before a link's \":\" as a key: %j", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
 // A second link after a sign is a link of its own
 test.each([
   ["postgresql://u:pa?ss@db.example.com,postgresql://v:s3cret@db2.example.com", "postgresql://[Filtered],postgresql://[Filtered]"],

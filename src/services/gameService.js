@@ -1035,8 +1035,9 @@ class OverlappingEndFailed extends AppError {
  * players and guesses, whether this call ended it, whether it waited on another end, and whether
  * the game this call ended could not be read after (then `game` is only its ID and how it ended). Ends of one game
  * run one at a time: an end that comes while another is running waits for it and is answered by
- * how it went: never endedNow, and if the game did not end, an OverlappingEndFailed (with
- * waitedOnAnotherEnd set). So of several ends, only the one that ended the game says so.
+ * how it went: never endedNow, unread as that end was (then with the game it answered with, not read
+ * again), and if the game did not end, an OverlappingEndFailed (with waitedOnAnotherEnd set). So of
+ * several ends, only the one that ended the game says so.
  * `userId`, the player whose action ended it, if any, names them on a fault that is reported. A
  * failure is tagged for its report (reportTags) with game_end, the end's `reason`, so every caller
  * reports it alike.
@@ -1056,7 +1057,9 @@ const taggedWithEnd = (err, reason) => Object.assign(err, { reportTags: { ...err
 async function endOrWaitOnEnd(gameId, reason, { userId }) {
   const running = endsRunning.get(gameId);
   if (running) {
-    await running.catch(() => {}); // its own caller hears why it failed
+    const ran = await running.catch(() => null); // its own caller hears why it failed
+    // It ended the game and couldn't read it (and reported that): this end is answered as it was
+    if (ran?.unread) return { game: ran.game, endedNow: false, waited: true, unread: true };
     const game = await findEndedGame(gameId);
     if (game.status !== "COMPLETED") throw new OverlappingEndFailed();
     return { game, endedNow: false, waited: true };
@@ -1141,12 +1144,13 @@ async function runEnd(gameId, reason, { userId }) {
     return 0;
   });
 
-  // Once this end has committed, the game has ended whatever goes wrong after: a fault reading the
-  // game it ended is reported, not passed on, and the end is answered with the game as it ended,
-  // unread (`unread`), so its room is told with no results
+  // Once this end has committed (a try ended the game, or one was tried again and the game has
+  // completed: the first committed, and its answer was lost), the game has ended whatever goes wrong
+  // after: a fault reading the game it ended is reported, not passed on, and the end is answered with
+  // the game as it ended, unread (`unread`), so its room is told with no results
   let unread = false;
   const game = await findEndedGame(gameId).catch((err) => {
-    if (!transitioned) throw err;
+    if (!transitioned && !triedAgain) throw err;
     console.error(`[Game] ended game ${gameId} not read: ${err.message}`);
     reportError(taggedWithEnd(err, reason), { userId });
     unread = true;

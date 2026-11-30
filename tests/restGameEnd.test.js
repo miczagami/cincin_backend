@@ -13,6 +13,7 @@ jest.mock("../src/config/database", () => ({
 jest.mock("../src/services/palateProfileService", () => ({ recordGameResults: jest.fn() }));
 
 const http = require("http");
+const { io: ioClient } = require("socket.io-client");
 const prisma = require("../src/config/database");
 const palateProfileService = require("../src/services/palateProfileService");
 const { signIn } = require("./signedIn");
@@ -21,11 +22,14 @@ const { captureConsole } = require("./captureConsole");
 
 const sentry = startRecordingSentry();
 const app = require("../src/app");
-const { initSocketServer } = require("../src/config/socketServer");
+const { initSocketServer, endGame } = require("../src/config/socketServer");
+const gameService = require("../src/services/gameService");
 const { listenDuringTests } = require("./listening");
 
 // A socket server, as the API runs one, so an end over the API tells the game's room
-const io = initSocketServer(http.createServer());
+const socketServer = http.createServer();
+const io = initSocketServer(socketServer);
+beforeAll((done) => { socketServer.listen(0, "127.0.0.1", done); });
 
 const HOST = { id: "user-7f3a", displayName: "Jane Doe", subscriptionTier: "FREE", ageVerified: true, emailVerified: true, deletedAt: null };
 // The host as a player, as the game's results read them
@@ -38,6 +42,7 @@ const GAME = {
 const server = listenDuringTests(app);
 afterAll(async () => {
   io.close();
+  socketServer.closeAllConnections();
   await sentry.stop();
 });
 let consoleOut;
@@ -217,4 +222,82 @@ test("an End that ends nothing and then can't read the game fails", async () => 
   prisma.$transaction.mockResolvedValue(0); // nothing left to end
 
   expect((await post("/games/game-1/end")).status).toBe(500);
+});
+
+// A socket of the host's in the game's room, recording each game:ended and game:end-failed it gets
+async function hostInRoom(gameId) {
+  const socket = ioClient(`http://127.0.0.1:${socketServer.address().port}`, { auth: { token }, transports: ["websocket"], reconnection: false });
+  await new Promise((resolve, reject) => { socket.once("connect", resolve); socket.once("connect_error", reject); });
+  io.in(socket.id).socketsJoin(`game:${gameId}`);
+  const told = [];
+  for (const event of ["game:ended", "game:end-failed"]) socket.on(event, (data) => told.push([event, data]));
+  return { told, close: () => socket.disconnect() };
+}
+
+// The end commits once let, and every read of the game after it fails: an end that waited on it is
+// answered as it was, so the room is told once that the game ended, and the fault reported once
+test("an end that waits on an end that can't read the game it ended answers as it, and the fault is reported once", async () => {
+  let commit;
+  const committing = new Promise((resolve) => { commit = resolve; });
+  let started;
+  const ending = new Promise((resolve) => { started = resolve; });
+  let committed = false;
+  prisma.$transaction.mockImplementation(async () => {
+    started();
+    await committing;
+    committed = true;
+    return 1;
+  });
+  prisma.game.findUnique.mockImplementation(async () => {
+    if (committed) throw new Error("Connection refused (both ends)");
+    return { ...GAME, players: [PLAYER] };
+  });
+  const room = await hostInRoom("game-1");
+  try {
+    const hostEnd = post("/games/game-1/end");
+    await ending;
+    const automaticEnd = endGame("game-1", "ALL_OPTED_OUT");
+    const anotherEnd = gameService.endGameOnce("game-1", "ALL_OPTED_OUT");
+    commit();
+
+    expect((await hostEnd).status).toBe(200);
+    expect(await automaticEnd).toBe(true);
+    expect(await anotherEnd).toEqual({
+      game: expect.objectContaining({ id: "game-1", status: "COMPLETED", endReason: "HOST_ENDED" }), endedNow: false, waited: true, unread: true,
+    });
+    const events = await sentry.events();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ exception: { values: [{ value: "Connection refused (both ends)" }] }, tags: { game_end: "HOST_ENDED" } });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(room.told).toEqual([["game:ended", { gameId: "game-1", reason: "HOST_ENDED", results: null }]]);
+  } finally {
+    room.close();
+  }
+});
+
+// The first try committed, and its answer was lost: the game has ended, by this End, though it can't
+// be read after
+test("an End whose first try commits but loses its answer, and can't read the game after, is answered as one", async () => {
+  let committed = false;
+  prisma.game.findUnique.mockImplementation(async () => {
+    if (committed) throw new Error("Connection refused (answer lost)");
+    return { ...GAME, players: [PLAYER] };
+  });
+  prisma.$transaction
+    .mockImplementationOnce(async () => { committed = true; throw new Error("Connection reset by peer"); })
+    .mockResolvedValue(0); // the second try finds nothing left to end
+  const room = await hostInRoom("game-1");
+  try {
+    const { status, body } = await post("/games/game-1/end");
+
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ id: "game-1", status: "COMPLETED", endReason: "HOST_ENDED" });
+    const events = await sentry.events();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ exception: { values: [{ value: "Connection refused (answer lost)" }] }, tags: { game_end: "HOST_ENDED" } });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(room.told).toEqual([["game:ended", { gameId: "game-1", reason: "HOST_ENDED", results: null }]]);
+  } finally {
+    room.close();
+  }
 });

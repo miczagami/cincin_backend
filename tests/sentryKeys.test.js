@@ -322,6 +322,13 @@ test.each([
   ["a value in square brackets after an expired token", "token expired [hunter2]", ["hunter2"]],
   ["a name after a nickname changed", "nickname changed, Jane", ["Jane"]],
   ["a value after what happened to a token, in capitals", "Token EXPIRED again", ["again"]],
+  // a word in any script starts the value
+  ["a Cyrillic password after an expired token", "token expired пароль123", ["пароль"]],
+  ["a Cyrillic name changed", "name changed Анна Петрова", ["Анна", "Петрова"]],
+  ["a Greek nickname updated", "nickname updated Ωμέγα", ["Ωμέγα"]],
+  ["a Chinese name changed", "name changed 李明", ["李明"]],
+  ["a password with umlauts after an expired token", "token expired äöü12345", ["äöü"]],
+  ["an accented name changed", "name changed Élodie", ["É", "lodie"]],
 ])("scrubbing removes %s after what happened to it", (_kind, text, parts) => {
   expectGone(text, parts);
 });

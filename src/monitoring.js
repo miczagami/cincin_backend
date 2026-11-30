@@ -632,10 +632,10 @@ const SAYS_WHAT_HAPPENED = String.raw`(?:expired|invalid|missing|required|revoke
 const SECRET_VALUE_START = String.raw`(?:["'(]|(?!${SAYS_WHAT_HAPPENED})(?:[^\s"'(]*\d|[^\s"'(]{6}))`;
 const HAPPENED_AT = new RegExp(SAYS_WHAT_HAPPENED, "iy");
 // Where a value starts after a word that says what happened to a secret or a name: at the next word
-// on its line, past the spaces and signs before it ("expired, abc", "expired,abc", "expired 'abc'"),
-// or at a filtered value's "[", so a text scrubbed again reads it as it did; none when only signs are
-// left on the line ("token expired.")
-const VALUE_AFTER_HAPPENED = /[^\w\r\n[]*(?=[\w[])/y;
+// on its line, in any script ("пароль123", "Élodie", "李明"), past the spaces and signs before it
+// ("expired, abc", "expired,abc", "expired 'abc'"), or at a filtered value's "[", so a text scrubbed
+// again reads it as it did; none when only signs are left on the line ("token expired.")
+const VALUE_AFTER_HAPPENED = /[^\p{L}\p{N}_\r\n[]*(?=[\p{L}\p{N}_[])/uy;
 const SECRET_AFTER_KEY = new RegExp(String.raw`${SECRET_VALUE_START}[^\r\n]*`, "iy");
 const SECRET_WORD = new RegExp(String.raw`^${SECRET_VALUE_START}`, "i");
 // A name's: a quote or a bracket, or a capitalised word ("name Jane Citizen", "Name Jane")

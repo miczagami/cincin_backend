@@ -494,9 +494,9 @@ function numberAfter(lastTwoWords, whole) {
 // A word that starts like a number or an IBAN ends a key's words (NEXT_WORD), so that the number is
 // read as the key's value. When no number goes with the key, the key goes on past that word to its
 // separator ("password DE89: x", "name DE89 x: y"), and the value is after it (`rest` is the rest of
-// the key). A ":" with a digit after it is a time's ("10:00"), no separator.
+// the key).
 const KEY_GOES_ON = new RegExp(
-  String.raw`(?<rest>(?:${NUMBER_STARTS})[\w-]*(?:${NEXT_WORD}){0,3}${INDEX}(?!\s*[:\uff1a]\d)${SEPARATOR}[^\S\r\n]*(?:${QUOTE})?)` +
+  String.raw`(?<rest>(?:${NUMBER_STARTS})[\w-]*(?:${NEXT_WORD}){0,3}${INDEX}${SEPARATOR}[^\S\r\n]*(?:${QUOTE})?)` +
   String.raw`[^\r\n]*`, "y");
 // A timestamp straight after a key is its value, whole ("address 2026-11-29T10:00:00Z")
 const TIMESTAMP_AFTER_KEY = /(?:19|20)\d{2}-\d{2}-\d{2}(?:T|[ \t]+(?:at[ \t]+)?)\d{1,2}:\d{2}[^\r\n]*/y;
@@ -711,7 +711,7 @@ function scrubValue(value, { names = true, kept = () => false } = {}) {
   if (typeof value === "number") return scrubNumber(value);
   if (Array.isArray(value)) return value.map((inner) => scrubValue(inner, rules));
   if (value && typeof value === "object") {
-    const used = new Set(Object.keys(value).filter((key) => kept(key, value[key])));
+    const used = new Set();
     return Object.fromEntries(Object.entries(value).map(([key, inner]) => {
       if (kept(key, inner)) return [key, inner];
       const sensitive = !SHAPED_KEY.test(key) && isSensitiveKey(key, { names });

@@ -38,6 +38,7 @@ test.each([
   ["a card number in en dashes", "4242\u20134242\u20134242\u20134242", ["4242"]],
   ["a card number in underscores", "4242_4242_4242_4242", ["4242"]],
   ["a card number in slashes", "4242/4242/4242/4242", ["4242"]],
+  ["a card number in underscores with a group of digits after it", "paid with 4242_4242_4242_4242_99 times", ["4242"]],
   ["a card number in groups after a number", "qty 3 4242 4242 4242 4242", ["4242"]],
   ["a card number after a digit", "Card ending 2 4242424242424242", ["4242"]],
   ["a card number after another glued on to a word", "Payment4242424242424242 5555555555554444", ["4242", "5555"]],
@@ -124,6 +125,10 @@ test.each([
   ["groups apart by figure spaces", "0412\u2007345\u2007678", ["412", "345"]],
 ])("scrubbing removes a phone number with %s", (_kind, text, parts) => {
   expectGone(text, parts);
+});
+
+test("a US number's country code goes with it", () => {
+  expect(scrub("Call 1-202-555-0123 now")).toBe("Call [phone] now");
 });
 
 test.each([

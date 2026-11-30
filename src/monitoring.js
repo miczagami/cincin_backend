@@ -468,8 +468,9 @@ const PARTING_WORD = String.raw`(?:${["is", "was", "on", "are", "were"].map(inAn
 const NEXT_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2}|${PARTING_WORD})[A-Za-z_][\w-]*|\([\w ,-]{1,64}\)|#?\d{1,4}(?=[ \t]*[:=]))`;
 // A quoted key ends at its closing quote, so a parting word in it is one of its words ("Error on password")
 const NEXT_QUOTED_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2})[A-Za-z_][\w-]*|\([\w -]{1,32}\))`;
-// A shape's marker, in quotes or brackets or not ('"[email]"', "<[email]>", "([email])", "[[email]]")
-const MARKER_IN_QUOTES = String.raw`[<([]?["'\`]?(?:${markerPattern(...Object.keys(MARKERS))})["'\`]?[>)\]]?`;
+// A shape's marker, in quotes or brackets or not ('"[email]"', "<[email]>", "([email])", "[[email]]"),
+// spaced in its brackets or not ("( [card] )")
+const MARKER_IN_QUOTES = String.raw`[<([]?[ \t]?["'\`]?(?:${markerPattern(...Object.keys(MARKERS))})["'\`]?[ \t]?[>)\]]?`;
 // ":", "=" (URL-encoded too: "name%3DJane"), "=>", "->", or a parting word and any ":" or "=" after
 // it ("is: ...")
 // A fullwidth colon or a "#" too ("Acc#1234"), a separator URL-encoded twice ("name%253DJane"), and a
@@ -477,7 +478,7 @@ const MARKER_IN_QUOTES = String.raw`[<([]?["'\`]?(?:${markerPattern(...Object.ke
 // or a ":", "=", "=>" or "->" is no key of its own, quoted, in brackets or not: the key reads past it
 // ("password for jane@example.com is ...", "password for <jane@example.com> is ...", "password for
 // (1990-05-14): ...")
-const MARKED_SEPARATOR = String.raw`[ \t]*(?:=>|->|[:=\uff1a])`;
+const MARKED_SEPARATOR = String.raw`[ \t]*(?:=>|->|[:=\uff1a]|%3[AaDd])`;
 const SEPARATOR = String.raw`(?:\s*(?:=>|->|[:=\uff1a#]|%3[AaDd]|%253[AaDd])|[ \t]+${MARKER_IN_QUOTES}${MARKED_SEPARATOR}|` +
   String.raw`[ \t]+(?:${MARKER_IN_QUOTES}[ \t]+)?${PARTING_WORD}(?:[ \t]*[:=])?|[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t]))`;
 // An index or a key in brackets after a key, as a query string or a flattened object writes it
@@ -485,8 +486,9 @@ const SEPARATOR = String.raw`(?:\s*(?:=>|->|[:=\uff1a#]|%3[AaDd]|%253[AaDd])|[ \
 // dot ("card.number", "user.2fa_secret"), the path before it read with it (parentPath), but not at
 // an index's digits alone, so a long run of indexes is read once.
 // What brackets hold can be spaced or quoted ("names[ 1 ]", "user['first name']"), and brackets can
-// be URL-encoded ("guestPlayerNames%5B0%5D"), what they hold too, but for another bracket
-const IN_BRACKETS = String.raw`\[[^\][\r\n]{0,64}\]|%5[Bb](?:[^\r\n%[\]]|%2[\dA-Fa-f]){0,64}%5[Dd]`;
+// be URL-encoded ("guestPlayerNames%5B0%5D"), what they hold too, but for another bracket, unless it
+// is a shape's marker's ("password[[date]]", "password[<[email]>]")
+const IN_BRACKETS = String.raw`\[(?:[^\][\r\n]{0,64}|${MARKER_IN_QUOTES})\]|%5[Bb](?:[^\r\n%[\]]|%2[\dA-Fa-f]){0,64}%5[Dd]`;
 // A key can carry a mark or a plural in brackets too ("Name*:", "name(s):")
 const INDEX = String.raw`(?:${IN_BRACKETS}|\.\d+|\*|\([\w ,-]{0,32}\))*`;
 // In quotes, a dotted path is one key ('"card.number"')
@@ -501,7 +503,7 @@ const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // isn't sensitive ('Unknown arg: "name": ...') is read from its own quote. A key in brackets can be
 // quoted too, as a shape's marker is where the shape was ('"jane@example.com": ...' is '"[email]": ...')
 const KEY_IN_TEXT = new RegExp(
-  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_QUOTED_WORD})*)(${QUOTED_INDEX})\1|[[(]-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})[\])](?:${QUOTE}|[>)\]])?|` +
+  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_QUOTED_WORD})*)(${QUOTED_INDEX})\1|[[(]-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})[\])](?:${QUOTE})?[ \t]?[>)\]]{0,2}|` +
   String.raw`(?:(?<=%[\dA-Fa-f]{2})|(?<![\w%-]))(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +
   String.raw`(?:${SEPARATOR}[^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+(?=\S)|[ \t]*(?=[\r\n]|$)))`, "g");
 /**

@@ -661,12 +661,25 @@ function scrubValue(value, { names = true, kept = () => false } = {}) {
   if (typeof value === "number") return scrubNumber(value);
   if (Array.isArray(value)) return value.map((inner) => scrubValue(inner, rules));
   if (value && typeof value === "object") {
+    const used = new Set(Object.keys(value).filter((key) => kept(key, value[key])));
     return Object.fromEntries(Object.entries(value).map(([key, inner]) => {
       if (kept(key, inner)) return [key, inner];
-      return [shaped(key, KEY_SHAPES), isSensitiveKey(key, { names }) ? FILTERED : scrubValue(inner, rules)];
+      const sensitive = !SHAPED_KEY.test(key) && isSensitiveKey(key, { names });
+      return [unused(shaped(key, KEY_SHAPES), used), sensitive ? FILTERED : scrubValue(inner, rules)];
     }));
   }
   return value;
+}
+
+// A key an address or a phone number became, which a scrub again reads as it was read
+const SHAPED_KEY = /^\[(?:email|phone)\](?:#\d+)*$/;
+// `key`, or, when another key is already it (two addresses that are each "[email]"), it numbered:
+// "[email]#2". Marked as used.
+function unused(key, used) {
+  let free = key;
+  for (let n = 2; used.has(free); n += 1) free = `${key}#${n}`;
+  used.add(free);
+  return free;
 }
 
 // What Sentry records itself, kept as it is: IDs, so an event and its trace can be found, and the

@@ -77,6 +77,13 @@ test("scrubbing keeps a short part of a path after a token's", () => {
   expect(scrub("GET /invite/accept 404")).toBe("GET /invite/accept 404");
 });
 
+test("object keys that become the same marker each keep their value", () => {
+  const { extra } = scrubEvent({ extra: { "jane@a.com": "first", "bob@b.com": "second", "[email]#2": "third" } });
+
+  expect(Object.values(extra).sort()).toEqual(["first", "second", "third"]);
+  expect(scrubEvent({ extra }).extra).toEqual(extra);
+});
+
 test("an object key that is an email address or a phone number becomes a marker", () => {
   const { extra } = scrubEvent({ extra: { "jane@example.com": "joined", "+61 412 345 678": "called" } });
 

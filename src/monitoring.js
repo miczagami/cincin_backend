@@ -389,9 +389,11 @@ const URL_CREDENTIALS = new RegExp(String.raw`(?:${URL_USER}(?:${PASSWORD_CHAR}*
   String.raw`|${WORD_USER}${PASSWORD_TO_AN_AT})${HOST}`, "g");
 // What a link's credentials and host become: a host that is a sensitive key's word ("u:p@name Jane",
 // "u:p@password=hunter2") is no host, so it is left with its "@", its port too, for the key rules
+// (read from its last "@", and its name's last part apart, so a long name is read once)
 const linkCredentials = (credentials) => {
-  const host = /@([\w.-]*[A-Za-z][\w-]*)(?::\d+)?$/.exec(credentials);
-  return host && isSensitiveKey(host[1]) ? `${FILTERED}${host[0]}` : FILTERED;
+  const host = /^@([\w.-]+)(?::\d+)?$/.exec(credentials.slice(credentials.lastIndexOf("@")));
+  const named = host && /[A-Za-z]/.test(host[1].slice(host[1].lastIndexOf(".") + 1));
+  return named && isSensitiveKey(host[1]) ? `${FILTERED}${host[0]}` : FILTERED;
 };
 // A phone number (see TEXT_PATTERNS), which ends before a digit only where a UUID starts
 // ("202-555-0123" of "202-555-012312345678-1234-...")

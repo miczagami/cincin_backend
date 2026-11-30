@@ -172,6 +172,10 @@ test.each([
   ["the value of a quoted column Postgres found taken", 'Unique constraint failed\nDETAIL: Key ("displayName")=(Jane Citizen) already exists.', ["Jane", "Citizen"]],
   ["the values of columns Postgres found taken together", 'DETAIL: Key ("userId", token)=(cmx2iis9z0000134rxwbgndga, ExponentPushToken[abc123]) already exists.', ["ExponentPushToken", "abc123"]],
   ["the values of quoted columns Postgres found taken together", 'DETAIL: Key ("userId", "fcm")=(cmx2iis9z0000134rxwbgndga, fcm-abc123) already exists.', ["fcm-abc123"]],
+  // A column is read as the shapes in it leave it, so a text scrubbed again reads it as it did
+  ["the value of a column Postgres found taken whose name holds a card number", "cvcKey (/4242424242424242)=(jane@x.com) already exists.", ["4242", "jane@"]],
+  ["the value of a column Postgres found taken whose name is an address", "Key (jane@x.com)=(hunter2) already exists.", ["jane@", "hunter2"]],
+  ["the value of a column Postgres found taken whose name is a phone number", "Key (0412345678)=(Jane Citizen) already exists.", ["0412345678", "Jane"]],
   ["two rows Postgres failed on", "Failing row contains (u1, Jane).\nFailing row contains (u2,\nBob Smith).", ["Jane", "Bob"]],
   ["a row Postgres failed on with a value holding a closing bracket", "Failing row contains (u1, ':-)' Jane\nCitizen, x).", ["Citizen"]],
   ["a row Postgres failed on that the text cuts before it closes", "Failing row contains (u1, Jane\nCitizen", ["Citizen"]],

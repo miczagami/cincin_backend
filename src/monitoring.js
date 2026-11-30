@@ -278,6 +278,7 @@ function afterRow(row) {
   }
   return "";
 }
+const TAKEN_KEY = /(Key \()([^()\r\n]{1,256})(\)=)\([^\r\n]*/g;
 // Where an IBAN ends: before no letter or digit, or where another starts ("...3000de8937...")
 const IBAN_END = String.raw`(?:(?![A-Za-z0-9])|(?=[A-Za-z]{2}\d{2}))`;
 const TEXT_PATTERNS = [
@@ -290,10 +291,12 @@ const TEXT_PATTERNS = [
   // The row Postgres failed to write, which holds its columns' values, over lines too (failedRow)
   { pattern: FAILED_ROW, replacement: (_, before, row) => `${before}${FILTERED}${afterRow(row)}` },
   // The values Postgres found taken ("Key (email)=(jane@example.com) already exists."), to the end of
-  // the line, when a column of them is a sensitive key, quoted or not ('Key ("userId", token)=(...)')
+  // the line, when a column of them is a sensitive key, quoted or not ('Key ("userId", token)=(...)'),
+  // read as the shapes the patterns after this one find in it leave it ("Key (jane@x.com)=" is
+  // "Key ([email])="), so a text scrubbed again reads it as it did
   {
-    pattern: /(Key \()([^()\r\n]{1,256})(\)=)\([^\r\n]*/g,
-    replacement: (key, open, columns, close) => (columns.split(",").some((column) => isSensitiveKey(column.replace(/"/g, "")))
+    pattern: TAKEN_KEY,
+    replacement: (key, open, columns, close) => (shaped(columns, AFTER_TAKEN_KEY).split(",").some((column) => isSensitiveKey(column.replace(/"/g, "")))
       ? `${open}${columns}${close}${FILTERED}` : key),
   },
   // A Slack webhook's path, which posts to its channel
@@ -393,6 +396,8 @@ const TEXT_PATTERNS = [
   { pattern: /(?<![A-Za-z])(otp|pin|code|cvc|cvv)\d{3,}/gi, replacement: outsideIds((code) => code.replace(/\d+$/, FILTERED)) },
   { pattern: /(?<![\w.])\d{4,8}(?=[ \t]+is[ \t]+your[ \t]+(?:[\w-]+[ \t]+){0,2}(?:code|otp|pin|passcode|password)\b)/gi, replacement: FILTERED },
 ];
+// The patterns after the one that reads the values Postgres found taken
+const AFTER_TAKEN_KEY = TEXT_PATTERNS.slice(TEXT_PATTERNS.findIndex(({ pattern }) => pattern === TAKEN_KEY) + 1);
 
 // Keys inside text: JSON, JS object literals (Prisma echoes its arguments), key=value and
 // command-line options ("--password=..."). A key is a word, which can start with a digit

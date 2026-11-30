@@ -392,13 +392,15 @@ const URL_CREDENTIALS = new RegExp(String.raw`(?:${URL_USER}(?:${PASSWORD_CHAR}*
 // sensitive key's word ("u:p@name Jane", "u:p@password=hunter2"), written as a key is, numbered or not
 // ("pin1", "secret_key"), is no host, so it is left with its "@", its port too, for the key rules; but
 // not one with a "." in it, a "-" before more of it, or a digit and letters, as a host's name has
-// ("auth-db", "token-service", "passwordZq9valueQ"), nor one before a double quote
-// ('password":"...'), which no key rule reads, where a marker before its sign is a key (read from
-// its last "@", so a long name is read once)
+// ("auth-db", "token-service", "passwordZq9valueQ"), nor one before a quote of any form
+// ('password":"...', "password&quot;:..."), which no key rule reads, where a marker before its sign
+// is a key (read from its last "@", so a long name is read once)
 const KEY_WORD_HOST = /^@([A-Za-z_]+\d*-*)(?::\d+)?$/;
+const QUOTE_HERE = new RegExp(QUOTE, "y");
 const filterLinkCredentials = (credentials, at, text) => {
   const host = KEY_WORD_HOST.exec(credentials.slice(credentials.lastIndexOf("@")));
-  return host && text[at + credentials.length] !== '"' && isSensitiveKey(host[1]) ? `${FILTERED}${host[0]}` : FILTERED;
+  QUOTE_HERE.lastIndex = at + credentials.length;
+  return host && !QUOTE_HERE.test(text) && isSensitiveKey(host[1]) ? `${FILTERED}${host[0]}` : FILTERED;
 };
 // A phone number (see TEXT_PATTERNS), which ends before a digit only where a UUID starts
 // ("202-555-0123" of "202-555-012312345678-1234-...")

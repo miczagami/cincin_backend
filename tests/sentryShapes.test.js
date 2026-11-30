@@ -294,14 +294,19 @@ test.each([
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);
 });
-// but a host that only holds a key's word, or is followed by a double quote, is a host, taken with
-// the credentials (review round 21)
+// but a host that only holds a key's word, or is followed by a quote, is a host, taken with the
+// credentials (review rounds 21 and 22)
 test.each([
   ["postgres://u:s3cret@auth-db:5432/app", "postgres://[Filtered]/app"],
   ["postgres://u:s3cret@token-service/app", "postgres://[Filtered]/app"],
   ["postgres://u:s3cret@password.example.com/app", "postgres://[Filtered]/app"],
   ["postgres://u:p4ss@passwordZq9valueQ", "postgres://[Filtered]"],
   ['https://u:p@password":"Zq9valueQ', 'https://[Filtered]":"[Filtered]'],
+  ['https://u:p@password\\":\\"Zq9valueQ', 'https://[Filtered]\\":\\"[Filtered]'],
+  ["https://u:p@password':'Zq9valueQ", "https://[Filtered]':'[Filtered]"],
+  ["https://u:p@password`:`Zq9valueQ", "https://[Filtered]`:`[Filtered]"],
+  ["https://u:p@password&quot;:&quot;Zq9valueQ", "https://[Filtered]&quot;:&quot;[Filtered]"],
+  ["https://u:p@password%22:%22Zq9valueQ", "https://[Filtered]%22:%22[Filtered]"],
   // whichever key's word a dotted host holds (backend QA round 22)
   ["http://u:p@api_key.example.com abc123", "http://[Filtered] abc123"],
   ["http://u:p@password.example.com hunter2", "http://[Filtered] hunter2"],

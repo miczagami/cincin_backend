@@ -91,11 +91,16 @@ test.each([
 // is left after the run
 test.each([
   "postgresql://u:p@h:5432/x+61 412 345 678 failed", "postgresql://u:p@h:5432/x(02) 9876 5432 failed",
-  "postgresql://u:p@h:5432/x4242 4242 4242 4242 failed",
+  "postgresql://u:p@h:5432/x4242 4242 4242 4242 failed", "postgresql://u:p@h:5432/x+61  412  345  678 failed",
 ])("scrubbing removes a number in groups glued on to a link's credentials: %j", (text) => {
   const once = scrub(text);
   expect(once).toBe("postgresql://[Filtered] failed");
   expect(scrub(once)).toBe(once);
+});
+
+// but not a number after a run that doesn't end in a digit
+test("scrubbing keeps a count after a link's credentials whose run ends in a letter", () => {
+  expect(scrub("connect to postgresql://u:pw@db 3 times")).toBe("connect to postgresql://[Filtered] 3 times");
 });
 
 // QA round 19: a second link joined on to a first after a sign goes with the first's run, in one pass

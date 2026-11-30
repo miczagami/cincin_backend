@@ -821,9 +821,9 @@ const MARKER_BEFORE_SEPARATOR = new RegExp(
 const MARKER_NAMES = new Set(Object.values(MARKERS));
 const HASH_ON_NEXT_LINE = new RegExp(String.raw`[\r\n][ \t\r\n]*(?:${HASH_OR_TWICE_ENCODED})`);
 const HAS_PARTING_WORD = new RegExp(PARTING_WORD);
-// A bracket or quote a marker is opened in, spaced from it as MARKER_IN_QUOTES reads it, read back
-// that far at most
-const OPENED_BEFORE = new RegExp(String.raw`${MARKER_OPENER}${MARKER_SPACING}$`);
+// A bracket or quote a marker is opened in, spaced from it as MARKER_IN_QUOTES reads it, or a brace
+// ("{1990-05-14 is ..."), read back that far at most
+const OPENED_BEFORE = new RegExp(String.raw`(?:${MARKER_OPENER}|\{)${MARKER_SPACING}$`);
 const OPENED_LENGTH = 1 + MARKER_SPACING_LENGTH;
 // The word before a marker, from its first letter ("from" of "2from"), read back a fixed way at most
 const WORD_BEFORE = /([A-Za-z][\w-]*)[ \t]+$/;

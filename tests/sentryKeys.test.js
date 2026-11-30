@@ -337,6 +337,7 @@ test.each([
   ["a name after a date in brackets, before a parting word", "Mail to (1990-05-14) is Jane Citizen", ["Jane", "Citizen"]],
   ["a name after a date in spaced brackets, before a parting word", "( 1990-05-14 ) is Jane Citizen", ["Jane", "Citizen"]],
   ["a password after a date in spaced square brackets, before a parting word", "[ 1990-05-14 ] was hunter2", ["hunter2"]],
+  ["a password after a date opened in a brace, before a parting word", "{1990-05-14 is hunter2", ["hunter2"]],
   // a date in brackets after a key, before a dash, a "#", a bar or a tilde
   ...["\u2014", "#", "|", "~"].map((sign) => [`a PIN after a date in brackets, before a spaced ${sign}`, `pin (1990-05-14) ${sign} hunter2`, ["hunter2"]]),
   ["a PIN after a date in brackets, before a #", "pin (1990-05-14)# hunter2", ["hunter2"]],

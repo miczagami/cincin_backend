@@ -18,6 +18,9 @@ test.each([
   ["a URL whose password holds a # and digits", "connect failed: postgresql://cincin:Abc#123@db.internal:5432", ["Abc", "123"]],
   ["a URL whose user and password are short", "postgres://u:a#b@db/x", ["a#b"]],
   ["a URL whose query straight after the host holds an address", "connect failed: redis://:s3cret@redis?client=ops@example.com", ["s3cret"]],
+  // An "@" after the URL more than a password's length on is no end of the password
+  ["a URL with a query in compact JSON, an address far after it", `{"url":"postgres://u:s3cret@db?ssl=1","a":"${"x".repeat(300)}","b":"ops@example.com"}`, ["s3cret"]],
+  ["a URL with a long query that holds an @ at its end", `postgres://u:s3cret@db?application_name=${"x".repeat(300)}@x`, ["s3cret"]],
 ])("scrubbing removes the credentials in %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });
@@ -34,6 +37,12 @@ test.each([
 // A link's query is no credentials, though it holds a ":" and an "@" (the address in it goes)
 test("scrubbing keeps the host and path of a link whose query holds a colon and an @", () => {
   expect(scrub("GET https://example.com/a?u=x:y@z.com failed")).toBe("GET https://example.com/a?u=x:[email] failed");
+});
+
+// Nor is a host's port, with a query or a fragment after it that holds an "@" far on
+test.each(["?", "#"])("scrubbing keeps the host and port of a link whose long part after a %s holds addresses", (mark) => {
+  expect(scrub(`GET https://example.com:8443${mark}next=jane@x.com${mark}pad=${"x".repeat(300)}@y.com failed`))
+    .toMatch(/^GET https:\/\/example\.com:8443/);
 });
 
 // A number of 13 to 19 digits that passes the Luhn check, apart by spaces, dashes or dots or not

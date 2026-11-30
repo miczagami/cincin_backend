@@ -302,8 +302,10 @@ const TEXT_PATTERNS = [
   // that has no other between it and the end of the host (a space, a "/" or the end), as a password
   // can hold an "@", a "/", a "?" or a "#" ("p@ss/w0rd", "p@ss?w0rd"), and at most so far. An address
   // in the query after a path ("/x?owner=ops@example.com") is no host; one straight after the host
-  // ("@redis?client=ops@example.com") is read as it, and the host goes with the password.
-  { pattern: /(?<=:\/\/)[^\s/@:]*:\S{1,256}?(?=@[^\s/@]*(?:[\s/]|$))/g, replacement: FILTERED },
+  // ("@redis?client=ops@example.com") is read as it, and the host goes with the password. With no
+  // such "@" within that far, the password ends at the first "@" whose host a "?", a "#", a space,
+  // a "/" or the end ends, and holds no "?" or "#" ("u:s3cret@db?ssl=1", and a long query after).
+  { pattern: /(?<=:\/\/)[^\s/@:]*:(?:\S{1,256}?(?=@[^\s/@]*(?:[\s/]|$))|[^\s?#]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$)))/g, replacement: FILTERED },
   // The lookbehind starts a match only where an address can start, so a long run of word
   // characters is read once, not once from every position in it. It reads the text as it was,
   // so an address joined on to the one before ("jane@ex.com+bob@ex.org") can't start a match of

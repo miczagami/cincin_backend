@@ -235,10 +235,22 @@ test.each([
   ["a password for a phone number", "password for +61412345678 is hunter2", ["hunter2"]],
   ["a password for a quoted email", 'password for "jane@example.com" is hunter2', ["hunter2"]],
   ["a quoted password for a quoted email", 'password for "jane@example.com" is "hunter2"', ["hunter2"]],
+  ["a password for an email in angle brackets", "password for <jane@example.com> is hunter2", ["hunter2"]],
+  ["a password for an email in brackets", "password for (jane@example.com) is hunter2", ["hunter2"]],
+  ["a password for an email in square brackets", "password for [jane@example.com] is hunter2", ["hunter2"]],
+  ["a token for an email in angle brackets", "token for <jane@example.com> is abcdef123456", ["abcdef123456"]],
   ["a value after a user's address", "user jane@x.com is hunter2", ["hunter2"]],
   ["a name after a quoted address", 'Mail to "jane@example.com" is Jane Citizen', ["Jane", "Citizen"]],
   ["a value after an email in a key's brackets", "user[]jane@ex.com is hunter2", ["hunter2"]],
   ["a value after a marker in a query's key", "params[email] is jane.citizen", ["jane.citizen"]],
+  ["a password after an email and a parting word in capitals", "jane@example.com IS hunter2", ["hunter2"]],
+  ["a password after a marker and a parting word in capitals", "[email] IS hunter2", ["hunter2"]],
+  ["a name after an email and a parting word in capitals", "user jane@example.com WAS Jane Citizen", ["Jane", "Citizen"]],
+  ["a password for an email set in capitals", "password for jane@example.com SET TO hunter2", ["hunter2"]],
+  ["a password after a quoted email", '"jane@example.com" is hunter2', ["hunter2"]],
+  ["a name after a quoted phone number", "'0412345678' was Jane Citizen", ["Jane", "Citizen"]],
+  ["a password under a quoted email", '"jane@example.com": hunter2', ["hunter2"]],
+  ["a password after a quoted marker", '"[email]" = hunter2', ["hunter2"]],
 ])("scrubbing removes the value of %s, with a shape or a marker before a parting word", (_kind, text, parts) => {
   expectGone(text, parts);
 });
@@ -260,16 +272,73 @@ test.each([
   ["an invalid token of digits", "token invalid 123456", ["123456"]],
   ["a token that didn't match", "CSRF token mismatch abc123def456", ["abc123def456"]],
   ["an invalid token", "token invalid abc123def456", ["abc123def456"]],
+  // or the first word after it on its line that holds a digit, and the rest of the line
+  ["an expired token said invalid", "token expired invalid abc123", ["abc123"]],
+  ["a token refreshed for a user", "Token refreshed for user-7f3a", ["7f3a"]],
+  ["an expired token after words", "token expired, new value abc123def456 then", ["abc123def456", "then"]],
+  ["a token invalid after more words than a key has", "api token invalid for this one user again abc123def456", ["abc123def456"]],
+  ["an expired token straight after a comma", "token expired,abc123def456", ["abc123def456"]],
+  ["an expired token straight after a semicolon", "token expired;hunter2", ["hunter2"]],
+  // after a separator, the value is all after it, as after any key
+  ["an expired token after a separator", "token expired: please retry abc123", ["please", "retry", "abc123"]],
 ])("scrubbing removes %s after what happened to it", (_kind, text, parts) => {
   expectGone(text, parts);
 });
 
+// A word that says a secret was refreshed, rotated, stored, registered or failed is read as the
+// secret's value, as any word of six letters or more is: what it says happened tells no value apart
+// from the words after it
 test.each([
-  "token expired", "password reset failed", "name taken", "Token refreshed for user-7f3a", "Invalid password length",
-  "the name of the game", "Token registered (android)", "token stored", "token rotated", "password failed", "token refresh",
-  "token expired ... retry",
+  ["a token whose refresh failed", "Token refresh failed abc123def456", ["abc123def456"]],
+  ["a token rotated to a value", "token rotated to abc123def456", ["abc123def456"]],
+  ["a token rotated to a new value", "token rotated, new value abc123def456", ["abc123def456"]],
+  ["a password stored", "password stored as hunter2", ["hunter2"]],
+  ["a token that failed", "token failed with abc123def456", ["abc123def456"]],
+  ["a password that failed a check", "password failed check hunter2", ["hunter2"]],
+  ["a password that failed a check, with a sign", "password failed check Hunter2!", ["Hunter2"]],
+  ["a token refreshed", "token refresh for abc123def456", ["abc123def456"]],
+  ["a token refreshed with a value", "token refresh with abc123def456", ["abc123def456"]],
+  ["a token stored in a cache", "token stored in cache abc123def456", ["abc123def456"]],
+  ["a secret rotated", "secret rotated by ops abc123def456", ["abc123def456"]],
+  ["a secret stored", "secret stored in vault s3cr3t99", ["s3cr3t99"]],
+  ["a password registered", "password registered as hunter22", ["hunter22"]],
+  ["a token that failed validation", "token failed validation abc123def456", ["abc123def456"]],
+  ["a refresh token that failed", "Refresh token failed verification 9f8e7d6c5b4a3", ["9f8e7d6c5b4a3"]],
+  ["a token rotated to letters", "token rotated abcdefghijkl", ["abcdefghijkl"]],
+  ["a password stored as letters", "password stored correcthorse", ["correcthorse"]],
+  ["a token refreshed to letters", "token refresh abcdefghij", ["abcdefghij"]],
+  ["a password that failed, as letters", "password failed hunterhunter", ["hunterhunter"]],
+])("scrubbing removes %s", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+test.each([
+  "token expired", "password reset failed", "name taken", "Invalid password length", "token invalid again",
+  "the name of the game", "token expired ... retry", "token expired\nretry 42",
 ])("scrubbing keeps %s", (text) => {
   expect(scrub(text)).toBe(text);
+});
+
+// After what happened to a secret, the value starts at the first word after it on its line that holds
+// a digit, whatever words and lines before the key hold one (a value at a line's end takes the next
+// line, as one after any key does)
+test("scrubbing keeps the words and lines before a secret's value after what happened to it", () => {
+  expect(scrub("a1 b2 c3 d4 e5 f6 token expired again abc123")).toBe("a1 b2 c3 d4 e5 f6 token expired again [Filtered]");
+  expect(scrub("a1\nb2\ntoken expired again c3 d4\ne5\nf6")).toBe("a1\nb2\ntoken expired again [Filtered]\nf6");
+  expect(scrub("token expired,abc123def456")).toBe("token expired,[Filtered]");
+});
+
+// A quoted value that closes its quote at the end of its line keeps the closing quote
+test.each([
+  ['password for "jane@example.com" is "hunter2"', 'password for "[email]" is "[Filtered]"'],
+  ['password: "hunter2"', 'password: "[Filtered]"'],
+  ["name='Jane Citizen'", "name='[Filtered]'"],
+  ['{\\"password\\":\\"hunter2\\"', '{\\"password\\":\\"[Filtered]\\"'],
+  ['password: ""', 'password: "[Filtered]"'],
+  ["password: &quot;&quot;", "password: &quot;[Filtered]&quot;"],
+])("scrubbing %s keeps its closing quote", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
 });
 
 // A value filtered after a key with no separator reads the same scrubbed again

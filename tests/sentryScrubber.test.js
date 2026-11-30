@@ -2,7 +2,7 @@
  * Every event passes through scrubEvent (the SDK's beforeSend) before it leaves the API,
  * so players' personal data never reaches Sentry.
  */
-const { scrubEvent } = require("../src/monitoring");
+const { scrubEvent, sentryOptions } = require("../src/monitoring");
 
 const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1c2VyLTdmM2EiLCJ0eXBlIjoiYWNjZXNzIn0.c2lnbmF0dXJlLXNlY3JldA";
 const ONFIDO_SDK_TOKEN = "eyJhbGciOiJFUzUxMiJ9.eyJhcHBsaWNhbnRfaWQiOiJhcHAtOTkifQ.b25maWRvLXNpZ25hdHVyZQ";
@@ -227,7 +227,7 @@ test.each([
   ["a name holding brackets", "name=Jane (JC) Citizen", "name=[Filtered]"],
   ["an object three deep", 'address: { home: { street: { line1: "12 Vine St" } }, city: "Sydney" }', "address: [Filtered]"],
   ["a list under a token key", 'token: ["abc", "def ghi"]', "token: [Filtered]"],
-  ["a quoted token holding a space", 'token: "abc def"', 'token: "[Filtered]'],
+  ["a quoted token holding a space", 'token: "abc def"', 'token: "[Filtered]"'],
 ])("a sensitive key's value in text runs to the end of its line: %s", (_shape, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
@@ -277,7 +277,7 @@ test.each([
 test.each([
   ["guestPlayerNames[]=Jane&guestPlayerNames[]=Bob", "guestPlayerNames[]=[Filtered]"],
   ["guestPlayerNames[1]=Bob Smith", "guestPlayerNames[1]=[Filtered]"],
-  ['guestPlayerNames.1: "Bob Smith"', 'guestPlayerNames.1: "[Filtered]'],
+  ['guestPlayerNames.1: "Bob Smith"', 'guestPlayerNames.1: "[Filtered]"'],
   ['{"guestPlayerNames.1": "Bob Smith"}', '{"guestPlayerNames.1": "[Filtered]'],
   ["name[first]=Jane&name[last]=Citizen", "name[first]=[Filtered]"],
   ["phone[0]=+61 412 345 678", "phone[0]=[Filtered]"],
@@ -486,7 +486,7 @@ test.each([
 // "Unknown arg" errors write it; a quote can be escaped (JSON inside a string) or a backtick, and a
 // key can be in brackets
 test.each([
-  ['Unknown arg: "name": "Jane Citizen"', 'Unknown arg: "name": "[Filtered]'],
+  ['Unknown arg: "name": "Jane Citizen"', 'Unknown arg: "name": "[Filtered]"'],
   ["error: 'password': hunter2", "error: 'password': [Filtered]"],
   ['reason: "Bank Account Number": 12 3456', 'reason: "Bank Account Number": [Filtered]'],
   ['{\\"password\\":\\"hunter2\\"}', '{\\"password\\":\\"[Filtered]'],
@@ -849,6 +849,15 @@ test("scrubbing drops console breadcrumbs, which can carry log lines about playe
   expect(breadcrumbs.map((crumb) => crumb.category)).toEqual(["http", "auth", "onfido"]);
 });
 
+// A console breadcrumb would be dropped from the event anyway: it is dropped as it is added, before
+// its log line is read
+test("a console breadcrumb is dropped as it is added", () => {
+  const { beforeBreadcrumb } = sentryOptions({ SENTRY_DSN: "https://publickey@o0.ingest.de.sentry.io/0" });
+
+  expect(beforeBreadcrumb({ category: "console", level: "log", message: "[Email] Sent to jane.doe@example.com" })).toBeNull();
+  expect(beforeBreadcrumb({ category: "auth", message: "Sent to jane.doe@example.com" })).toEqual({ category: "auth", message: "Sent to [email]" });
+});
+
 test("scrubbing keeps what diagnosing the error needs", () => {
   const event = scrubEvent(sampleEvent());
 
@@ -945,6 +954,14 @@ test.each([
   ["many secrets' keys, each with a short word after it", (n) => "token x ".repeat(n / 8)],
   ["many secrets' keys, each with what happened to it and a word after", (n) => "token invalid x ".repeat(n / 16)],
   ["a secret's key and what happened to it, then a long word with no digit", (n) => "token invalid " + "a".repeat(n)],
+  ["many secrets' keys, each with what happened to it and no digit on the line", (n) => "token expired again ".repeat(n / 20)],
+  ["many secrets' keys, each with what happened to it on a line of its own", (n) => "token expired again\n".repeat(n / 20)],
+  ["a secret's key and what happened to it, then a long run of signs", (n) => "token expired" + ",".repeat(n)],
+  ["a secret's key and what happened to it, then a sign and a long word with no digit", (n) => "token expired," + "a".repeat(n)],
+  ["a secret's key and what happened to it, then a long word of letters and signs", (n) => "token expired," + "a,".repeat(n / 2)],
+  ["many keys, each with a marker in brackets before a parting word", (n) => "password <[email]> is ".repeat(n / 22)],
+  ["many quoted markers, each before a parting word", (n) => '"[email]" IS '.repeat(n / 13)],
+  ["many URLs' passwords with a / and no @", (n) => "x://u:a/".repeat(n / 8)],
   ["many keys, each with a shape before a parting word", (n) => "password for a@b.co is ".repeat(n / 23)],
   ["many keys, each with a quoted marker before a parting word", (n) => 'password "[email]" is '.repeat(n / 22)],
   ["many phone numbers' markers before a parting word", (n) => "2[phone] is ".repeat(n / 12)],

@@ -800,7 +800,7 @@ const MARKER_BEFORE_SEPARATOR = new RegExp(
 // ...", "'[stripe id]': ..."), so a value after a shape goes ("<1990-05-14>: hunter2"); one alone
 // before a parting word is no key ("[date] was retried")
 const MARKER_NAMES = new Set(Object.values(MARKERS));
-const PARTING = new RegExp(PARTING_WORD);
+const HAS_PARTING_WORD = new RegExp(PARTING_WORD);
 // A bracket or quote a marker is opened in, spaced from it as MARKER_IN_QUOTES reads it, read back
 // that far at most
 const OPENED_BEFORE = new RegExp(String.raw`${MARKER_OPENER}${MARKER_SPACING}$`);
@@ -808,7 +808,7 @@ const OPENED_LENGTH = 1 + MARKER_SPACING_LENGTH;
 function isMarkerKey(text, keyAt, match, keyInBrackets) {
   const marker = `[${keyInBrackets}]`;
   if (!MARKER_NAMES.has(marker) || !match.startsWith(marker)) return false;
-  return OPENED_BEFORE.test(text.slice(Math.max(0, keyAt - OPENED_LENGTH), keyAt)) || !PARTING.test(match.slice(marker.length));
+  return OPENED_BEFORE.test(text.slice(Math.max(0, keyAt - OPENED_LENGTH), keyAt)) || !HAS_PARTING_WORD.test(match.slice(marker.length));
 }
 
 // Emails, tokens, phone numbers and IBANs go by their shape first, so a key's value is read with

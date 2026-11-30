@@ -350,10 +350,12 @@ const TEXT_PATTERNS = [
   // Else it ends at the first "@", however far, and holds no space or double quote (a URL in compact
   // JSON, '"postgres://u:s3cret@db","b":"ops@example.com"', '"redis://u:s3cr/et@cache",...',
   // '"mysql://u:p'w@db",...', '"postgres://u:Abc#123@db",...', as JSON writes no double quote in a
-  // string unescaped), but for a host's port and a "?" or "#" after it
-  // ("https://example.com:8443?next=jane@x.com"), so a host's port is none
+  // string unescaped): whatever it holds when a double quote ends the host after it
+  // ('"postgres://u:2024#Secret@db",...'), else but for a host's port and a "?" or "#" after it
+  // ("https://example.com:8443?next=jane@x.com"), or a path with an address in it, which goes whole
+  // ("http://127.0.0.1:4194/<a long path>/jane@x.com"), so a host's port is none
   // ('"https://example.com:8443","b":"ops@x.com"'), and no "://", so no two URLs' are read alike.
-  { pattern: /(?<=:\/\/)[^\s/@:]*:(?:\S{1,256}?(?=@[^\s/@]*(?:[\s/]|$))|[^\s?#]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$))|(?!\d+[?#])(?:(?!:\/\/)[^\s@"])+(?=@))/g, replacement: FILTERED },
+  { pattern: /(?<=:\/\/)[^\s/@:]*:(?:\S{1,256}?(?=@[^\s/@]*(?:[\s/]|$))|[^\s?#]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$))|(?:(?!:\/\/)[^\s@"])+(?=@[^\s/@"]*")|(?!\d+(?:[?#]|\/(?:(?!:\/\/)[^\s@"])*@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}(?![\w.-])))(?:(?!:\/\/)[^\s@"])+(?=@))/g, replacement: FILTERED },
   // The lookbehind starts a match only where an address can start, so a long run of word
   // characters is read once, not once from every position in it. It reads the text as it was,
   // so an address joined on to the one before ("jane@ex.com+bob@ex.org") can't start a match of
@@ -467,25 +469,28 @@ const PARTING_WORD = String.raw`(?:${["is", "was", "on", "are", "were"].map(inAn
 const NEXT_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2}|${PARTING_WORD})[A-Za-z_][\w-]*|\([\w ,-]{1,64}\)|#?\d{1,4}(?=[ \t]*[:=]))`;
 // A quoted key ends at its closing quote, so a parting word in it is one of its words ("Error on password")
 const NEXT_QUOTED_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2})[A-Za-z_][\w-]*|\([\w -]{1,32}\))`;
-// A shape's marker, in quotes or brackets or not ('"[email]"', "<[email]>", "([email])", "[[email]]")
-const MARKER_IN_QUOTES = String.raw`[<([]?["'\`]?(?:${markerPattern(...Object.keys(MARKERS))})["'\`]?[>)\]]?`;
-// ":", "=" (URL-encoded too: "name%3DJane"), "=>", "->", or a parting word and any ":" or "=" after
-// it ("is: ...")
-// A fullwidth colon or a "#" too ("Acc#1234"), a separator URL-encoded twice ("name%253DJane"), and a
-// dash, a bar or a tilde between spaces ("name — Jane"). A shape gone between a key and a parting word
-// or a ":", "=", "=>" or "->" is no key of its own, quoted, in brackets or not: the key reads past it
-// ("password for jane@example.com is ...", "password for <jane@example.com> is ...", "password for
-// (1990-05-14): ...")
-const MARKED_SEPARATOR = String.raw`[ \t]*(?:=>|->|[:=\uff1a])`;
-const SEPARATOR = String.raw`(?:\s*(?:=>|->|[:=\uff1a#]|%3[AaDd]|%253[AaDd])|[ \t]+${MARKER_IN_QUOTES}${MARKED_SEPARATOR}|` +
+// A shape's marker, in quotes or brackets or not ('"[email]"', "<[email]>", "([email])", "[[email]]"),
+// spaced in its brackets or not ("( [card] )")
+const MARKER_IN_QUOTES = String.raw`[<([]?[ \t]?["'\`]?(?:${markerPattern(...Object.keys(MARKERS))})["'\`]?[ \t]?[>)\]]?`;
+// The signs that part a key from its value: ":", "=" (URL-encoded too: "name%3DJane"), "=>", "->" or
+// a fullwidth colon
+const SEPARATOR_SIGN = String.raw`=>|->|[:=\uff1a]|%3[AaDd]`;
+// A shape gone between a key and a parting word or a sign is no key of its own, quoted, in brackets or
+// not: the key reads past it ("password for jane@example.com is ...", "password for
+// <jane@example.com> is ...", "password for (1990-05-14): ...")
+const MARKED_SEPARATOR = String.raw`[ \t]*(?:${SEPARATOR_SIGN})`;
+// A sign, a "#" too ("Acc#1234") or a sign URL-encoded twice ("name%253DJane"), a parting word and any
+// ":" or "=" after it ("is: ..."), or a dash, a bar or a tilde between spaces ("name — Jane")
+const SEPARATOR = String.raw`(?:\s*(?:${SEPARATOR_SIGN}|#|%253[AaDd])|[ \t]+${MARKER_IN_QUOTES}${MARKED_SEPARATOR}|` +
   String.raw`[ \t]+(?:${MARKER_IN_QUOTES}[ \t]+)?${PARTING_WORD}(?:[ \t]*[:=])?|[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t]))`;
 // An index or a key in brackets after a key, as a query string or a flattened object writes it
 // ("guestPlayerNames[]=", "names.1:", "name[first]=", "user[phone]="). A key can start after a
 // dot ("card.number", "user.2fa_secret"), the path before it read with it (parentPath), but not at
 // an index's digits alone, so a long run of indexes is read once.
 // What brackets hold can be spaced or quoted ("names[ 1 ]", "user['first name']"), and brackets can
-// be URL-encoded ("guestPlayerNames%5B0%5D"), what they hold too, but for another bracket
-const IN_BRACKETS = String.raw`\[[^\][\r\n]{0,64}\]|%5[Bb](?:[^\r\n%[\]]|%2[\dA-Fa-f]){0,64}%5[Dd]`;
+// be URL-encoded ("guestPlayerNames%5B0%5D"), what they hold too, but for another bracket, unless it
+// is a shape's marker's ("password[[date]]", "password[<[email]>]")
+const IN_BRACKETS = String.raw`\[(?:[^\][\r\n]{0,64}|${MARKER_IN_QUOTES})\]|%5[Bb](?:[^\r\n%[\]]|%2[\dA-Fa-f]){0,64}%5[Dd]`;
 // A key can carry a mark or a plural in brackets too ("Name*:", "name(s):")
 const INDEX = String.raw`(?:${IN_BRACKETS}|\.\d+|\*|\([\w ,-]{0,32}\))*`;
 // In quotes, a dotted path is one key ('"card.number"')
@@ -500,7 +505,7 @@ const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // isn't sensitive ('Unknown arg: "name": ...') is read from its own quote. A key in brackets can be
 // quoted too, as a shape's marker is where the shape was ('"jane@example.com": ...' is '"[email]": ...')
 const KEY_IN_TEXT = new RegExp(
-  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_QUOTED_WORD})*)(${QUOTED_INDEX})\1|[[(]-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})[\])](?:${QUOTE}|[>)\]])?|` +
+  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_QUOTED_WORD})*)(${QUOTED_INDEX})\1|[[(]-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})[\])](?:${QUOTE})?[ \t]?[>)\]]{0,2}|` +
   String.raw`(?:(?<=%[\dA-Fa-f]{2})|(?<![\w%-]))(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +
   String.raw`(?:${SEPARATOR}[^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+(?=\S)|[ \t]*(?=[\r\n]|$)))`, "g");
 /**
@@ -631,10 +636,10 @@ const SAYS_WHAT_HAPPENED = String.raw`(?:expired|invalid|missing|required|revoke
 const SECRET_VALUE_START = String.raw`(?:["'(]|(?!${SAYS_WHAT_HAPPENED})(?:[^\s"'(]*\d|[^\s"'(]{6}))`;
 const HAPPENED_AT = new RegExp(SAYS_WHAT_HAPPENED, "iy");
 // Where a value starts after a word that says what happened to a secret or a name: at the next word
-// on its line, past the spaces and signs before it ("expired, abc", "expired,abc", "expired 'abc'"),
-// or at a filtered value's "[", so a text scrubbed again reads it as it did; none when only signs are
-// left on the line ("token expired.")
-const VALUE_AFTER_HAPPENED = /[^\w\r\n[]*(?=[\w[])/y;
+// on its line, in any script ("пароль123", "Élodie", "李明"), past the spaces and signs before it
+// ("expired, abc", "expired,abc", "expired 'abc'"), or at a filtered value's "[", so a text scrubbed
+// again reads it as it did; none when only signs are left on the line ("token expired.")
+const VALUE_AFTER_HAPPENED = /[^\p{L}\p{N}_\r\n[]*(?=[\p{L}\p{N}_[])/uy;
 const SECRET_AFTER_KEY = new RegExp(String.raw`${SECRET_VALUE_START}[^\r\n]*`, "iy");
 const SECRET_WORD = new RegExp(String.raw`^${SECRET_VALUE_START}`, "i");
 // A name's: a quote or a bracket, or a capitalised word ("name Jane Citizen", "Name Jane")
@@ -688,10 +693,13 @@ function valueSpan(text, written, { noSeparator, writtenAt, keyEnd }) {
 // correcthorse retry 2", "name changed Jane Citizen"), and none when no word is left on it ("token
 // expired", "token expired.\nretry 42").
 function wordValue(text, words, { writtenAt, keyEnd }, read) {
+  // A word past the key's words, before its end, is in the separator or the quote after it ("expired:
+  // &quot;x"): the value starts at the key's end, as after any separator
+  const wordsEnd = writtenAt + words.at(-1).index + words.at(-1)[0].length;
   const afterHappened = (from) => {
     VALUE_AFTER_HAPPENED.lastIndex = from;
     if (!VALUE_AFTER_HAPPENED.test(text)) return null;
-    const at = VALUE_AFTER_HAPPENED.lastIndex;
+    const at = VALUE_AFTER_HAPPENED.lastIndex < wordsEnd ? VALUE_AFTER_HAPPENED.lastIndex : Math.max(VALUE_AFTER_HAPPENED.lastIndex, keyEnd);
     return at < keyEnd ? valueAtWord(text, at, keyEnd) : { at, lineEnd: lineEndOf(text, at) };
   };
   const happenedAt = (at) => {
@@ -759,7 +767,8 @@ function scrubText(original) {
   KEY_IN_TEXT.lastIndex = 0;
   for (let key = KEY_IN_TEXT.exec(text); key; key = KEY_IN_TEXT.exec(text)) {
     const [match, , quotedKey, quotedIndex, keyInBrackets, bareKey, bareIndex, openingQuote, noSeparator] = key;
-    const marker = MARKER_BEFORE_SEPARATOR.exec(match)?.[0] ?? "";
+    const markerRead = MARKER_BEFORE_SEPARATOR.exec(match);
+    const marker = markerRead?.[0] ?? "";
     const written = keysWritten(quotedKey ?? keyInBrackets ?? bareKey, `${parentPath(text, key.index)}${quotedIndex ?? bareIndex ?? ""}${marker}`);
     // A key in brackets is one only with a separator or a number after it, so a marker ("[token] ...")
     // isn't one
@@ -775,9 +784,12 @@ function scrubText(original) {
       address: written.keys.some((k) => normaliseKey(k).includes("address")),
     });
     if (!span || end === span.at) {
-      // A key with no separator and a word after it may have run on into words that start another
-      // key: try from its next word. One with a number after it is not sensitive ("status code 500").
-      if (noSeparator !== undefined && !startsNumber(text, key.index + match.length)) KEY_IN_TEXT.lastIndex = key.index + 1;
+      // A key that read past a shape's marker, and has no value, leaves the marker to be read as a key
+      // of its own ("Stripe [stripe key]: ...", "Mail to '[stripe key]': ..."). A key with no separator
+      // and a word after it may have run on into words that start another key: try from its next
+      // word. One with a number after it is not sensitive ("status code 500").
+      if (markerRead?.index > 0) KEY_IN_TEXT.lastIndex = key.index + markerRead.index;
+      else if (noSeparator !== undefined && !startsNumber(text, key.index + match.length)) KEY_IN_TEXT.lastIndex = key.index + 1;
       continue;
     }
     const valueAt = span.at;

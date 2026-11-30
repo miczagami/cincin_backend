@@ -44,7 +44,7 @@ describe("the host gone from a game whose end then fails", () => {
     const sockets = [friendSocket];
     try {
       await failEnds(gameId);
-      // The host's window passes, and the server's end of the game fails on both tries
+      // The host's window passes, and the server's end of the game fails on every try
       const roomToldEndFailed = nextEvent(friendSocket, "game:end-failed");
       hostSocket.close();
       await roomToldEndFailed;
@@ -72,7 +72,7 @@ describe("coming back to a game whose end failed", () => {
     server.closeComeBacks();
   });
 
-  // The host's window passes, and the server's end of the game fails on both tries
+  // The host's window passes, and the server's end of the game fails on every try
   async function hostGoneAndEndFailed() {
     const game = await startSocketGame();
     sockets.push(game.friendSocket);

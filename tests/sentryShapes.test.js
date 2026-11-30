@@ -28,6 +28,9 @@ test.each([
   ["a URL whose password holds a / in compact JSON, an address far after it", `{"dsn":"redis://u:s3cr/et@cache","a":"${"x".repeat(260)}","to":"ops@example.com"}`, ["s3cr", "et@"]],
   ["a URL whose password holds a # in compact JSON, an address far after it", `{"dsn":"postgres://u:Abc#123@db","a":"${"x".repeat(260)}","to":"ops@example.com"}`, ["Abc", "123"]],
   ["a URL whose password holds a ? in compact JSON, an address far after it", `{"dsn":"postgres://u:Abc?123@db","a":"${"x".repeat(260)}","to":"ops@example.com"}`, ["Abc", "123"]],
+  // a password that starts with digits, as a port does, before a "#" or a "?"
+  ...["2024#Secret", "12?ab", "1234#", "123#abc", "007#bond"].map((password) => [`a URL whose password is ${password} in compact JSON, an address far after it`,
+    `{"dsn":"postgres://u:${password}@db","a":"${"x".repeat(260)}","to":"ops@example.com"}`, [password, password.split(/[#?]/)[1] || password]]),
 ])("scrubbing removes the credentials in %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });
@@ -39,6 +42,13 @@ test.each([
   "connect failed: postgresql://cincin:pa?ss@db:5432/x?owner=ops@example.com",
 ])("scrubbing keeps the host of a URL whose credentials it removes: %s", (text) => {
   expect(scrub(text)).toMatch(/^connect failed: postgresql:\/\/\[Filtered\]@db:5432\/x/);
+});
+
+// Nor is a host's port with a long path after it: an address in the path goes whole
+test("scrubbing removes an address whole in a long path after a host's port", () => {
+  const scrubbed = scrub(`GET http://127.0.0.1:4194/${"a/".repeat(150)}jane@example.com/tail failed`);
+  expect(scrubbed).toBe(`GET http://127.0.0.1:4194/${"a/".repeat(150)}[email]/tail failed`);
+  expect(scrub(scrubbed)).toBe(scrubbed);
 });
 
 // A link's query is no credentials, though it holds a ":" and an "@" (the address in it goes)

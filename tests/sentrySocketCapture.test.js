@@ -228,7 +228,7 @@ test("an end whose tries fail while another end completes the game is answered a
   const game = { id: "game-1", hostId: USER.id, status: "IN_PROGRESS" };
   prisma.game.findUnique
     .mockResolvedValueOnce(game) // the host's end finds the game in progress
-    // by the time both tries have failed, the other end has ended it
+    // by the time every try has failed, the other end has ended it
     .mockResolvedValue({ ...game, status: "COMPLETED", endedAt: new Date("2026-11-29T09:30:00Z") });
   prisma.$transaction.mockImplementation(() => Promise.reject(new Error("Connection pool timed out")));
   const ends = joinRoomAndRecordEnds("game-1");

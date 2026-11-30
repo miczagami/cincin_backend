@@ -269,11 +269,35 @@ test.each([
   ["a password for an email in brackets, before a colon", "password for (jane@example.com): hunter2", ["hunter2"]],
   ["a password for an email in angle brackets, before a colon", "password for <jane@example.com>: hunter2", ["hunter2"]],
   ["a password for an email in brackets, before an equals sign", "password for (jane@example.com) = hunter2", ["hunter2"]],
+  ["a password for a date in angle brackets, before an arrow", "password for <1990-05-14> => hunter2", ["hunter2"]],
+  ["a password for a date in brackets, before a thin arrow", "password for (1990-05-14) -> hunter2", ["hunter2"]],
+  ["a password for a customer in square brackets, before a fullwidth colon", "password for [cus_abcdefgh123]\uff1a hunter2", ["hunter2"]],
   ["a name after an email in angle brackets, before a colon", "Mail to <jane@example.com>: Jane Citizen", ["Jane", "Citizen"]],
   ["a password after an email in angle brackets", "<jane@example.com> is hunter2", ["hunter2"]],
   ["a password after an email in square brackets", "[jane@example.com] is hunter2", ["hunter2"]],
   ["a password for a date in brackets, before a colon", "password for (1990-05-14): hunter2", ["hunter2"]],
   ["a password for a quoted customer, before an equals sign", "password for 'cus_abcdefgh123' = hunter2", ["hunter2"]],
+  ["a password for a card in spaced brackets, before a colon", "password for ( 4242 4242 4242 4242 ): hunter2", ["hunter2"]],
+  ["a password for a date in spaced brackets, before a colon", "password for ( 1990-05-14 ): hunter2", ["hunter2"]],
+  ["a password for a date in brackets, before a URL-encoded colon", "password for (1990-05-14)%3A hunter2", ["hunter2"]],
+  ["a password for a date in brackets, before a URL-encoded equals sign", "password for (1990-05-14)%3D hunter2", ["hunter2"]],
+  ["a value under an email in angle brackets in a key's brackets", "password[<jane@example.com>]: x", ["x"]],
+  ["a password under a date in a key's brackets", "password[1990-05-14]: hunter2", ["hunter2"]],
+  ["a password under a customer in a key's brackets, before a parting word", "password[cus_abcdefgh123] is hunter2", ["hunter2"]],
+  // a quoted shape in brackets, with no key before it or a plain word
+  ["a name after a quoted email in angle brackets", '<"jane@example.com"> is Jane Citizen', ["Jane", "Citizen"]],
+  ["a password after a quoted email in brackets, before a colon", '("jane@example.com"): hunter2', ["hunter2"]],
+  ["a name after a quoted phone number's marker in square brackets", '["[phone]"] was Jane Citizen', ["Jane", "Citizen"]],
+  ["a password after a quoted email in angle brackets, after a label", 'Failed login: <"jane@example.com"> is hunter2', ["hunter2"]],
+  ["a name after a quoted IBAN in brackets, after a plain word", 'Error ("DE89370400440532013000"): Jane Citizen', ["Jane", "Citizen"]],
+  ["a name after a quoted phone number in square brackets, before an arrow", '["+61412345678"] -> Jane Citizen', ["Jane", "Citizen"]],
+  ["a password after an email in spaced brackets", "( jane@example.com ): hunter2", ["hunter2"]],
+  ["a password after an email in double brackets", "((jane@example.com)): hunter2", ["hunter2"]],
+  // a marker that is a key alone, after a word that isn't one
+  ["a name after a Stripe key, after a plain word", "Stripe sk_live_abcdefghij123456: No such customer for Jane Citizen", ["Jane", "Citizen"]],
+  ["a password after a Stripe key, after a plain word", "Charge sk_live_abcdefghij123456 = hunter2", ["hunter2"]],
+  ["a password after a private key's marker, after a plain word", "Error for [private key] => hunter2", ["hunter2"]],
+  ["a name after a quoted Stripe key's marker, after plain words", "Mail to '[stripe key]': Jane Citizen", ["Jane", "Citizen"]],
 ])("scrubbing removes the value of %s, with a shape or a marker before a parting word or a separator", (_kind, text, parts) => {
   expectGone(text, parts);
 });
@@ -317,6 +341,13 @@ test.each([
   ["a value in square brackets after an expired token", "token expired [hunter2]", ["hunter2"]],
   ["a name after a nickname changed", "nickname changed, Jane", ["Jane"]],
   ["a value after what happened to a token, in capitals", "Token EXPIRED again", ["again"]],
+  // a word in any script starts the value
+  ["a Cyrillic password after an expired token", "token expired пароль123", ["пароль"]],
+  ["a Cyrillic name changed", "name changed Анна Петрова", ["Анна", "Петрова"]],
+  ["a Greek nickname updated", "nickname updated Ωμέγα", ["Ωμέγα"]],
+  ["a Chinese name changed", "name changed 李明", ["李明"]],
+  ["a password with umlauts after an expired token", "token expired äöü12345", ["äöü"]],
+  ["an accented name changed", "name changed Élodie", ["É", "lodie"]],
 ])("scrubbing removes %s after what happened to it", (_kind, text, parts) => {
   expectGone(text, parts);
 });
@@ -379,6 +410,11 @@ test.each([
   ['{\\"password\\":\\"hunter2\\"', '{\\"password\\":\\"[Filtered]\\"'],
   ['password: ""', 'password: "[Filtered]"'],
   ["password: &quot;&quot;", "password: &quot;[Filtered]&quot;"],
+  // a quote after what happened and a separator is the value's, however it is written
+  ["password expired: &quot;x&quot;", "password expired: &quot;[Filtered]&quot;"],
+  ["password expired: %22x%22", "password expired: %22[Filtered]%22"],
+  ['password expired: \\"x\\"', 'password expired: \\"[Filtered]\\"'],
+  ['password expired: "x"', 'password expired: "[Filtered]"'],
 ])("scrubbing %s keeps its closing quote", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);
@@ -394,6 +430,22 @@ test.each([
   ["token expired: 'hunter2'", "token expired: '[Filtered]'"],
   ['password expired = "hunter2"', 'password expired = "[Filtered]"'],
 ])("scrubbing %s keeps no closing quote of a value that starts in its key", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
+// A value that starts at a number among its key's words, quoted after the separator, goes with its
+// quotes, however they are written (backend QA round 16)
+test.each([
+  ['pin 1234: "5678"', "pin [Filtered]"],
+  ['password 2: "hunter2"', "password [Filtered]"],
+  ['card 4242: "4242424242424242"', "card [Filtered]"],
+  ['secret key 123:"', "secret key [Filtered]"],
+  ['token abc123:"', "token [Filtered]"],
+  ["pin 1234:'", "pin [Filtered]"],
+  ["pin 1234: &quot;5678&quot;", "pin [Filtered]"],
+  ["pin 1234=%225678%22", "pin [Filtered]"],
+])("scrubbing %s leaves no closing quote, and scrubbed again reads as once", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);
 });

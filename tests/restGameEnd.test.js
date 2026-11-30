@@ -361,6 +361,55 @@ test.each([
   }
 });
 
+// The first try committed and its answer was lost, the second try's BEGIN was cut, and every read
+// works: the check finds the game ended when this end ended it, so the room is told once, and the
+// palate stats are written (backend QA round 16)
+test("the last opt-out's end whose first try commits and loses its answer, and whose second is cut, ends the game", async () => {
+  let committed = null;
+  prisma.$transaction
+    .mockImplementationOnce(async (end) => end({
+      game: { updateMany: async ({ data }) => { committed = data; throw new Error("Server has closed the connection."); } },
+    }))
+    .mockRejectedValue(new Error("Server has closed the connection."));
+  prisma.game.findUnique.mockImplementation(async ({ select }) => (select
+    ? { status: "COMPLETED", endedAt: committed.endedAt, endReason: "ALL_OPTED_OUT" } : ENDED("ALL_OPTED_OUT")));
+  const room = await hostInRoom("game-1");
+  try {
+    expect(await endGame("game-1", "ALL_OPTED_OUT")).toBe(true);
+
+    expect(await room.toldSoFar()).toEqual([["game:ended", expect.objectContaining({ gameId: "game-1", reason: "ALL_OPTED_OUT" })]]);
+    expect(palateProfileService.recordGameResults).toHaveBeenCalledTimes(1);
+    expect(await sentry.events()).toEqual([]);
+  } finally {
+    room.close();
+  }
+});
+
+// As above, but the first try's commit lands only after the second try is cut: a read of the game
+// then still finds it in progress, and a try that writes the game waits for the commit, and finds
+// the end this end made
+test("the last opt-out's end whose first try commits late, and whose second is cut, ends the game", async () => {
+  let committed = null;
+  prisma.$transaction
+    .mockImplementationOnce(async (end) => end({
+      game: { updateMany: async ({ data }) => { committed = data; throw new Error("Server has closed the connection."); } },
+    }))
+    .mockRejectedValueOnce(new Error("Server has closed the connection."))
+    .mockImplementation(secondTryFindsEnded(() => committed.endedAt));
+  prisma.game.findUnique.mockImplementation(async ({ select }) => (select
+    ? { status: "IN_PROGRESS", endedAt: null, endReason: null } : ENDED("ALL_OPTED_OUT")));
+  const room = await hostInRoom("game-1");
+  try {
+    expect(await endGame("game-1", "ALL_OPTED_OUT")).toBe(true);
+
+    expect(await room.toldSoFar()).toEqual([["game:ended", expect.objectContaining({ gameId: "game-1", reason: "ALL_OPTED_OUT" })]]);
+    expect(palateProfileService.recordGameResults).toHaveBeenCalledTimes(1);
+    expect(await sentry.events()).toEqual([]);
+  } finally {
+    room.close();
+  }
+});
+
 // It is answered with the game completed, though not by it, and not read
 test("a late end of a game another end completed, whose first try fails and every read after, is answered with the game completed", async () => {
   prisma.$transaction

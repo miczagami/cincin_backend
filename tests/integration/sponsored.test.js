@@ -237,7 +237,7 @@ describe("sponsored bonus points", () => {
     expect((await scoresIn(gameId, hostToken))["Blip API Host"]).toBe(10);
   });
 
-  test("a game whose bonus write fails on both tries is left in progress, so ending it again records the bonus and palate stats", async () => {
+  test("a game whose bonus write fails on every try is left in progress, so ending it again records the bonus and palate stats", async () => {
     const { bottleId } = await createSponsoredTasting();
     const host = await createUser({ name: "Retry Host" });
     const { gameId, hostToken } = await createGameInLobby(host, bottleId);
@@ -245,7 +245,7 @@ describe("sponsored bonus points", () => {
     const guess = await api.post(`/games/${gameId}/guess`, { guessText: "vanilla" }, { token: hostToken });
     expect(guess.status).toBe(200);
 
-    await failBonusWrites(bottleId, { times: 2 });
+    await failBonusWrites(bottleId, { times: 3 });
     try {
       expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(500);
     } finally {
@@ -406,10 +406,10 @@ describe("the host ending a game over sockets more than once", () => {
 // Ends of one game don't overlap: an end that comes while another is running waits for it, and is
 // answered by how that one went
 describe("ends of one game that come together while the bonus write fails", () => {
-  test("host ends sent together while the first end fails on both tries are all answered failed, and the game stays in progress", async () => {
+  test("host ends sent together while the first end fails on every try are all answered failed, and the game stays in progress", async () => {
     const game = await startSocketGame("Burst");
     try {
-      // Enough refusals for two ends' tries, and some of a third's
+      // Enough refusals for an end's tries, and some of another's
       await failBonusWrites(game.bottleId, { times: 5, afterSeconds: 0.3 });
       const friendEnds = record(game.friendSocket, "game:ended");
 
@@ -510,7 +510,7 @@ describe("the host ending a game over the API while another end is running", () 
   test("an End over the API sent while a socket End is failing is answered that the game could not be ended", async () => {
     const game = await startSocketGame("Gloom");
     try {
-      await failBonusWrites(game.bottleId, { times: 2, afterSeconds: 0.3 });
+      await failBonusWrites(game.bottleId, { times: 3, afterSeconds: 0.3 });
 
       const socketEnd = game.hostSocket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
       await faultedWriteStarted();

@@ -581,7 +581,7 @@ const END_FAILED = "The game could not be ended. Please try again.";
  * End the game and broadcast results, for an end over a socket or the last opt-out over REST.
  * Resolves to whether the game has ended. Only the end that ended it broadcasts, so the room is
  * told once.
- * gameService.endGameOnce tries a failed end once more itself, and reports a fault after the end has
+ * gameService.endGameOnce tries a failed end again itself, and reports a fault after the end has
  * committed (recording palate stats) without passing it on, as the game has ended. If the end
  * still fails, the fault is reported (naming `userId`, the player whose event ended the game, if
  * any), nobody is told the game ended, and its room stays, so a later end can complete it. Unless

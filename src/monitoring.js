@@ -667,6 +667,9 @@ function parentPath(text, keyAt) {
   return text.slice(from, keyAt);
 }
 
+// A marker as a key, or a key's index ("2[phone] is ..."), and a parting word after it
+const MARKER_BEFORE_PARTING_WORD = new RegExp(String.raw`(?:${markerPattern(...Object.keys(MARKERS))})[ \t]+${PARTING_WORD}`);
+
 // Emails, tokens, phone numbers and IBANs go by their shape first, so a key's value is read with
 // them gone, and a text scrubbed once is scrubbed whole ("user[]jane@ex.com=x" is "user[][email]=").
 function scrubText(original) {
@@ -680,9 +683,11 @@ function scrubText(original) {
     const [match, , quotedKey, quotedIndex, keyInBrackets, bareKey, bareIndex, openingQuote, noSeparator] = key;
     const written = keysWritten(quotedKey ?? keyInBrackets ?? bareKey, `${parentPath(text, key.index)}${quotedIndex ?? bareIndex ?? ""}`);
     // A key in brackets is one only with a separator or a number after it, so a marker ("[token] ...")
-    // isn't one
+    // isn't one, nor is a marker, or a key it is the index of, before a parting word ("[phone] is
+    // unreachable", "2[phone] is ...")
     const keyEnd = key.index + match.length + (openingQuote?.length ?? 0);
-    const keyed = keyInBrackets === undefined || noSeparator === undefined || startsNumber(text, keyEnd);
+    const keyed = (keyInBrackets === undefined || noSeparator === undefined || startsNumber(text, keyEnd)) &&
+      !MARKER_BEFORE_PARTING_WORD.test(match);
     const span = keyed && isSensitiveWritten(written) && valueSpan(text, written, {
       noSeparator: noSeparator !== undefined,
       writtenAt: key.index + match.indexOf(written.whole),

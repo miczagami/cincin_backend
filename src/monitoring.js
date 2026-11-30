@@ -166,6 +166,26 @@ function cardOrNot(match) {
   return match;
 }
 
+// IBANs: a country's code is in capitals, as an IBAN is written. One in lower case ("de8937...") is
+// one only when it is as long as that country's are and its check digits are right (mod 97), as a
+// run of hex characters (an ID: "de8912ab...") seldom is.
+const IBAN_LENGTHS = Object.fromEntries(("AD24 AE23 AL28 AT20 AZ28 BA20 BE16 BG22 BH22 BI27 BR29 BY28 CH21 CR22 CY28 CZ24 DE22 " +
+  "DJ27 DK18 DO28 EE20 EG29 ES24 FI18 FK18 FO18 FR27 GB22 GE22 GI23 GL18 GR27 GT28 HN28 HR21 HU28 IE22 IL23 IQ23 IS26 IT27 " +
+  "JO30 KW30 KZ20 LB28 LC32 LI21 LT20 LU20 LV21 LY25 MC27 MD24 ME22 MK19 MN20 MR27 MT31 MU30 NI28 NL18 NO15 OM23 PK24 PL28 " +
+  "PS29 PT25 QA29 RO24 RS22 RU33 SA24 SC31 SD18 SE24 SI19 SK24 SM27 SO23 ST25 SV28 TL23 TN24 TR26 UA29 VA22 VG24 XK20 YE30")
+  .split(" ").map((entry) => [entry.slice(0, 2), Number(entry.slice(2))]));
+function ibanChecks(characters) {
+  const iban = characters.toUpperCase();
+  if (IBAN_LENGTHS[iban.slice(0, 2)] !== iban.length) return false;
+  let remainder = 0;
+  for (const character of iban.slice(4) + iban.slice(0, 4)) {
+    const value = parseInt(character, 36);
+    remainder = (value > 9 ? remainder * 100 + value : remainder * 10 + value) % 97;
+  }
+  return remainder === 1;
+}
+const ibanOrNot = (match) => (/^[A-Z]{2}/.test(match) || ibanChecks(match.replace(/[ -]/g, "")) ? "[iban]" : match);
+
 // Between a phone number's digits: one or two spaces, dots, no-break spaces or dashes
 const PHONE_GAP = String.raw`[ .\u00a0\u2013-]{0,2}`;
 const MONTH = String.raw`(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?`;
@@ -173,8 +193,29 @@ const MONTH = String.raw`(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z
 const DATE_END = String.raw`(?=\D|\d{1,4}[-/.]\d|$)`;
 const ORDINAL_DAY = String.raw`\d{1,2}(?:st|nd|rd|th)?`;
 
+// Each is a pattern and what it becomes, and for the shapes that go under object keys too, which
+// shape it is (KEY_SHAPES, NUMBER_SHAPES).
 // A shape can start straight after a digit, where another shape (a phone number) can end, so a shape
 // gone leaves no shape after it whole for a second scrub to find ("0412345678eyJ...", "...678+61 ...")
+// An IBAN, a card or a phone number is not read inside a longer run of letters and digits, as an ID
+// is ("f051de8937...", "cmx2imx9z00..."): no digit is glued on to it, nor letters that a digit is
+// glued on to before it, nor a hex digit's letters ("dea0412345678f", "0412345678a1" are parts of
+// IDs), but a word can be ("phone0412345678", "Payment4242...", "0412345678x1")
+const NOT_IN_RUN_AFTER = String.raw`(?<!\d[A-Za-z]{0,24}|(?<![A-Za-z0-9])[A-Fa-f]{1,24})`;
+const NOT_IN_RUN_BEFORE = String.raw`(?!\d|[A-Fa-f]{1,24}(?:\d|(?![A-Za-z0-9])))`;
+// Nor inside a UUID, whose groups of hex digits are apart by dashes as a phone number's can be
+// ("3af51700-0412-4123-..."). `marker`: what a shape found anywhere else becomes, or a function of it.
+const UUID = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/g;
+const UUID_LENGTH = 36;
+const outsideUuids = (marker) => (match, ...rest) => {
+  const [at, text] = rest.slice(-2);
+  const from = Math.max(0, at - UUID_LENGTH);
+  const around = text.slice(from, at + match.length + UUID_LENGTH);
+  for (const uuid of around.matchAll(UUID)) {
+    if (from + uuid.index < at + match.length && at < from + uuid.index + uuid[0].length) return match;
+  }
+  return typeof marker === "function" ? marker(match) : marker;
+};
 const TEXT_PATTERNS = [
   // A private key or certificate, over lines, to its END line, or to the next BEGIN or the end of the
   // text if it has none: the loop stops before either, so each block is read once
@@ -189,7 +230,7 @@ const TEXT_PATTERNS = [
   // so an address joined on to the one before ("jane@ex.com+bob@ex.org") can't start a match of
   // its own: the match goes on to the end of the run instead, up to its last ".tld". That tail
   // can't fail, so it reads the run once.
-  [/(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}(?:[A-Z0-9._%+@-]*\.[A-Z]{2,})?/gi, "[email]"],
+  [/(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}(?:[A-Z0-9._%+@-]*\.[A-Z]{2,})?/gi, "[email]", "email"],
   // JWTs: our access tokens, Onfido SDK tokens. The first part stops before a "eyJ" after a "-" or a
   // digit, where the next token can start, so no part is read again from each start inside it.
   [/(?<![A-Za-z_])eyJ(?:[A-Za-z_]|(?:\d|-)(?!eyJ))+\.[\w-]+\.[\w-]+/g, "[token]"],
@@ -217,25 +258,29 @@ const TEXT_PATTERNS = [
   [new RegExp(String.raw`(?<!\w)${MONTH}[ -]${ORDINAL_DAY},?[ -](?:19|20)\d{2}(?!\d)`, "gi"), "[date]"],
   // IBANs: two letters, two digits, then groups of four, apart by a space or a dash or not, each with
   // a digit in it but the first (a bank's code: "GB33 BUKB 2020 ..."), and a last group of one to
-  // three; in either case. Or two capitals, two digits, then 11 to 30 capitals or digits.
-  [new RegExp(String.raw`(?<![A-Za-z])[A-Za-z]{2}\d{2}[ -]?[A-Za-z0-9]{4}(?:[ -]?(?=[A-Za-z]{0,3}\d)[A-Za-z0-9]{4}){1,6}` +
-    String.raw`(?:[ -]?(?=[A-Za-z]{0,2}\d)[A-Za-z0-9]{1,3})?(?![A-Za-z0-9])`, "g"), "[iban]"],
-  [/(?<![A-Za-z])[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/g, "[iban]"],
+  // three; in either case (ibanOrNot). Or two capitals, two digits, then 11 to 30 capitals or digits.
+  // Not glued on to a letter or a digit, but one in capitals can be straight after a digit, where a
+  // phone number can end ("0412345678DE89..."), as an ID's lower-case hex can't
+  [new RegExp(String.raw`(?<![A-Za-z])(?:(?<!\d)|(?=[A-Z]{2}))[A-Za-z]{2}\d{2}[ -]?[A-Za-z0-9]{4}(?:[ -]?(?=[A-Za-z]{0,3}\d)[A-Za-z0-9]{4}){1,6}` +
+    String.raw`(?:[ -]?(?=[A-Za-z]{0,2}\d)[A-Za-z0-9]{1,3})?(?![A-Za-z0-9])`, "g"), outsideUuids(ibanOrNot)],
+  [/(?<![A-Za-z])[A-Z]{2}\d{2}[A-Z0-9]{11,30}(?![A-Za-z0-9])/g, outsideUuids("[iban]")],
   // Not inside a run of digits, nor in a group of them after another ("+61 412 345 6780412..."), so
-  // each digit starts a number at most once
-  [/(?<![\d+]|\d[ .-])[2-6]\d(?:[ .-]?\d){11,17}(?!\d)/g, cardOrNot],
+  // each digit starts a number at most once. Written in groups, as no ID is, anything can follow it.
+  [new RegExp(String.raw`(?<![\d+]|\d[ .-])${NOT_IN_RUN_AFTER}[2-6]\d(?:[ .-]?\d){11,17}(?!\d)(?:${NOT_IN_RUN_BEFORE}|(?<=[ .-]\d{1,12}))`, "g"),
+    outsideUuids(cardOrNot), "card"],
   // Phone numbers, wherever they are written ("phone0412345678"): a country code ("+61", "(+61)")
   // and 7 to 13 digits more, among them an area or trunk code in brackets ("+61 (0) 412 ...",
   // "+1 (555) 123-4567"); a "0" and 8 to 12 more; an area code in brackets ("(02) 9876 5432",
   // "(202) 555-0123") and 7 to 12 more; or a country code with no "+": 61, 64 or 44 and 8 to 13 more,
   // or 1 and 10 more. Digits can be apart by a PHONE_GAP. A number never starts inside a run of
-  // digits, so each digit starts one at most once.
+  // digits, so each digit starts one at most once. One that starts with a "+" or an area code in
+  // brackets, as no ID does, can have letters and digits straight after it ("+61412345678a1").
   [new RegExp([
     String.raw`(?:(?<!\+)\+|\(\+)\d{1,3}\)?(?:${PHONE_GAP}(?:\(\d{1,4}\)|\d)){7,13}(?!\d)`,
-    String.raw`(?<![\d+])0(?:${PHONE_GAP}\d){8,12}(?!\d)`,
+    String.raw`(?<![\d+])${NOT_IN_RUN_AFTER}0(?:${PHONE_GAP}\d){8,12}(?!\d)${NOT_IN_RUN_BEFORE}`,
     String.raw`\((?:0\d{1,3}|[2-9]\d{2})\)(?:${PHONE_GAP}\d){7,12}(?!\d)`,
-    String.raw`(?<![\d+.])(?:(?:61|64|44)\d{8,13}|1\d{10})(?!\d)`,
-  ].join("|"), "g"), "[phone]"],
+    String.raw`(?<![\d+.])${NOT_IN_RUN_AFTER}(?:(?:61|64|44)\d{8,13}|1\d{10})(?!\d)${NOT_IN_RUN_BEFORE}`,
+  ].join("|"), "g"), outsideUuids("[phone]"), "phone"],
   // What a sentence names ("Guest named Jane Citizen ..."), and an account number after "A/C", to the
   // end of the line
   [/\b([Nn]amed[ \t]+)\S[^\r\n]*/g, `$1${FILTERED}`],
@@ -560,8 +605,8 @@ function scrubbedBeforeSplit(text) {
 
 // An object key that is itself an email address or a phone number becomes its marker, and a number
 // in the shape of a card's or a phone's goes under any key
-const KEY_SHAPES = TEXT_PATTERNS.filter(([, marker]) => marker === "[email]" || marker === "[phone]");
-const NUMBER_SHAPES = TEXT_PATTERNS.filter(([, marker]) => marker === "[phone]" || marker === cardOrNot);
+const KEY_SHAPES = TEXT_PATTERNS.filter(([, , shape]) => shape === "email" || shape === "phone");
+const NUMBER_SHAPES = TEXT_PATTERNS.filter(([, , shape]) => shape === "phone" || shape === "card");
 const shaped = (text, shapes) => shapes.reduce((scrubbed, [pattern, marker]) => scrubbed.replace(pattern, marker), text);
 function scrubNumber(number) {
   if (!Number.isSafeInteger(number)) return number;
@@ -569,19 +614,39 @@ function scrubNumber(number) {
   return scrubbed === String(number) ? number : scrubbed;
 }
 
-function scrubValue(value, keyRules) {
+/**
+ * `names`: whether a key that holds "name" is sensitive; `kept`: the keys whose values are kept as
+ * they are, Sentry's own.
+ */
+function scrubValue(value, { names = true, kept = () => false } = {}) {
+  const rules = { names, kept };
   if (typeof value === "string") return scrubString(value);
   if (typeof value === "number") return scrubNumber(value);
-  if (Array.isArray(value)) return value.map((inner) => scrubValue(inner, keyRules));
+  if (Array.isArray(value)) return value.map((inner) => scrubValue(inner, rules));
   if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([key, inner]) =>
-      [shaped(key, KEY_SHAPES), isSensitiveKey(key, keyRules) ? FILTERED : scrubValue(inner, keyRules)]));
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => {
+      if (kept(key, inner)) return [key, inner];
+      return [shaped(key, KEY_SHAPES), isSensitiveKey(key, { names }) ? FILTERED : scrubValue(inner, rules)];
+    }));
   }
   return value;
 }
 
-// Where Sentry records its own names (runtime, OS, SDK and package names)
-const SENTRY_OWN_PARTS = ["contexts", "sdk", "modules"];
+// What Sentry records itself, kept as it is: IDs, so an event and its trace can be found, and the
+// packages, SDK and host it came from
+const SENTRY_OWN_FIELDS = ["event_id", "modules", "sdk", "release", "environment", "server_name"];
+// Under contexts, where Sentry also records the runtime's and OS's names: a trace's IDs, and the
+// numbers and versions of the host's device, OS, runtime and app (its memory, a kernel's version)
+const TRACE_IDS = ["trace_id", "span_id", "parent_span_id"];
+const HOST_CONTEXTS = ["device", "os", "runtime", "app"];
+const VERSION_KEYS = ["version", "kernel_version", "build"];
+const keptInContexts = (context) => (key, value) =>
+  (context === "trace" && TRACE_IDS.includes(key)) ||
+  (HOST_CONTEXTS.includes(context) && (typeof value === "number" || VERSION_KEYS.includes(key)));
+function scrubContexts(contexts) {
+  return Object.fromEntries(Object.entries(contexts).map(([context, value]) =>
+    [context, scrubValue(value, { names: false, kept: keptInContexts(context) })]));
+}
 
 const withoutQuery = (url) => (typeof url === "string" ? url.split(/[?#]/)[0] : url);
 
@@ -590,6 +655,7 @@ const withoutQuery = (url) => (typeof url === "string" ? url.split(/[?#]/)[0] : 
  * its stack and the request's method, path and harmless headers.
  */
 function scrubEvent(event) {
+  // The player's ID, as it is
   if (event.user) event.user = { id: event.user.id };
 
   if (event.request) {
@@ -608,12 +674,9 @@ function scrubEvent(event) {
       .map((crumb) => (crumb.data?.url ? { ...crumb, data: { ...crumb.data, url: withoutQuery(crumb.data.url) } } : crumb));
   }
 
-  const scrubbed = scrubValue(
-    Object.fromEntries(Object.entries(event).filter(([part]) => !SENTRY_OWN_PARTS.includes(part))),
-  );
-  for (const part of SENTRY_OWN_PARTS) {
-    if (part in event) scrubbed[part] = scrubValue(event[part], { names: false });
-  }
+  const scrubbed = scrubValue(event, { kept: (part) => part === "contexts" || SENTRY_OWN_FIELDS.includes(part) });
+  if (event.contexts) scrubbed.contexts = scrubContexts(event.contexts);
+  if (event.user) scrubbed.user = event.user;
   return scrubbed;
 }
 

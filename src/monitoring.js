@@ -347,12 +347,13 @@ const TEXT_PATTERNS = [
   // ("@redis?client=ops@example.com") is read as it, and the host goes with the password. With no
   // such "@" within that far, the password ends at the first "@" whose host a "?", a "#", a space,
   // a "/" or the end ends, and holds no "?" or "#" ("u:s3cret@db?ssl=1", and a long query after).
-  // Else it ends at the first "@", however far, and holds no space, "?", "#" or double quote (a URL
-  // in compact JSON, '"postgres://u:s3cret@db","b":"ops@example.com"', '"redis://u:s3cr/et@cache",...',
-  // '"mysql://u:p'w@db",...', as JSON writes no double quote in a string unescaped),
-  // so a host's port is none ('"https://example.com:8443","b":"ops@x.com"'), and no "://", so no two
-  // URLs' are read alike.
-  { pattern: /(?<=:\/\/)[^\s/@:]*:(?:\S{1,256}?(?=@[^\s/@]*(?:[\s/]|$))|[^\s?#]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$))|(?:(?!:\/\/)[^\s@?#"])+(?=@))/g, replacement: FILTERED },
+  // Else it ends at the first "@", however far, and holds no space or double quote (a URL in compact
+  // JSON, '"postgres://u:s3cret@db","b":"ops@example.com"', '"redis://u:s3cr/et@cache",...',
+  // '"mysql://u:p'w@db",...', '"postgres://u:Abc#123@db",...', as JSON writes no double quote in a
+  // string unescaped), but for a host's port and a "?" or "#" after it
+  // ("https://example.com:8443?next=jane@x.com"), so a host's port is none
+  // ('"https://example.com:8443","b":"ops@x.com"'), and no "://", so no two URLs' are read alike.
+  { pattern: /(?<=:\/\/)[^\s/@:]*:(?:\S{1,256}?(?=@[^\s/@]*(?:[\s/]|$))|[^\s?#]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$))|(?!\d+[?#])(?:(?!:\/\/)[^\s@"])+(?=@))/g, replacement: FILTERED },
   // The lookbehind starts a match only where an address can start, so a long run of word
   // characters is read once, not once from every position in it. It reads the text as it was,
   // so an address joined on to the one before ("jane@ex.com+bob@ex.org") can't start a match of
@@ -472,9 +473,12 @@ const MARKER_IN_QUOTES = String.raw`[<([]?["'\`]?(?:${markerPattern(...Object.ke
 // it ("is: ...")
 // A fullwidth colon or a "#" too ("Acc#1234"), a separator URL-encoded twice ("name%253DJane"), and a
 // dash, a bar or a tilde between spaces ("name — Jane"). A shape gone between a key and a parting word
-// is no key of its own, quoted, in brackets or not: the key reads past it ("password for
-// jane@example.com is ...", "password for <jane@example.com> is ...")
-const SEPARATOR = String.raw`(?:\s*(?:=>|->|[:=\uff1a#]|%3[AaDd]|%253[AaDd])|[ \t]+(?:${MARKER_IN_QUOTES}[ \t]+)?${PARTING_WORD}(?:[ \t]*[:=])?|[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t]))`;
+// or a ":", "=", "=>" or "->" is no key of its own, quoted, in brackets or not: the key reads past it
+// ("password for jane@example.com is ...", "password for <jane@example.com> is ...", "password for
+// (1990-05-14): ...")
+const MARKED_SEPARATOR = String.raw`[ \t]*(?:=>|->|[:=\uff1a])`;
+const SEPARATOR = String.raw`(?:\s*(?:=>|->|[:=\uff1a#]|%3[AaDd]|%253[AaDd])|[ \t]+${MARKER_IN_QUOTES}${MARKED_SEPARATOR}|` +
+  String.raw`[ \t]+(?:${MARKER_IN_QUOTES}[ \t]+)?${PARTING_WORD}(?:[ \t]*[:=])?|[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t]))`;
 // An index or a key in brackets after a key, as a query string or a flattened object writes it
 // ("guestPlayerNames[]=", "names.1:", "name[first]=", "user[phone]="). A key can start after a
 // dot ("card.number", "user.2fa_secret"), the path before it read with it (parentPath), but not at
@@ -496,7 +500,7 @@ const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // isn't sensitive ('Unknown arg: "name": ...') is read from its own quote. A key in brackets can be
 // quoted too, as a shape's marker is where the shape was ('"jane@example.com": ...' is '"[email]": ...')
 const KEY_IN_TEXT = new RegExp(
-  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_QUOTED_WORD})*)(${QUOTED_INDEX})\1|[[(]-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})[\])](?:${QUOTE})?|` +
+  String.raw`(?:(${QUOTE})-*(${KEY_WORD}(?:${NEXT_QUOTED_WORD})*)(${QUOTED_INDEX})\1|[[(]-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})[\])](?:${QUOTE}|[>)\]])?|` +
   String.raw`(?:(?<=%[\dA-Fa-f]{2})|(?<![\w%-]))(?!(?<=\.)\d+(?!\w))-*(${KEY_WORD}(?:${NEXT_WORD}){0,4})(${INDEX}))` +
   String.raw`(?:${SEPARATOR}[^\S\r\n]*(?=(${QUOTE}|))|(\.?[ \t]+(?=\S)|[ \t]*(?=[\r\n]|$)))`, "g");
 /**
@@ -625,43 +629,12 @@ const SAYS_WHAT_HAPPENED = String.raw`(?:expired|invalid|missing|required|revoke
 // in it or of six letters or more, but for one that says what happened to the secret, and the rest
 // of the line after it
 const SECRET_VALUE_START = String.raw`(?:["'(]|(?!${SAYS_WHAT_HAPPENED})(?:[^\s"'(]*\d|[^\s"'(]{6}))`;
-const HAPPENED_WORD = new RegExp(String.raw`^${SAYS_WHAT_HAPPENED}`, "i");
 const HAPPENED_AT = new RegExp(SAYS_WHAT_HAPPENED, "iy");
-// Where the words that hold a digit start
-const DIGIT_WORD = /(?<!\S)\S*\d/g;
-const LINE_BREAK_AT = /[\r\n]/g;
-// Signs that start the rest of a word (the "," of "expired,abc123"), and the rest of a word that holds
-// a digit, each read once
-const SIGNS = /[^\s\w]*/y;
-const DIGIT_IN_REST = /[^\s\d]*\d/y;
-// The first of `positions`, in order, at `at` or after it, or none
-function firstFrom(positions, at) {
-  let low = 0;
-  let high = positions.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (positions[middle] < at) low = middle + 1;
-    else high = middle;
-  }
-  return positions[low];
-}
-/**
- * Where the first word that holds a digit starts in `text` after `from`, on its line, or -1, or the
- * rest of the word `from` is in, after any signs, when it holds one ("expired,abc123"): read for the
- * whole text once, when it is first asked, so a line asked of many times is read once.
- */
-function digitWordsOf(text) {
-  let read;
-  return (from) => {
-    SIGNS.lastIndex = from;
-    SIGNS.test(text);
-    DIGIT_IN_REST.lastIndex = SIGNS.lastIndex;
-    if (DIGIT_IN_REST.test(text)) return SIGNS.lastIndex;
-    read ??= { words: Array.from(text.matchAll(DIGIT_WORD), (word) => word.index), breaks: Array.from(text.matchAll(LINE_BREAK_AT), (lineBreak) => lineBreak.index) };
-    const word = firstFrom(read.words, from);
-    return word !== undefined && word < (firstFrom(read.breaks, from) ?? text.length) ? word : -1;
-  };
-}
+// Where a value starts after a word that says what happened to a secret or a name: at the next word
+// on its line, past the spaces and signs before it ("expired, abc", "expired,abc", "expired 'abc'"),
+// or at a filtered value's "[", so a text scrubbed again reads it as it did; none when only signs are
+// left on the line ("token expired.")
+const VALUE_AFTER_HAPPENED = /[^\w\r\n[]*(?=[\w[])/y;
 const SECRET_AFTER_KEY = new RegExp(String.raw`${SECRET_VALUE_START}[^\r\n]*`, "iy");
 const SECRET_WORD = new RegExp(String.raw`^${SECRET_VALUE_START}`, "i");
 // A name's: a quote or a bracket, or a capitalised word ("name Jane Citizen", "Name Jane")
@@ -681,18 +654,18 @@ const isSensitiveWritten = ({ keys, whole, lastTwoWords, pairs }) =>
  * `writtenAt`: where its words start. After a separator the value runs to the end of the line, or
  * starts among the key's words, after a secret's or a name's ("Guest name (Jane Citizen) is taken").
  * With none, it is a number after the key (numberAfter), or what the key goes on to (KEY_GOES_ON),
- * or the word after the key's last word that is a secret's or a name's (SECRET_AFTER_KEY,
+ * or the word after the key's first word that is a secret's or a name's (SECRET_AFTER_KEY,
  * NAME_AFTER_KEY), first when the key ends in a secret's: the key's words can have run on into the
  * value ("name Jane Citizen").
  */
-function valueSpan(text, written, { noSeparator, writtenAt, keyEnd, digitWordAfter }) {
+function valueSpan(text, written, { noSeparator, writtenAt, keyEnd }) {
   const words = [...written.whole.matchAll(/\S+/g)];
   const read = (reader, at) => {
     reader.lastIndex = at;
     const value = reader.exec(text);
     return value && { at: at + (value.groups?.rest.length ?? 0), lineEnd: at + value[0].length };
   };
-  const afterWord = wordValue(text, words, { writtenAt, keyEnd, digitWordAfter }, read);
+  const afterWord = wordValue(text, words, { writtenAt, keyEnd }, read);
   if (!noSeparator) {
     return (afterWord?.inKey && afterWord) || numberInKey(text, words, { writtenAt, keyEnd }) || read(TO_LINE_END, keyEnd) ||
       { at: keyEnd, lineEnd: keyEnd };
@@ -706,40 +679,36 @@ function valueSpan(text, written, { noSeparator, writtenAt, keyEnd, digitWordAft
   }
   return afterWord;
 }
-// The value after the key's last word that is a secret's or a name's, as `read` reads it; a secret's
-// word with no secret after it can be a word of the value of one before it ("secret key1 Jane
-// Doe"). The key's words can have run on into it, as they can before a separator too ("token
-// fcm_abc:..."): then its line is read from the key's end, as any value's (`from`).
-// After a word that says what happened to a secret, the value is the first word after it on its line
-// that holds a digit, and the rest of the line ("password expired hunter2xyz", "token expired invalid
-// abc123", "token expired, new value abc123"), and none when no word does ("token expired", "token
-// invalid again"): `digitWordAfter` (digitWordsOf) finds it.
-function wordValue(text, words, { writtenAt, keyEnd, digitWordAfter }, read) {
+// The value after the key's first word that is a secret's or a name's and has one after it, as `read`
+// reads it, so a secret's or a name's word in the value is the value's ("token abc123 secret rotated",
+// "secret key1 Jane Doe"). The key's words can have run on into it, as they can before a separator
+// too ("token fcm_abc:..."): then its line is read from the key's end, as any value's (`from`).
+// After a word that says what happened to a secret or a name, the value is the next word on its line,
+// whatever it holds, and the rest of the line ("password expired hunter2xyz", "token expired; password
+// correcthorse retry 2", "name changed Jane Citizen"), and none when no word is left on it ("token
+// expired", "token expired.\nretry 42").
+function wordValue(text, words, { writtenAt, keyEnd }, read) {
   const afterHappened = (from) => {
-    const at = digitWordAfter(from);
-    if (at < 0) return null;
+    VALUE_AFTER_HAPPENED.lastIndex = from;
+    if (!VALUE_AFTER_HAPPENED.test(text)) return null;
+    const at = VALUE_AFTER_HAPPENED.lastIndex;
     return at < keyEnd ? valueAtWord(text, at, keyEnd) : { at, lineEnd: lineEndOf(text, at) };
   };
   const happenedAt = (at) => {
     HAPPENED_AT.lastIndex = at;
     return HAPPENED_AT.test(text) ? afterHappened(HAPPENED_AT.lastIndex) : null;
   };
-  for (let i = words.length - 1; i >= 0; i -= 1) {
+  for (let i = 0; i < words.length; i += 1) {
     const k = normaliseKey(words[i][0]);
     const secret = isSecretWord(words, i);
     if (!secret && !(holdsName(k) && !NOT_KEYS.has(singular(k)))) continue;
-    if (i === words.length - 1) {
-      const value = read(secret ? SECRET_AFTER_KEY : NAME_AFTER_KEY, keyEnd) ?? (secret ? happenedAt(keyEnd) : null);
-      if (value || !secret) return value;
-      continue;
-    }
+    if (i === words.length - 1) return read(secret ? SECRET_AFTER_KEY : NAME_AFTER_KEY, keyEnd) ?? happenedAt(keyEnd);
     const next = words[i + 1][0];
-    const value = secret && HAPPENED_WORD.test(next) && afterHappened(writtenAt + words[i + 1].index + next.length);
+    const value = happenedAt(writtenAt + words[i + 1].index);
     if (value) return value;
     // A number a separator follows is the key's index ("password 2: ..."), not its value
     const startsValue = /^["'(]/.test(next) || (secret ? !/^#?\d+$/.test(next) && SECRET_WORD.test(next) : /^[A-Z]/.test(next));
     if (startsValue) return valueAtWord(text, writtenAt + words[i + 1].index, keyEnd);
-    if (!secret) return null;
   }
   return null;
 }
@@ -775,9 +744,9 @@ function parentPath(text, keyAt) {
   return text.slice(from, keyAt);
 }
 
-// A shape's marker a key reads past before a parting word ("password for [email] is"): a key of the
-// key's, as the marker is one alone ("[email] is ...")
-const MARKER_BEFORE_PARTING_WORD = new RegExp(String.raw`${MARKER_IN_QUOTES}(?=[ \t]+${PARTING_WORD})`);
+// A shape's marker a key reads past before a parting word or a separator ("password for [email] is",
+// "Mail to <[email]>: ..."): a key of the key's, as the marker is one alone ("[email] is ...")
+const MARKER_BEFORE_SEPARATOR = new RegExp(String.raw`${MARKER_IN_QUOTES}(?=[ \t]+${PARTING_WORD}|${MARKED_SEPARATOR})`);
 
 // Emails, tokens, phone numbers and IBANs go by their shape first, so a key's value is read with
 // them gone, and a text scrubbed once is scrubbed whole ("user[]jane@ex.com=x" is "user[][email]=").
@@ -787,11 +756,10 @@ function scrubText(original) {
   // Each sensitive key's value is read once
   let out = "";
   let kept = 0;
-  const digitWordAfter = digitWordsOf(text);
   KEY_IN_TEXT.lastIndex = 0;
   for (let key = KEY_IN_TEXT.exec(text); key; key = KEY_IN_TEXT.exec(text)) {
     const [match, , quotedKey, quotedIndex, keyInBrackets, bareKey, bareIndex, openingQuote, noSeparator] = key;
-    const marker = MARKER_BEFORE_PARTING_WORD.exec(match)?.[0] ?? "";
+    const marker = MARKER_BEFORE_SEPARATOR.exec(match)?.[0] ?? "";
     const written = keysWritten(quotedKey ?? keyInBrackets ?? bareKey, `${parentPath(text, key.index)}${quotedIndex ?? bareIndex ?? ""}${marker}`);
     // A key in brackets is one only with a separator or a number after it, so a marker ("[token] ...")
     // isn't one
@@ -801,7 +769,6 @@ function scrubText(original) {
       noSeparator: noSeparator !== undefined,
       writtenAt: key.index + match.indexOf(written.whole),
       keyEnd,
-      digitWordAfter,
     });
     const end = span && valueEnd(text, span.from ?? span.at, span.lineEnd, {
       quote: openingQuote ? openingQuote.replace(/^\\/, "") : undefined,
@@ -815,8 +782,10 @@ function scrubText(original) {
     }
     const valueAt = span.at;
     // A quoted value that ends in its quote keeps the closing quote ('password: "[Filtered]"'), an
-    // empty one too ('password: ""'); no quote ends in its own start, so it is never the opening one
-    const closing = openingQuote && text.startsWith(openingQuote, end - openingQuote.length) ? openingQuote : "";
+    // empty one too ('password: ""'); no quote ends in its own start, so it is never the opening one.
+    // A value that starts among the key's words takes the opening quote with it, and so the closing
+    // one too ('api key refresh: "x"' is "api key [Filtered]")
+    const closing = openingQuote && valueAt >= keyEnd && text.startsWith(openingQuote, end - openingQuote.length) ? openingQuote : "";
     out += text.slice(kept, valueAt) + FILTERED + closing;
     kept = end;
     KEY_IN_TEXT.lastIndex = kept;

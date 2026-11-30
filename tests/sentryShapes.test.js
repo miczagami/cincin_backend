@@ -26,6 +26,8 @@ test.each([
   ["a URL whose password is longer than any other is read", `postgresql://u:${"p".repeat(300)}@db/x`, ["ppp"]],
   ["a URL whose password holds a ' in compact JSON, an address far after it", `{"url":"mysql://u:p'w@db","a":"${"x".repeat(300)}","b":"ops@example.com"}`, ["p'w"]],
   ["a URL whose password holds a / in compact JSON, an address far after it", `{"dsn":"redis://u:s3cr/et@cache","a":"${"x".repeat(260)}","to":"ops@example.com"}`, ["s3cr", "et@"]],
+  ["a URL whose password holds a # in compact JSON, an address far after it", `{"dsn":"postgres://u:Abc#123@db","a":"${"x".repeat(260)}","to":"ops@example.com"}`, ["Abc", "123"]],
+  ["a URL whose password holds a ? in compact JSON, an address far after it", `{"dsn":"postgres://u:Abc?123@db","a":"${"x".repeat(260)}","to":"ops@example.com"}`, ["Abc", "123"]],
 ])("scrubbing removes the credentials in %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });

@@ -10,6 +10,10 @@ test.each([
   ["a URL with a password and no user", "redis://:s3cret@redis:6379 refused", ["s3cret"]],
   ["a URL whose password holds an @", "connect failed: postgresql://cincin:p@ssw0rd@db:5432/x", ["cincin:", "ssw0rd"]],
   ["a URL whose password holds a /", "connect failed: postgresql://u:s3/cret@db/x", ["s3/", "cret"]],
+  ["a URL whose password holds a ?", "connect failed: postgresql://cincin:pa?ss@db:5432/x", ["pa?", "ss@"]],
+  ["a URL whose password holds a #", "connect failed: postgresql://cincin:pa#ss@db:5432/x", ["pa#", "ss@"]],
+  ["a URL whose password holds a # before more", "postgresql://cincin:p#ss3cret@db:5432/app", ["ss3cret"]],
+  ["a URL with no user whose password holds a ?", "redis://:hunter2?x@redis refused", ["hunter2"]],
 ])("scrubbing removes the credentials in %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });
@@ -18,8 +22,20 @@ test.each([
   "connect failed: postgresql://cincin:s3cret@db:5432/x", "connect failed: postgresql://cincin:p@ssw0rd@db:5432/x",
   "connect failed: postgresql://cincin:s3cret@db:5432/x?owner=ops@example.com",
   "connect failed: postgresql://cincin:s3cret@db:5432/x/@archive",
+  "connect failed: postgresql://cincin:pa?ss@db:5432/x?owner=ops@example.com",
 ])("scrubbing keeps the host of a URL whose credentials it removes: %s", (text) => {
   expect(scrub(text)).toMatch(/^connect failed: postgresql:\/\/\[Filtered\]@db:5432\/x/);
+});
+
+test.each([
+  "connect failed: redis://:s3cret@redis?client=ops@example.com", "connect failed: redis://:s3cret@redis#ops@example.com",
+])("scrubbing keeps the host of a URL whose query or fragment straight after it holds an address: %s", (text) => {
+  expect(scrub(text)).toMatch(/^connect failed: redis:\/\/\[Filtered\]@redis[?#]/);
+});
+
+// A link's query is no credentials, though it holds a ":" and an "@" (the address in it goes)
+test("scrubbing keeps the host and path of a link whose query holds a colon and an @", () => {
+  expect(scrub("GET https://example.com/a?u=x:y@z.com failed")).toBe("GET https://example.com/a?u=x:[email] failed");
 });
 
 // A number of 13 to 19 digits that passes the Luhn check, apart by spaces, dashes or dots or not

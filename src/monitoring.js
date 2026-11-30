@@ -249,9 +249,10 @@ const TEXT_PATTERNS = [
   // A Slack webhook's path, which posts to its channel
   [/(hooks\.slack\.com\/services\/)[\w/-]+/gi, `$1${MARKERS.token}`],
   // The user and password in a URL ("postgresql://cincin:s3cret@db"), before the host: up to the first
-  // "@" a host follows, whole to a "/", the query or the end, as a password can hold an "@" or a "/"
-  // ("p@ss/w0rd"), but not past the link's query, and at most so far
-  [/(?<=:\/\/)[^\s/@:]*:[^\s?#]{1,256}?(?=@[^\s/@?#]*(?:[\s/?#]|$))/g, FILTERED],
+  // "@" a host follows, whole to a "/", the query or the end, as a password can hold an "@", a "/", a
+  // "?" or a "#" ("p@ss/w0rd", "pa?ss"), and at most so far; the host holds none of them, so a query's
+  // address ("?owner=ops@example.com") is no host
+  [/(?<=:\/\/)[^\s/@:]*:\S{1,256}?(?=@[^\s/@]*?(?:[\s/?#]|$))/g, FILTERED],
   // The lookbehind starts a match only where an address can start, so a long run of word
   // characters is read once, not once from every position in it. It reads the text as it was,
   // so an address joined on to the one before ("jane@ex.com+bob@ex.org") can't start a match of

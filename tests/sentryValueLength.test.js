@@ -38,7 +38,11 @@ test.each(SHAPES)("an error's message as long as the SDK keeps reaches the repor
   reportError(new Error(across(CUT_AT, shape)));
 
   const [event] = await sentry.events();
-  expect(event.exception.values[0].value).not.toContain(part);
+  const { value } = event.exception.values[0];
+  expect(value).not.toContain(part);
+  // Scrubbed and cut, not filtered whole as a string the scrubber fails on is
+  expect(value.startsWith("x x x")).toBe(true);
+  expect(value.endsWith(CUT)).toBe(true);
 });
 
 // The SDK cuts an error's message before scrubbing, far past where the scrubber cuts it, but a long
@@ -75,6 +79,7 @@ test.each(SHAPES)("a text whose cut splits the marker %s becomes keeps none of t
   for (let at = 8110; at < 8128; at += 1) {
     const { message } = scrubEvent({ message: `${"x".repeat(at)}${shape} ${"y ".repeat(CUT_AT)}` });
 
+    expect(message.endsWith(CUT)).toBe(true);
     expect(parts.some((part) => message.endsWith(part + CUT))).toBe(false);
   }
 });
@@ -89,6 +94,7 @@ test.each([
   const once = scrubEvent({ message: text }).message;
 
   expect(once.length).toBeLessThanOrEqual(CUT_AT + CUT.length);
+  expect(once.endsWith(CUT)).toBe(true);
   expect(scrubEvent({ message: once }).message).toBe(once);
 });
 
@@ -128,7 +134,9 @@ describe.each(COMPRESSING)("after a run of %s", (_values, prefix) => {
     reportError(new Error(`${kind} ${prefix.length}\n${plantedAt(65536, prefix, shape).slice(kind.length + 6)}`));
 
     const [event] = await sentry.events();
-    expect(event.exception.values[0].value).not.toContain(part);
+    const { value } = event.exception.values[0];
+    expect(value).not.toContain(part);
+    expect(value.endsWith(CUT)).toBe(true);
   });
 });
 

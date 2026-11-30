@@ -189,6 +189,28 @@ test.each([
   expect(scrub(scrubbed)).toBe(scrubbed);
 });
 
+// A password that holds a double quote that reads as closing a string, or a "://", is still read to a
+// raw "@" in its run up to 256 characters on, whatever it holds before it (review round 20)
+test.each([
+  ['DATABASE_URL=postgresql://cincin:^4IZW"rGF0eIp<f",1<t@db:5432/cincin', "DATABASE_URL=postgresql://[Filtered]/cincin"],
+  ['postgres://u:hun",ter2@db/app', "postgres://[Filtered]/app"],
+  ['postgres://u:hun":ter2@db/app', "postgres://[Filtered]/app"],
+  ['postgres://u:s3cret"]@db/app', "postgres://[Filtered]/app"],
+  ['postgres://u:s3cret"}@db/app', "postgres://[Filtered]/app"],
+  ['{"dsn":"postgres://u:pa\\",ss@db"}', '{"dsn":"postgres://[Filtered]"}'],
+  ['["postgres://u:p"],x@db', '["postgres://[Filtered]'],
+  ["postgres://u:pa://ss@db/x", "postgres://[Filtered]/x"],
+  ["postgres://u:ab://cd@db/x", "postgres://[Filtered]/x"],
+  ["redis://:s3cret://@cache", "redis://[Filtered]"],
+  // and one that starts with "//"
+  ["postgres://u://hunter2@db/x", "postgres://[Filtered]/x"],
+  ["redis://://s3cret@cache", "redis://[Filtered]"],
+  ["postgres://app.user-1://hunter2@db/x", "postgres://[Filtered]/x"],
+])("scrubbing reads a link's password across a closing quote or a \"://\" to an @ after it: %j", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
 // A user that is an address, or another shape's marker, is a key before its ":", so its value goes to
 // the end of its line, and the next line when its value is empty
 test.each([

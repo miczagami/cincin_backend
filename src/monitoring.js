@@ -356,10 +356,11 @@ const SEPARATOR_SIGN = String.raw`=>|->|[:=\uff1a]|%3[AaDd]`;
 // A dash, a bar or a tilde between spaces ("name — Jane")
 const SPACED_DASH = String.raw`[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t])`;
 // A link's user and its ":" (see TEXT_PATTERNS), straight after its "://", with no double quote in it,
-// which ends a string in JSON, and no "://" after it, where a second link starts. A user that ends
-// in a shape's marker ("ftp://[email]:...") is none: the marker is a key before its ":", whose value
-// goes to the end of its line
-const URL_USER = String.raw`(?<=:\/\/)[^\s/@:"]*(?<!\]):(?!\/\/)`;
+// which ends a string in JSON, and no "://" after it, where a second link starts, unless it is a word,
+// as a scheme is, so a password can start with "//" ("u://hunter2@db"). A user that ends in a shape's
+// marker ("ftp://[email]:...") is none: the marker is a key before its ":", whose value goes to the
+// end of its line
+const URL_USER = String.raw`(?<=:\/\/)(?:[^\s/@:"]*(?<!\]):(?!\/\/)|[\w.-]*:)`;
 // A quote: ", ' or `, or one escaped with a backslash, as JSON inside a string writes it, or by HTML
 // ("&quot;"), JSON's "\u0022" or a URL ("%22")
 const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
@@ -367,14 +368,16 @@ const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // in it, gone by its shape ("u:s3cret@db.example.com" is "u:[email]"), whatever it holds before it
 // ("p@ss/w0rd", "1234#hunter2/x", 'hun"ter2'), as a password can hold any sign. Its run ends at a
 // space, at a double quote that closes a string (a ",", ":", "}" or "]" after it, or the end of
-// its line), as in compact JSON, and at a second link's "://", so each link is read on its own. Its host goes with it, its port too (the accepted over-filter): a name whose last
-// part holds a letter ("db", "db.example.com"), or an IPv4 or IPv6 address. What is after it, a path,
-// a query or a shape glued on ("@db.0412 345 678"), is read as any text is, its keys' values filtered
-// by the keys.
+// its line), as in compact JSON, and at a second link's "://", so each link is read on its own. A
+// password with no "@" before its run ends runs on to a raw "@" up to 256 characters on instead,
+// across a closing quote or a "://" ('hun",ter2@db', "pa://ss@db"). Its host goes with it, its port
+// too (the accepted over-filter): a name whose last part holds a letter ("db", "db.example.com"), or
+// an IPv4 or IPv6 address. What is after it, a path, a query or a shape glued on ("@db.0412 345 678"),
+// is read as any text is, its keys' values filtered by the keys.
 const CLOSING_QUOTE = String.raw`"(?=[ \t]*(?:[,:}\]\r\n]|$))`;
 const PASSWORD_CHAR = String.raw`(?:(?!:\/\/|${CLOSING_QUOTE})\S)`;
 const HOST = String.raw`(?:\d{1,3}(?:\.\d{1,3}){3}|\[[\dA-Fa-f:.]*\]|[\w.-]*[A-Za-z][\w-]*)?(?::\d+)?`;
-const URL_CREDENTIALS = new RegExp(String.raw`${URL_USER}${PASSWORD_CHAR}*(?:@|${markerPattern("email")})${HOST}`, "g");
+const URL_CREDENTIALS = new RegExp(String.raw`${URL_USER}(?:${PASSWORD_CHAR}*(?:@|${markerPattern("email")})|\S{1,256}@)${HOST}`, "g");
 // A phone number (see TEXT_PATTERNS), which ends before a digit only where a UUID starts
 // ("202-555-0123" of "202-555-012312345678-1234-...")
 const PHONE_NUMBER_END = String.raw`(?:(?!\d)|(?=${UUID.source}))`;

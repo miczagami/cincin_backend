@@ -823,6 +823,7 @@ test.each([
   ["a JWT straight after a phone number", "0412345678eyJabc.def.ghi"],
   ["a phone number straight after another", "+61 412 345 678+61 498 765 432"],
   ["an IBAN straight after a phone number", "0412345678DE89370400440532013000"],
+  ["a date straight after a phone number with its area code in brackets", "(02) 9876 54321990-05-141"],
   ["a Stripe key straight after a phone number", "0412345678sk_live_abc123"],
   ["a webhook secret straight after a phone number", "+61412345678whsec_abc"],
 ])("scrubbing %s again leaves it as scrubbing it once did", (_kind, text) => {

@@ -206,10 +206,10 @@ test.each([
   // or to an address after it, which went by its shape first, but for one in a string of its own
   ['postgres://u:hun",ter2@db.example.com:5432/app', "postgres://[Filtered]"],
   ['postgres://u:hun":ter2@db.example.com/app', "postgres://[Filtered]"],
-  // with its port, but not with a name glued on to it, which is read as any text is
-  ["x http://http://ab#jane@ex.com_pin 1234", "x http://http://ab#[email]_pin [Filtered]"],
-  ["x http://http://ab#jane@ex.com-pin 1234", "x http://http://ab#[email]-pin [Filtered]"],
-  ["x http://http://ab#[email].pin 1234", "x http://http://ab#[email].pin [Filtered]"],
+  // with a name glued on to it too, a key's value in it going with the rest of the line
+  ["x http://http://ab#jane@ex.com_pin 1234", "x http://[Filtered]"],
+  ["x http://http://ab#jane@ex.com-pin 1234", "x http://[Filtered]"],
+  ["x http://http://ab#[email].pin 1234", "x http://[Filtered]"],
   ['{"dsn":"postgres://u:pa\\",ss@db"}', '{"dsn":"postgres://[Filtered]'],
   ['["postgres://u:p"],x@db', '["postgres://[Filtered]'],
   ["postgres://u:pa://ss@db/x", "postgres://[Filtered]"],
@@ -233,6 +233,11 @@ test.each([
   ['{"url":"http://localhost:3000","token":"a@b abcdef123456"}', '{"url":"http://[Filtered]'],
   ["GET http://h:8080/cb?r=https://x.com/?password=p@ss hunter2 failed", "GET http://[Filtered]"],
   ['{"url":"http://localhost:3000","password":"p@ss word2"}\nnext line', '{"url":"http://[Filtered]\nnext line'],
+  // to an address with a name glued on to it too, as a final period or a dashed name
+  ['postgres://u:hun",ter2@db.example.com. failed', "postgres://[Filtered]"],
+  ['postgres://u:hun",ter2@db.example.com-replica:5432/app', "postgres://[Filtered]"],
+  ['postgres://u:^4IZW"rGF0eIp<f",1<t@db.example.com-1', "postgres://[Filtered]"],
+  ['postgres://u:hun",ter2@db.example.com_x failed', "postgres://[Filtered]"],
 ])("scrubbing filters the rest of the line after a link's password read across a closing quote or a \"://\": %j", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);

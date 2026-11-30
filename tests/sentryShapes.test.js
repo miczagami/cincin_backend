@@ -59,53 +59,74 @@ test.each([
   expectGone(text, parts);
 });
 
+// After a URL's password, the rest of its run goes with it, its host, port and path too (the accepted
+// over-filter), up to a space, a quote or a closing bracket, so what follows the URL stays
 test.each([
   "connect failed: postgresql://cincin:s3cret@db:5432/x", "connect failed: postgresql://cincin:p@ssw0rd@db:5432/x",
   "connect failed: postgresql://cincin:s3cret@db:5432/x?owner=ops@example.com",
   "connect failed: postgresql://cincin:s3cret@db:5432/x/@archive",
   "connect failed: postgresql://cincin:pa?ss@db:5432/x?owner=ops@example.com",
-])("scrubbing keeps the host of a URL whose credentials it removes: %s", (text) => {
-  expect(scrub(text)).toMatch(/^connect failed: postgresql:\/\/\[Filtered\]@db:5432\/x/);
+])("scrubbing removes the host of a URL whose credentials it removes: %s", (text) => {
+  expect(scrub(text)).toBe("connect failed: postgresql://[Filtered]");
 });
 
-// A password with no "/", "?", "#", "=" or "&" before its "@" ends at its host, which stays
-test.each(["postgresql://cincin:s3cret@db.example.com/x", "postgresql://cincin:p@ss.w0rd@db.example.com/x"])("scrubbing keeps the host with a dot in it of a URL whose credentials it removes: %s", (text) => {
-  expect(scrub(text)).toBe("postgresql://[Filtered]@db.example.com/x");
+test.each(["postgresql://cincin:s3cret@db.example.com/x", "postgresql://cincin:p@ss.w0rd@db.example.com/x"])("scrubbing removes the host with a dot in it of a URL whose credentials it removes: %s", (text) => {
+  expect(scrub(text)).toBe("postgresql://[Filtered]");
+});
+
+test.each([
+  ['{"url":"postgres://u:pw@db:5432/x","b":1}', '{"url":"postgres://[Filtered]","b":1}'],
+  ['{\\"url\\":\\"postgres://u:pw@db:5432/x\\",\\"b\\":1}', '{\\"url\\":\\"postgres://[Filtered]\\",\\"b\\":1}'],
+  ["url=&quot;postgres://u:pw@db/x&quot; b=1", "url=&quot;postgres://[Filtered]&quot; b=1"],
+  ["'mysql://u:pw@db/x' and 'b'", "'mysql://[Filtered]' and 'b'"],
+  ["see <http://u:pw@db/x> now", "see <http://[Filtered]> now"],
+  ["(redis://:pw@cache:6379) refused", "(redis://[Filtered]) refused"],
+  ["[mongodb://u:pw@db/x] down", "[mongodb://[Filtered]] down"],
+])("scrubbing stops a URL's credentials at a quote or a closing bracket after its host: %j", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
+// An address glued on to a host after any sign goes whole, its domain too
+test.each([",", "(", ";", ":", "!", "*", "'", "~", "$", "|", "+", "%3F", "?a=1;"])("scrubbing removes the credentials and an address after a host and a %j", (sign) => {
+  const scrubbed = scrub(`GET http://u:pw@127.0.0.1:4194${sign}jane@mail-x.org failed`);
+  expect(scrubbed).toBe("GET http://[Filtered] failed");
+  expect(scrub(scrubbed)).toBe(scrubbed);
 });
 
 // A host's port and path read as a password before an address in them, which goes whole, its domain
 // too: a link's user part can't be told from its host, so its password is read up to its "@"
 test.each(["127.0.0.1", "db"])("scrubbing removes a host's port and long path as a password, with the address in it, the host %s", (host) => {
   const scrubbed = scrub(`GET http://${host}:4194/${"a/".repeat(150)}jane@example.com/tail failed`);
-  expect(scrubbed).toBe("GET http://[Filtered]/tail failed");
+  expect(scrubbed).toBe("GET http://[Filtered] failed");
   expect(scrub(scrubbed)).toBe(scrubbed);
 });
 // and with more joined on to the address's domain, as the email shape reads it
 test("scrubbing removes a host's port and long path as a password, with an address and another joined on to it", () => {
-  expect(scrub(`GET http://db:4194/${"a/".repeat(150)}jane@ex.com+bob@ex.org/t failed`)).toBe("GET http://[Filtered]/t failed");
+  expect(scrub(`GET http://db:4194/${"a/".repeat(150)}jane@ex.com+bob@ex.org/t failed`)).toBe("GET http://[Filtered] failed");
 });
 
 // and a short path, or a query
 test.each([
-  ["GET http://127.0.0.1:4194/a/{b}/jane@example.com/tail failed", "GET http://[Filtered]/tail failed"],
-  ["GET http://127.0.0.1:4194/jane@example.com/tail failed", "GET http://[Filtered]/tail failed"],
+  ["GET http://127.0.0.1:4194/a/{b}/jane@example.com/tail failed", "GET http://[Filtered] failed"],
+  ["GET http://127.0.0.1:4194/jane@example.com/tail failed", "GET http://[Filtered] failed"],
   ['{"url":"http://localhost:4194/a/{b}/jane@example.com","x":"y"}', '{"url":"http://[Filtered]","x":"y"}'],
   ["GET https://example.com:8443?next=jane@x.com failed", "GET https://[Filtered] failed"],
   // where the email shape reads one, with more joined on to its domain
-  ["GET http://127.0.0.1:4194/a/jane@example.com-x/t failed", "GET http://[Filtered]-x/t failed"],
-  ["GET http://127.0.0.1:4194/a/jane@example.com.evil.org/t failed", "GET http://[Filtered]/t failed"],
-  ["GET http://127.0.0.1:4194/a/jane@ex.com+bob@ex.org/t failed", "GET http://[Filtered]/t failed"],
+  ["GET http://127.0.0.1:4194/a/jane@example.com-x/t failed", "GET http://[Filtered] failed"],
+  ["GET http://127.0.0.1:4194/a/jane@example.com.evil.org/t failed", "GET http://[Filtered] failed"],
+  ["GET http://127.0.0.1:4194/a/jane@ex.com+bob@ex.org/t failed", "GET http://[Filtered] failed"],
   // an address straight after a "?", a "#" or a "&"
   ["GET https://example.com:8443?jane@x.com failed", "GET https://[Filtered] failed"],
   ["GET https://example.com:8443/#jane@x.com failed", "GET https://[Filtered] failed"],
   ["GET https://example.com:8443?a=1&jane@x.com failed", "GET https://[Filtered] failed"],
-  // before another "@"
-  ["GET http://127.0.0.1:4194/a/b/jane@example.com/t@later failed", "GET http://[Filtered]/t@later failed"],
-  [`GET http://db.internal:4194/jane@example.com?pad=${"x".repeat(300)}@y.com failed`, "GET http://[Filtered]?pad=[email] failed"],
-  [`GET http://db:4194?next=jane@example.com&pad=${"x".repeat(300)}@y.com failed`, "GET http://[Filtered]&pad=[email] failed"],
-  [`GET https://example.com:8443?next=jane@x.com?pad=${"x".repeat(300)}@y.com failed`, "GET https://[Filtered]?pad=[email] failed"],
-  // a marker before a "#" is a key, so what is after it goes
-  [`GET https://example.com:8443#next=jane@x.com#pad=${"x".repeat(300)}@y.com failed`, "GET https://[Filtered]#[Filtered]"],
+  // before another "@", the rest of the run going with them
+  ["GET http://127.0.0.1:4194/a/b/jane@example.com/t@later failed", "GET http://[Filtered] failed"],
+  [`GET http://db.internal:4194/jane@example.com?pad=${"x".repeat(300)}@y.com failed`, "GET http://[Filtered] failed"],
+  [`GET http://db:4194?next=jane@example.com&pad=${"x".repeat(300)}@y.com failed`, "GET http://[Filtered] failed"],
+  [`GET https://example.com:8443?next=jane@x.com?pad=${"x".repeat(300)}@y.com failed`, "GET https://[Filtered] failed"],
+  // and a "#" in it, the run ending at the space after it
+  [`GET https://example.com:8443#next=jane@x.com#pad=${"x".repeat(300)}@y.com failed`, "GET https://[Filtered] failed"],
 ])("scrubbing removes a host's port and path or query as a password, with the address in it: %s", (text, scrubbed) => {
   const b = "b".repeat(40);
   expect(scrub(text.replace("{b}", b))).toBe(scrubbed.replace("{b}", b));
@@ -121,7 +142,7 @@ test.each(["127.0.0.1:4194", "127.0.0.1", "localhost:4194", "db:4194", "db.inter
   });
 test.each([
   ["a user's digits and a short path, an address far after it", `dsn=postgres://u:2024/admin/b@db.internal&a=${"x".repeat(260)}&to=ops@example.com`,
-    `dsn=postgres://[Filtered]&a=${"x".repeat(260)}&to=[Filtered]`],
+    "dsn=postgres://[Filtered]"],
   ["a host's port and a path before an @", "postgres://127.0.0.1:4194/a@db.example.com", "postgres://[Filtered]"],
   ["a dotted user's digits and a path", "http://first.last:4194/x/Secret@db.example.com", "http://[Filtered]"],
   ["a user's digits and a long path before //", `postgres://u:1234/${"a".repeat(300)}//Secret@db.example.com`, "postgres://[Filtered]"],

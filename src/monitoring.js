@@ -339,7 +339,7 @@ const EMAIL = new RegExp(String.raw`(?<![A-Za-z0-9._%+-])${ADDRESS_LOCAL}(?:@|%4
 // these ways: within so far, before the end of its host; within so far, before its host's query; in
 // compact JSON, before the double quote that ends its host; or however far. A user can't be told
 // from a host, so digits after one are a password's too, not a port's: a host, a port and a path
-// read with the password are the accepted over-filter.
+// read with the password, or after it in its run, are the accepted over-filter.
 // A sign a password holds far on: no space, "@" or double quote, and no "://"
 const URL_USER = String.raw`(?<=:\/\/)[^\s/@:]*:`;
 const FAR_SIGN = String.raw`(?:(?!:\/\/)[^\s@"])`;
@@ -347,12 +347,15 @@ const PASSWORD_BEFORE_HOST_END = String.raw`\S{1,256}?(?=@[^\s/@]*(?:[\s/]|$))`;
 const PASSWORD_BEFORE_QUERY = String.raw`[^\s?#]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$))`;
 const PASSWORD_IN_JSON = String.raw`${FAR_SIGN}+(?=@[^\s/@"]*")`;
 const PASSWORD_TO_AN_AT = String.raw`${FAR_SIGN}+(?=@)`;
-// A password read that ends in an address's part before its "@", after a "/", "?", "#", "=" or "&"
-// ("u:4194/a/jane@example.com/x"), or in one joined on to another address there
-// ("u:4194/a/jane@ex.com+bob@ex.org"), ends at the address's domain, which goes with it
-const ADDRESS_DOMAIN_AFTER = String.raw`(?:(?<=[/?#=&][A-Za-z0-9._%+@-]+)@${ADDRESS_DOMAIN}${MORE_JOINED_ON})?`;
+// A quote: ", ' or `, or one escaped with a backslash, as JSON inside a string writes it, or by HTML
+// ("&quot;"), JSON's "\u0022" or a URL ("%22")
+const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
+// After a password, the rest of its run goes with it: its host, port and path, and an address glued
+// on to them after any sign ("u:pw@127.0.0.1:4194,jane@ex.com"), the accepted over-filter, up to a
+// space, a quote or a closing bracket, so a closing quote in JSON and what is after it stay
+const RUN_AFTER_PASSWORD = String.raw`(?:(?!${QUOTE})[^\s>)\]])*`;
 const URL_CREDENTIALS = new RegExp(String.raw`${URL_USER}` +
-  String.raw`(?:${[PASSWORD_BEFORE_HOST_END, PASSWORD_BEFORE_QUERY, PASSWORD_IN_JSON, PASSWORD_TO_AN_AT].join("|")})${ADDRESS_DOMAIN_AFTER}`, "g");
+  String.raw`(?:${[PASSWORD_BEFORE_HOST_END, PASSWORD_BEFORE_QUERY, PASSWORD_IN_JSON, PASSWORD_TO_AN_AT].join("|")})${RUN_AFTER_PASSWORD}`, "g");
 const TEXT_PATTERNS = [
   // A private key or certificate, over lines, to its END line, or to the next BEGIN or the end of the
   // text if it has none: the loop stops before either, so each block is read once
@@ -391,6 +394,7 @@ const TEXT_PATTERNS = [
   // address is in (PORT_BEFORE_ADDRESS: "http://127.0.0.1:4194/<a long path>/jane@x.com"), which goes
   // whole, so a host's port is none
   // ('"https://example.com:8443","b":"ops@x.com"'), and no "://", so no two URLs' are read alike.
+  // The rest of the run after the password goes with it (RUN_AFTER_PASSWORD), the host too.
   { pattern: URL_CREDENTIALS, replacement: FILTERED },
   // The lookbehind starts a match only where an address can start, so a long run of word
   // characters is read once, not once from every position in it. It reads the text as it was,
@@ -548,9 +552,6 @@ const QUOTED_INDEX = String.raw`(?:${IN_BRACKETS}|\.[\w-]+)*`;
 // How a number after a key with no separator starts (numberAfter), or a phone, card or IBAN number or
 // a date already gone by its shape, or a value already filtered, so a text scrubbed again reads as it did
 const NUMBER_STARTS = String.raw`[+(]?\d|[A-Za-z]{2}\d{2}|${markerPattern("phone", "iban", "card", "date", "filtered")}`;
-// A quote: ", ' or `, or one escaped with a backslash, as JSON inside a string writes it, or by HTML
-// ("&quot;"), JSON's "\u0022" or a URL ("%22")
-const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // The value's opening quote is not read with the key, so a quoted key straight after a key that
 // isn't sensitive ('Unknown arg: "name": ...') is read from its own quote. A key in brackets can be
 // quoted too, as a shape's marker is where the shape was ('"jane@example.com": ...' is '"[email]": ...')

@@ -271,6 +271,8 @@ test.each([
   ["a token invalid after more words than a key has", "api token invalid for this one user again abc123def456", ["abc123def456"]],
   ["an expired token straight after a comma", "token expired,abc123def456", ["abc123def456"]],
   ["an expired token straight after a semicolon", "token expired;hunter2", ["hunter2"]],
+  // after a separator, the value is all after it, as after any key
+  ["an expired token after a separator", "token expired: please retry abc123", ["please", "retry", "abc123"]],
 ])("scrubbing removes %s after what happened to it", (_kind, text, parts) => {
   expectGone(text, parts);
 });
@@ -296,6 +298,8 @@ test.each([
   ["a refresh token that failed", "Refresh token failed verification 9f8e7d6c5b4a3", ["9f8e7d6c5b4a3"]],
   ["a token rotated to letters", "token rotated abcdefghijkl", ["abcdefghijkl"]],
   ["a password stored as letters", "password stored correcthorse", ["correcthorse"]],
+  ["a token refreshed to letters", "token refresh abcdefghij", ["abcdefghij"]],
+  ["a password that failed, as letters", "password failed hunterhunter", ["hunterhunter"]],
 ])("scrubbing removes %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });
@@ -313,6 +317,7 @@ test.each([
 test("scrubbing keeps the words and lines before a secret's value after what happened to it", () => {
   expect(scrub("a1 b2 c3 d4 e5 f6 token expired again abc123")).toBe("a1 b2 c3 d4 e5 f6 token expired again [Filtered]");
   expect(scrub("a1\nb2\ntoken expired again c3 d4\ne5\nf6")).toBe("a1\nb2\ntoken expired again [Filtered]\nf6");
+  expect(scrub("token expired,abc123def456")).toBe("token expired,[Filtered]");
 });
 
 // A value filtered after a key with no separator reads the same scrubbed again

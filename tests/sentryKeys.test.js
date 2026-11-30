@@ -328,6 +328,17 @@ test("scrubbing keeps the words and lines before a secret's value after what hap
   expect(scrub("token expired,abc123def456")).toBe("token expired,[Filtered]");
 });
 
+// A quoted value that closes its quote at the end of its line keeps the closing quote
+test.each([
+  ['password for "jane@example.com" is "hunter2"', 'password for "[email]" is "[Filtered]"'],
+  ['password: "hunter2"', 'password: "[Filtered]"'],
+  ["name='Jane Citizen'", "name='[Filtered]'"],
+  ['{\\"password\\":\\"hunter2\\"', '{\\"password\\":\\"[Filtered]\\"'],
+])("scrubbing %s keeps its closing quote", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
 // A value filtered after a key with no separator reads the same scrubbed again
 test.each(["secret key1 +61 412 345 678", "otp code 1990-05-14", "pin 4242 4242 4242 4242"])("scrubbing %s again leaves it as once", (text) => {
   const once = scrub(text);

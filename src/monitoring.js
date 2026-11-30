@@ -814,7 +814,9 @@ function scrubText(original) {
       continue;
     }
     const valueAt = span.at;
-    out += text.slice(kept, valueAt) + FILTERED;
+    // A quoted value that ends in its quote keeps the closing quote ('password: "[Filtered]"')
+    const closing = openingQuote && end - valueAt > openingQuote.length && text.startsWith(openingQuote, end - openingQuote.length) ? openingQuote : "";
+    out += text.slice(kept, valueAt) + FILTERED + closing;
     kept = end;
     KEY_IN_TEXT.lastIndex = kept;
   }

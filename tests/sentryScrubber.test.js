@@ -227,7 +227,7 @@ test.each([
   ["a name holding brackets", "name=Jane (JC) Citizen", "name=[Filtered]"],
   ["an object three deep", 'address: { home: { street: { line1: "12 Vine St" } }, city: "Sydney" }', "address: [Filtered]"],
   ["a list under a token key", 'token: ["abc", "def ghi"]', "token: [Filtered]"],
-  ["a quoted token holding a space", 'token: "abc def"', 'token: "[Filtered]'],
+  ["a quoted token holding a space", 'token: "abc def"', 'token: "[Filtered]"'],
 ])("a sensitive key's value in text runs to the end of its line: %s", (_shape, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });
@@ -277,7 +277,7 @@ test.each([
 test.each([
   ["guestPlayerNames[]=Jane&guestPlayerNames[]=Bob", "guestPlayerNames[]=[Filtered]"],
   ["guestPlayerNames[1]=Bob Smith", "guestPlayerNames[1]=[Filtered]"],
-  ['guestPlayerNames.1: "Bob Smith"', 'guestPlayerNames.1: "[Filtered]'],
+  ['guestPlayerNames.1: "Bob Smith"', 'guestPlayerNames.1: "[Filtered]"'],
   ['{"guestPlayerNames.1": "Bob Smith"}', '{"guestPlayerNames.1": "[Filtered]'],
   ["name[first]=Jane&name[last]=Citizen", "name[first]=[Filtered]"],
   ["phone[0]=+61 412 345 678", "phone[0]=[Filtered]"],
@@ -486,7 +486,7 @@ test.each([
 // "Unknown arg" errors write it; a quote can be escaped (JSON inside a string) or a backtick, and a
 // key can be in brackets
 test.each([
-  ['Unknown arg: "name": "Jane Citizen"', 'Unknown arg: "name": "[Filtered]'],
+  ['Unknown arg: "name": "Jane Citizen"', 'Unknown arg: "name": "[Filtered]"'],
   ["error: 'password': hunter2", "error: 'password': [Filtered]"],
   ['reason: "Bank Account Number": 12 3456', 'reason: "Bank Account Number": [Filtered]'],
   ['{\\"password\\":\\"hunter2\\"}', '{\\"password\\":\\"[Filtered]'],

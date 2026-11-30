@@ -497,7 +497,11 @@ const NEXT_QUOTED_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2})[A-Za-z_][\w-]*
 // in three brackets or quotes at most around those ("(([email]))", "<([date])>", '"([card])"',
 // "((([email])))"), each spaced from the next or not, by a few spaces or tabs at most ("( [card] )",
 // "< ( [date] ) >")
-const MARKER_IN_QUOTES = String.raw`(?:[<(["'\`][ \t]{0,4}){0,3}["'\`]?(?:${markerPattern(...Object.keys(MARKERS))})["'\`]?(?:[ \t]{0,4}[>)\]"'\`]){0,3}`;
+const MARKER_OPENER = String.raw`[<(["'\`]`;
+const MARKER_SPACING_LENGTH = 4;
+const MARKER_SPACING = String.raw`[ \t]{0,${MARKER_SPACING_LENGTH}}`;
+const MARKER_IN_QUOTES = String.raw`(?:${MARKER_OPENER}${MARKER_SPACING}){0,3}["'\`]?(?:${markerPattern(...Object.keys(MARKERS))})["'\`]?` +
+  String.raw`(?:${MARKER_SPACING}[>)\]"'\`]){0,3}`;
 // The signs that part a key from its value: ":", "=" (URL-encoded too: "name%3DJane"), "=>", "->" or
 // a fullwidth colon
 const SEPARATOR_SIGN = String.raw`=>|->|[:=\uff1a]|%3[AaDd]`;
@@ -797,10 +801,14 @@ const MARKER_BEFORE_SEPARATOR = new RegExp(
 // before a parting word is no key ("[date] was retried")
 const MARKER_NAMES = new Set(Object.values(MARKERS));
 const PARTING = new RegExp(PARTING_WORD);
+// A bracket or quote a marker is opened in, spaced from it as MARKER_IN_QUOTES reads it, read back
+// that far at most
+const OPENED_BEFORE = new RegExp(String.raw`${MARKER_OPENER}${MARKER_SPACING}$`);
+const OPENED_LENGTH = 1 + MARKER_SPACING_LENGTH;
 function isMarkerKey(text, keyAt, match, keyInBrackets) {
   const marker = `[${keyInBrackets}]`;
   if (!MARKER_NAMES.has(marker) || !match.startsWith(marker)) return false;
-  return /[<([{"'`][ \t]{0,4}$/.test(text.slice(Math.max(0, keyAt - 5), keyAt)) || !PARTING.test(match.slice(marker.length));
+  return OPENED_BEFORE.test(text.slice(Math.max(0, keyAt - OPENED_LENGTH), keyAt)) || !PARTING.test(match.slice(marker.length));
 }
 
 // Emails, tokens, phone numbers and IBANs go by their shape first, so a key's value is read with

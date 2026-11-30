@@ -28,6 +28,9 @@ test.each([
   ["a URL whose password holds a / in compact JSON, an address far after it", `{"dsn":"redis://u:s3cr/et@cache","a":"${"x".repeat(260)}","to":"ops@example.com"}`, ["s3cr", "et@"]],
   ["a URL whose password holds a # in compact JSON, an address far after it", `{"dsn":"postgres://u:Abc#123@db","a":"${"x".repeat(260)}","to":"ops@example.com"}`, ["Abc", "123"]],
   ["a URL whose password holds a ? in compact JSON, an address far after it", `{"dsn":"postgres://u:Abc?123@db","a":"${"x".repeat(260)}","to":"ops@example.com"}`, ["Abc", "123"]],
+  // a password that starts with digits, as a port does, before a "#" or a "?"
+  ...["2024#Secret", "12?ab", "1234#", "123#abc", "007#bond"].map((password) => [`a URL whose password is ${password} in compact JSON, an address far after it`,
+    `{"dsn":"postgres://u:${password}@db","a":"${"x".repeat(260)}","to":"ops@example.com"}`, [password, password.split(/[#?]/)[1] || password]]),
 ])("scrubbing removes the credentials in %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });

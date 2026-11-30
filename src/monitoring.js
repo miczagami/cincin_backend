@@ -355,42 +355,24 @@ const PARTING_WORD = String.raw`(?:${["is", "was", "on", "are", "were"].map(inAn
 const SEPARATOR_SIGN = String.raw`=>|->|[:=\uff1a]|%3[AaDd]`;
 // A dash, a bar or a tilde between spaces ("name — Jane")
 const SPACED_DASH = String.raw`[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t])`;
-// A URL's user and its ":" (see TEXT_PATTERNS), then its password, which ends at an "@" read one of
-// these ways: within so far, before the end of its host; within so far, before its host's query; in
-// compact JSON, before the double quote that ends its host; or however far. A user can't be told
-// from a host, so digits after one are a password's too, not a port's: a host, a port and a path
-// read with the password, or after it in its run, are the accepted over-filter.
-// A sign a password holds far on: no space, "@" or double quote, and no "://"
-const URL_USER = String.raw`(?<=:\/\/)[^\s/@:]*:`;
-const FAR_SIGN = String.raw`(?:(?!:\/\/)[^\s@"])`;
-// No password is read across a double quote, which ends a link in compact JSON (an "@" in a later
-// field is no link's)
-const PASSWORD_BEFORE_HOST_END = String.raw`[^\s"]{1,256}?(?=@[^\s/@]*(?:[\s/]|$))`;
-const PASSWORD_BEFORE_QUERY = String.raw`[^\s?#"]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$))`;
-const PASSWORD_IN_JSON = String.raw`${FAR_SIGN}+(?=@[^\s/@"]*")`;
-const PASSWORD_TO_AN_AT = String.raw`${FAR_SIGN}+(?=@)`;
+// A link's user and its ":" (see TEXT_PATTERNS), straight after its "://", with no double quote in it,
+// which ends a string in JSON, and no "://" after it, where a second link starts
+const URL_USER = String.raw`(?<=:\/\/)[^\s/@:"]*:(?!\/\/)`;
 // A quote: ", ' or `, or one escaped with a backslash, as JSON inside a string writes it, or by HTML
 // ("&quot;"), JSON's "\u0022" or a URL ("%22")
 const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
-// After a password, the rest of its run goes with it: its host, port and path, and an address glued
-// on to them after any sign ("u:pw@127.0.0.1:4194,jane@ex.com"), the accepted over-filter, up to a
-// space, a quote or a closing bracket, so a closing quote in JSON and what is after it stay
-// A number in groups glued on to its end goes whole with it, its closing bracket too ("x(02) 9876 5432",
-// "x+61 412 345 678"), so no group of it is left after the run.
-// A key in the run keeps its value from it, so when the run holds a sign that parts a key from its
-// value (a ":" that starts no port: KEY_SIGN_IN_RUN), or a parting word, a sign or a spaced dash
-// follows it, or a parting word ends it after a "-" or "_" ("?password-is hunter2"), the rest of the
-// line goes with it, and the next line with text when the sign ends the line ("?password:\nhunter2"),
-// not across a double quote, so the next field of compact JSON stays
-const RUN_CHAR = String.raw`(?:(?!${QUOTE})[^\s>)\]])`;
-const KEY_SIGN_IN_RUN = String.raw`=|:(?!\d)|%3[AaDd]`;
-const RUN_TO_LINE_END = String.raw`(?:(?!\\?")[^\r\n])*`;
-const NEXT_LINE_AFTER_SIGN = String.raw`(?:(?<=(?:[=:]|%3[AaDd])[ \t]*)(?:\r\n|\r|\n)\s*${RUN_TO_LINE_END})?`;
-const RUN_AFTER_PASSWORD = String.raw`(?:(?:(?!${KEY_SIGN_IN_RUN})${RUN_CHAR})*(?:${KEY_SIGN_IN_RUN})${RUN_TO_LINE_END}${NEXT_LINE_AFTER_SIGN}|` +
-  String.raw`${RUN_CHAR}*(?:(?=[ \t]+(?:${PARTING_WORD}|${SEPARATOR_SIGN})|${SPACED_DASH})|(?<=[-_]${PARTING_WORD}))${RUN_TO_LINE_END}|` +
-  String.raw`${RUN_CHAR}*(?:(?<=\d)\)?(?:${CARD_GAP}{1,2}\d+)+)?)`;
-const URL_CREDENTIALS = new RegExp(String.raw`${URL_USER}` +
-  String.raw`(?:${[PASSWORD_BEFORE_HOST_END, PASSWORD_BEFORE_QUERY, PASSWORD_IN_JSON, PASSWORD_TO_AN_AT].join("|")})${RUN_AFTER_PASSWORD}`, "g");
+// A link's password and host: its password runs to the last "@" in its run, or to the last address
+// in it, gone by its shape ("u:s3cret@db.example.com" is "u:[email]"), whatever it holds before it
+// ("p@ss/w0rd", "1234#hunter2/x", 'hun"ter2'), as a password can hold any sign. Its run ends at a
+// space, at a double quote that closes a string (a ",", ":", "}" or "]" after it, or the end of
+// its line), as in compact JSON, and at a second link's "://", so each link is read on its own. Its host goes with it, its port too (the accepted over-filter): a name whose last
+// part holds a letter ("db", "db.example.com"), or an IPv4 or IPv6 address. What is after it, a path,
+// a query or a shape glued on ("@db.0412 345 678"), is read as any text is, its keys' values filtered
+// by the keys.
+const CLOSING_QUOTE = String.raw`"(?=[ \t]*(?:[,:}\]\r\n]|$))`;
+const PASSWORD_CHAR = String.raw`(?:(?!:\/\/|${CLOSING_QUOTE})\S)`;
+const HOST = String.raw`(?:\d{1,3}(?:\.\d{1,3}){3}|\[[\dA-Fa-f:.]*\]|[\w.-]*[A-Za-z][\w-]*)?(?::\d+)?`;
+const URL_CREDENTIALS = new RegExp(String.raw`${URL_USER}${PASSWORD_CHAR}*(?:@|${markerPattern("email")})${HOST}`, "g");
 // A phone number (see TEXT_PATTERNS), which ends before a digit only where a UUID starts
 // ("202-555-0123" of "202-555-012312345678-1234-...")
 const PHONE_NUMBER_END = String.raw`(?:(?!\d)|(?=${UUID.source}))`;
@@ -424,30 +406,16 @@ const TEXT_PATTERNS = [
   },
   // A Slack webhook's path, which posts to its channel
   { pattern: /(hooks\.slack\.com\/services\/)[\w/-]+/gi, replacement: `$1${MARKERS.token}` },
-  // The user and password in a URL ("postgresql://cincin:s3cret@db"), before the host: up to the "@"
-  // that has no other between it and the end of the host (a space, a "/" or the end), and never
-  // across a double quote, as a password
-  // can hold an "@", a "/", a "?" or a "#" ("p@ss/w0rd", "p@ss?w0rd"), and at most so far. An address
-  // in the query after a path ("/x?owner=ops@example.com") is no host; one straight after the host
-  // ("@redis?client=ops@example.com") is read as it, and the host goes with the password. With no
-  // such "@" within that far, the password ends at the first "@" whose host a "?", a "#", a space,
-  // a "/" or the end ends, and holds no "?" or "#" ("u:s3cret@db?ssl=1", and a long query after).
-  // Else it ends at the first "@", however far, and holds no space or double quote (a URL in compact
-  // JSON, '"postgres://u:s3cret@db","b":"ops@example.com"', '"redis://u:s3cr/et@cache",...',
-  // '"mysql://u:p'w@db",...', '"postgres://u:Abc#123@db",...', as JSON writes no double quote in a
-  // string unescaped): whatever it holds when a double quote ends the host after it
-  // ('"postgres://u:2024#Secret@db",...'), else but for a host's port and a path or a query that an
-  // address is in (PORT_BEFORE_ADDRESS: "http://127.0.0.1:4194/<a long path>/jane@x.com"), which goes
-  // whole, so a host's port is none
-  // ('"https://example.com:8443","b":"ops@x.com"'), and no "://", so no two URLs' are read alike.
-  // The rest of the run after the password goes with it (RUN_AFTER_PASSWORD), the host too.
-  { pattern: URL_CREDENTIALS, replacement: FILTERED },
   // The lookbehind starts a match only where an address can start, so a long run of word
   // characters is read once, not once from every position in it. It reads the text as it was,
   // so an address joined on to the one before ("jane@ex.com+bob@ex.org") can't start a match of
   // its own: the match goes on to the end of the run instead, up to its last ".tld". That tail
   // can't fail, so it reads the run once.
   { pattern: EMAIL, replacement: MARKERS.email, shape: "email" },
+  // The user, password and host in a link ("postgresql://cincin:s3cret@db"), after the addresses, so
+  // one in it is already gone and holds no "@", and before the other shapes, so none is read with
+  // its host's port (URL_CREDENTIALS)
+  { pattern: URL_CREDENTIALS, replacement: FILTERED },
   // AWS access and Google API keys, by their shape alone, glued on to letters or digits too
   // ("0412345678AKIA...", "AKIA...0412345678"), before the other keys, which can follow them
   { pattern: /AKIA[0-9A-Z]{16,}/g, replacement: MARKERS.token },
@@ -507,6 +475,8 @@ const TEXT_PATTERNS = [
   // never starts inside a run of digits, so each digit starts one at most once, and is not read in an
   // ID (outsideIds).
   { pattern: PHONE_NUMBER, replacement: outsideIds(MARKERS.phone, PHONE_NUMBER), shape: "phone" },
+  // and again once they are gone, as a run a spaced shape split is whole then ("u:+61 412 345 678pw@db")
+  { pattern: URL_CREDENTIALS, replacement: FILTERED },
   // What a sentence names ("Guest named Jane Citizen ..."), and an account number after "A/C", to the
   // end of the line, after no letter, but after a digit ("678A/C ...")
   { pattern: /(?<![A-Za-z_])([Nn]amed[ \t]+)\S[^\r\n]*/g, replacement: `$1${FILTERED}` },

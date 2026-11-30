@@ -248,9 +248,10 @@ const TEXT_PATTERNS = [
   // its own: the match goes on to the end of the run instead, up to its last ".tld". That tail
   // can't fail, so it reads the run once.
   [/(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}(?:[A-Z0-9._%+@-]*\.[A-Z]{2,})?/gi, "[email]", "email"],
-  // JWTs: our access tokens, Onfido SDK tokens. The first part stops before a "eyJ" after a "-" or a
-  // digit, where the next token can start, so no part is read again from each start inside it.
-  [/(?<![A-Za-z_])eyJ(?:[A-Za-z_]|(?:\d|-)(?!eyJ))+\.[\w-]+\.[\w-]+/g, "[token]"],
+  // JWTs: our access tokens, Onfido SDK tokens, and one of two parts, its header and payload. The
+  // first part stops before a "eyJ" after a "-" or a digit, where the next token can start, so no
+  // part is read again from each start inside it.
+  [/(?<![A-Za-z_])eyJ(?:[A-Za-z_]|(?:\d|-)(?!eyJ))+\.(?:[\w-]+\.[\w-]+|eyJ[\w-]+)/g, "[token]"],
   [/(?<![A-Za-z])(?:sk|rk|pk)_(?:live|test)_\w+/g, "[stripe key]"],
   [/(?<![A-Za-z])whsec_\w+/g, "[stripe key]"],
   // A Stripe payment's or setup's client secret

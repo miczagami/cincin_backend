@@ -566,7 +566,10 @@ function wordValue(text, words, { writtenAt, keyEnd }, read) {
     const next = words[i + 1][0];
     // A number a separator follows is the key's index ("password 2: ..."), not its value
     const startsValue = /^["'(]/.test(next) || (secret ? !/^#?\d+$/.test(next) && SECRET_WORD.test(next) : /^[A-Z]/.test(next));
-    return startsValue ? { at: writtenAt + words[i + 1].index, from: keyEnd, lineEnd: lineEndOf(text, keyEnd), inKey: true } : null;
+    if (startsValue) return { at: writtenAt + words[i + 1].index, from: keyEnd, lineEnd: lineEndOf(text, keyEnd), inKey: true };
+    // A secret's word with no secret after it can be a word of the value of a key before it
+    // ("secret key1 Jane Doe")
+    if (!secret) return null;
   }
   return null;
 }
@@ -579,11 +582,11 @@ function numberInKey(text, words, { writtenAt, keyEnd }) {
   return { at: writtenAt + last.index, from: keyEnd, lineEnd: lineEndOf(text, keyEnd) };
 }
 // Whether the key's word `i` is a secret's: by itself, or as a "key" or a "code" after another word
-// ("API key", "access key", "invite code"), but for the keys that only look like one ("primary key")
+// ("API key", "access key", "invite code"); a key that only looks like one ("primary key") is not
+// sensitive
 function isSecretWord(words, i) {
   const k = normaliseKey(words[i][0]);
-  if (holdsSecret(k)) return true;
-  return i > 0 && CODE_OR_KEY.test(singular(k)) && !NOT_KEYS.has(normaliseKey(words[i - 1][0] + k));
+  return holdsSecret(k) || (i > 0 && CODE_OR_KEY.test(singular(k)));
 }
 const lineEndOf = (text, at) => {
   TO_LINE_END.lastIndex = at;

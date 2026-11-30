@@ -821,8 +821,8 @@ const HAS_PARTING_WORD = new RegExp(PARTING_WORD);
 // that far at most
 const OPENED_BEFORE = new RegExp(String.raw`${MARKER_OPENER}${MARKER_SPACING}$`);
 const OPENED_LENGTH = 1 + MARKER_SPACING_LENGTH;
-// The word before a marker, read back a fixed way at most
-const WORD_BEFORE = /(?<![\w-])([A-Za-z][\w-]*)[ \t]+$/;
+// The word before a marker, from its first letter ("from" of "2from"), read back a fixed way at most
+const WORD_BEFORE = /([A-Za-z][\w-]*)[ \t]+$/;
 const WORD_BEFORE_LENGTH = 64;
 function isMarkerKey(text, keyAt, match, keyInBrackets) {
   const marker = `[${keyInBrackets}]`;

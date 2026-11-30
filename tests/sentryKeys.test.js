@@ -289,6 +289,7 @@ test.each([
   // a marker alone before a parting word, after a word that is a key only on its own
   ["a password after a date, after mail to, before a parting word", "Mail to 1990-05-14 is hunter2", ["hunter2"]],
   ["a name after a customer, after from, before a parting word", "Refund from cus_abcdefgh123 was Jane Citizen", ["Jane", "Citizen"]],
+  ["a name after a customer, after from glued on to a number, before a parting word", "Refund 2from cus_abcdefgh123 was Jane Citizen", ["Jane", "Citizen"]],
   // a marker with no key before it, spaced twice or more in its brackets, spaced in quotes, or in
   // brackets in quotes
   ["a password after a date in brackets spaced twice, before a colon", "(  1990-05-14  ): hunter2", ["hunter2"]],

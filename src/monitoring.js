@@ -362,12 +362,15 @@ const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // in it, gone by its shape ("u:s3cret@db.example.com" is "u:[email]"), whatever it holds before it
 // ("p@ss/w0rd", "1234#hunter2/x", 'hun"ter2'), as a password can hold any sign. Its run ends at a
 // space, at a double quote that closes a string (a ",", ":", "}" or "]" after it), as in compact
-// JSON, and at a second link's "://", so each link is read on its own. A
-// password with no "@" before its run ends runs on to a raw "@" up to 256 characters on instead,
-// across a closing quote or a "://" ('hun",ter2@db', "pa://ss@db"), or to an address there not
-// opened by a double quote, as one in a string of its own is, or by a "/", as a second link's user is
-// ('hun",[email]', but '"[email]"' and "http://[email]:"), and with no name glued on to it, its domain
-// being the host ('[email]:5432', but '[email]_pin 1234'), PASSWORD_TO_AN_AT. Its host goes with it,
+// JSON, and at a second link's "://", so each link is read on its own. A password with no "@"
+// before its run ends runs on to a raw "@" up to 256 characters on instead, across a closing quote
+// or a "://" ('hun",ter2@db', "pa://ss@db"), or to an address there not in a string of its own, as
+// one after a quote that opens a string is, after a key's '":', a ",", or a "[" or "{" that opens a
+// list or object ('hun",[email]', "ab://[email]:x", 'ab"[email]', '3["[email]', 'w`:"[email]', but
+// ',"[email]"', '":"[email]"', ',["[email]"'),
+// and the rest
+// of its line goes with it, as what it crossed can be a later field or link with a key's value in
+// it, PASSWORD_TO_AN_AT. Its host goes with it,
 // its port too (the accepted over-filter): a name whose last part holds a letter ("db",
 // "db.example.com"), or an IPv4 or IPv6 address. What is after it, a path, a query or a shape glued on
 // ("@db.0412 345 678"), is read as any text is, its keys' values filtered by the keys.
@@ -378,20 +381,27 @@ const CLOSING_QUOTE = String.raw`"(?=[,:}\]])`;
 // see WORD_USER). A user that ends in a shape's marker ("ftp://[email]:...") is none: the marker is a
 // key before its ":", whose value goes to the end of its line
 const URL_USER = String.raw`(?<=:\/\/)(?:(?!${CLOSING_QUOTE})[^\s/@:])*(?<!${markerPattern(...Object.keys(MARKERS))})"?:(?!\/\/)`;
-// A user before a "://" that is a word, as a scheme is, whose password starts with "//"
-// ("u://hunter2@db"): it runs as a password with no "@" before its run ends does
-// (PASSWORD_TO_AN_AT), so a second link's user ("http://http://[email]:...") is still a key
-const WORD_USER = String.raw`(?<=:\/\/)[\w.-]*:`;
+// A user before a "://", whose password starts with "//" ("u://hunter2@db", "admin[1]://s3kr1t@db"),
+// as any link's user, but for one with a shape's marker in it, as a link before it left
+// ("http://[Filtered],ftp://jane@host"): it runs as a password with no "@" before its run ends does
+// (PASSWORD_TO_AN_AT), to a second link's user too ("http://http://[email]:...")
+const WORD_USER = String.raw`(?<=:\/\/)(?:(?!${CLOSING_QUOTE}|${markerPattern(...Object.keys(MARKERS))})[^\s/@:])*"?:`;
 const PASSWORD_CHAR = String.raw`(?:(?!:\/\/|${CLOSING_QUOTE})\S)`;
 const HOST = String.raw`(?:\d{1,3}(?:\.\d{1,3}){3}|\[[\dA-Fa-f:.]*\]|[\w.-]*[A-Za-z][\w-]*)?(?::\d+)?`;
-const PASSWORD_TO_AN_AT = String.raw`\S{1,256}(?:@|(?<![/"])${markerPattern("email")}(?![\w.-]))`;
+const PASSWORD_TO_AN_AT = String.raw`\S{1,256}(?:@|(?<!(?:":|,|[:,[{][[{])")${markerPattern("email")})[^\r\n]*`;
 const URL_CREDENTIALS = new RegExp(String.raw`(?:${URL_USER}(?:${PASSWORD_CHAR}*(?:@|${markerPattern("email")})|${PASSWORD_TO_AN_AT})` +
   String.raw`|${WORD_USER}${PASSWORD_TO_AN_AT})${HOST}`, "g");
-// What a link's credentials and host become: a host that is a sensitive key's word ("u:p@name Jane",
-// "u:p@password=hunter2") is no host, so it is left with its "@", its port too, for the key rules
-const linkCredentials = (credentials) => {
-  const host = /@([\w.-]*[A-Za-z][\w-]*)(?::\d+)?$/.exec(credentials);
-  return host && isSensitiveKey(host[1]) ? `${FILTERED}${host[0]}` : FILTERED;
+// What a link's credentials and host become (URL_CREDENTIALS's replacement): a host that is a
+// sensitive key's word ("u:p@name Jane", "u:p@password=hunter2"), written as a key is, numbered or not
+// ("pin1", "secret_key"), is no host, so it is left with its "@", its port too, for the key rules; but
+// not one with a "." in it, a "-" before more of it, or a digit and letters, as a host's name has
+// ("auth-db", "token-service", "passwordZq9valueQ"), nor one before a double quote
+// ('password":"...'), which no key rule reads, where a marker before its sign is a key (read from
+// its last "@", so a long name is read once)
+const KEY_WORD_HOST = /^@([A-Za-z_]+\d*-*)(?::\d+)?$/;
+const filterLinkCredentials = (credentials, at, text) => {
+  const host = KEY_WORD_HOST.exec(credentials.slice(credentials.lastIndexOf("@")));
+  return host && text[at + credentials.length] !== '"' && isSensitiveKey(host[1]) ? `${FILTERED}${host[0]}` : FILTERED;
 };
 // A phone number (see TEXT_PATTERNS), which ends before a digit only where a UUID starts
 // ("202-555-0123" of "202-555-012312345678-1234-...")
@@ -435,7 +445,7 @@ const TEXT_PATTERNS = [
   // The user, password and host in a link ("postgresql://cincin:s3cret@db"), after the addresses, so
   // one in it is already gone and holds no "@", and before the other shapes, so none is read with
   // its host's port (URL_CREDENTIALS)
-  { pattern: URL_CREDENTIALS, replacement: linkCredentials },
+  { pattern: URL_CREDENTIALS, replacement: filterLinkCredentials },
   // AWS access and Google API keys, by their shape alone, glued on to letters or digits too
   // ("0412345678AKIA...", "AKIA...0412345678"), before the other keys, which can follow them
   { pattern: /AKIA[0-9A-Z]{16,}/g, replacement: MARKERS.token },
@@ -496,7 +506,7 @@ const TEXT_PATTERNS = [
   // ID (outsideIds).
   { pattern: PHONE_NUMBER, replacement: outsideIds(MARKERS.phone, PHONE_NUMBER), shape: "phone" },
   // and again once they are gone, as a run a spaced shape split is whole then ("u:+61 412 345 678pw@db")
-  { pattern: URL_CREDENTIALS, replacement: linkCredentials },
+  { pattern: URL_CREDENTIALS, replacement: filterLinkCredentials },
   // What a sentence names ("Guest named Jane Citizen ..."), and an account number after "A/C", to the
   // end of the line, after no letter, but after a digit ("678A/C ...")
   { pattern: /(?<![A-Za-z_])([Nn]amed[ \t]+)\S[^\r\n]*/g, replacement: `$1${FILTERED}` },

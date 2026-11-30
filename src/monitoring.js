@@ -212,27 +212,37 @@ const QUOTED_LINES = 16;
 // object keys too, `shape`, which shape it is (KEY_SHAPES, NUMBER_SHAPES).
 // A shape can start straight after a digit, where another shape (a phone number) can end, so a shape
 // gone leaves no shape after it whole for a second scrub to find ("0412345678eyJ...", "...678+61 ...")
-// An IBAN, a card or a phone number is not read inside a longer run of letters and digits, as an ID
-// is ("f051de8937...", "cmx2imx9z00..."): no digit is glued on to it, nor letters that a digit is
-// glued on to before it, nor a hex digit's letters ("dea0412345678f", "0412345678a1" are parts of
-// IDs), but a word can be ("phone0412345678", "Payment4242...", "0412345678x1")
-const NOT_IN_RUN_AFTER = String.raw`(?<!\d[A-Za-z]{0,24}|(?<![A-Za-z0-9])[A-Fa-f]{1,24})`;
-const NOT_IN_RUN_BEFORE = String.raw`(?!\d|[A-Fa-f]{1,24}(?:\d|(?![A-Za-z0-9])))`;
-// A number written in groups, as no ID's digits are, can have anything glued on to it ("Call 0412 345
-// 678abc"): one with a gap in its first or last digits (fewer than a number written whole holds)
-const groupedFromHere = (gap) => String.raw`(?=\d{1,8}${gap})`;
-const groupedToHere = (gap) => String.raw`(?<=${gap}\d{1,8})`;
-// `number`, read only where it is not in a run of letters and digits, or, with a `gap` its digits
-// can be apart by, where it is written in groups
-const notInIdRun = (number, gap) => (gap === undefined
-  ? `${NOT_IN_RUN_AFTER}${number}${NOT_IN_RUN_BEFORE}`
-  : `(?:${NOT_IN_RUN_AFTER}|${groupedFromHere(gap)})${number}(?:${NOT_IN_RUN_BEFORE}|${groupedToHere(gap)})`);
+// A shape glued on to letters or digits is one ("phone0412345678", "0412345678x5555...", "B0412345678"),
+// but not inside a run of letters and digits that is an ID (inIdRun): 16 hex digits or more, with a
+// letter among them (an event, trace or span ID, a hash: "5150b1070412345678abcdef0123"), or a cuid
+// ("cmxzml7471078134r6vx46ghv"). The run is read a fixed way either side of the shape.
+const HEX_ID = /^(?=[0-9a-f]*[a-f])[0-9a-f]{16,}$/;
+const CUID = /^c[a-z0-9]{20,31}$/;
+const RUN_READ = 64;
+const IS_ALNUM = /[A-Za-z0-9]/;
+// `match`, at `at` in `text`, with the letters and digits either side of it: the run it is in, when
+// it holds no other character (as no ID does)
+function runAround(match, at, text) {
+  let from = at;
+  while (from > 0 && at - from < RUN_READ && IS_ALNUM.test(text[from - 1])) from -= 1;
+  let to = at + match.length;
+  while (to < text.length && to - at - match.length < RUN_READ && IS_ALNUM.test(text[to])) to += 1;
+  return text.slice(from, to);
+}
+const inCuid = (match, at, text) => CUID.test(runAround(match, at, text));
+const inIdRun = (match, at, text) => {
+  const run = runAround(match, at, text);
+  return HEX_ID.test(run) || CUID.test(run);
+};
 // Nor inside a UUID, whose groups of hex digits are apart by dashes as a phone number's can be
 // ("3af51700-0412-4123-..."). `marker`: what a shape found anywhere else becomes, or a function of it.
+// An IBAN is read inside a run of hex digits ("4242de89370400440532013000"), as its check digits tell
+// it from one (ibanOrNot), but not in a cuid's (outsideUuidsAndCuids).
 const UUID = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/g;
 const UUID_LENGTH = 36;
-const outsideUuids = (marker) => (match, ...rest) => {
+const outsideUuidsAnd = (inId) => (marker) => (match, ...rest) => {
   const [at, text] = rest.slice(-2);
+  if (inId(match, at, text)) return match;
   const from = Math.max(0, at - UUID_LENGTH);
   const around = text.slice(from, at + match.length + UUID_LENGTH);
   for (const uuid of around.matchAll(UUID)) {
@@ -240,6 +250,8 @@ const outsideUuids = (marker) => (match, ...rest) => {
   }
   return typeof marker === "function" ? marker(match) : marker;
 };
+const outsideIds = outsideUuidsAnd(inIdRun);
+const outsideUuidsAndCuids = outsideUuidsAnd(inCuid);
 // A row Postgres failed to write and the lines after it, as many as a quote opened runs over
 const FAILED_ROW = new RegExp(String.raw`(Failing row contains )(\([^\r\n]*(?:${LINE_BREAK}[^\r\n]*){0,${QUOTED_LINES}})`, "g");
 /**
@@ -259,6 +271,8 @@ function afterRow(row) {
   }
   return "";
 }
+// Where an IBAN ends: before no letter or digit, or where another starts ("...3000de8937...")
+const IBAN_END = String.raw`(?:(?![A-Za-z0-9])|(?=[A-Za-z]{2}\d{2}))`;
 const TEXT_PATTERNS = [
   // A private key or certificate, over lines, to its END line, or to the next BEGIN or the end of the
   // text if it has none: the loop stops before either, so each block is read once
@@ -289,6 +303,10 @@ const TEXT_PATTERNS = [
   // its own: the match goes on to the end of the run instead, up to its last ".tld". That tail
   // can't fail, so it reads the run once.
   { pattern: /(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}(?:[A-Z0-9._%+@-]*\.[A-Z]{2,})?/gi, replacement: MARKERS.email, shape: "email" },
+  // AWS access and Google API keys, by their shape alone, glued on to letters or digits too
+  // ("0412345678AKIA...", "AKIA...0412345678"), before the other keys, which can follow them
+  { pattern: /AKIA[0-9A-Z]{16,}/g, replacement: MARKERS.token },
+  { pattern: /AIza[\w-]{30,}/g, replacement: MARKERS.token },
   // JWTs: our access tokens, Onfido SDK tokens, and one of two parts, its header and payload. The
   // first part stops before a "eyJ" after a "-" or a digit, where the next token can start, so no
   // part is read again from each start inside it.
@@ -301,11 +319,9 @@ const TEXT_PATTERNS = [
   { pattern: /(?<![A-Za-z])(?:cus|pm)_[A-Za-z0-9]{8,}/g, replacement: MARKERS.stripeId },
   { pattern: /(?<![A-Za-z])xox[abpors]-[\w-]+/g, replacement: MARKERS.token },
   { pattern: /(?<![A-Za-z])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,})/g, replacement: MARKERS.token },
-  // Anthropic and OpenAI project keys, SendGrid, AWS access and Google API keys, by their shape alone
+  // Anthropic and OpenAI project keys and SendGrid keys, by their shape alone
   { pattern: /(?<![A-Za-z])sk-(?:ant|proj)-[\w-]+/g, replacement: MARKERS.token },
   { pattern: /(?<![A-Za-z])SG\.[\w-]{8,}\.[\w-]{8,}/g, replacement: MARKERS.token },
-  { pattern: /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g, replacement: MARKERS.token },
-  { pattern: /(?<![A-Za-z0-9])AIza[\w-]{30,}/g, replacement: MARKERS.token },
   // The credentials after "Bearer" or "Basic": a word of eight or more with a capital, a digit or a
   // base64 sign in it, so "Basic information" stays. Read from the word "Bearer" on, not back from
   // each place after it, so a long run of spaces is read once, wherever the word starts
@@ -315,44 +331,43 @@ const TEXT_PATTERNS = [
   // "14/05/1990", "12.04.90"), or with the month by name ("12 April 1990", "April 12, 1990",
   // "12-Apr-1990"), even straight after a digit, where another shape can end (but not inside a year
   // first: "2026-11-29"), and before IBANs, card and phone numbers, which could take a date's first
-  // digits. A date with a time after it ("2026-11-29T10:00:00Z", "2026-11-29 at 09:30") is a
-  // timestamp, and stays, as does a version ("v1.10.20", "18.20.4"). A date can end straight before
+  // digits. A date with a time after it ("2026-11-29T10:00:00Z", "2026-11-29 at 09:30", or its hour
+  // alone after a "T", where a value after it went: "...T10:[Filtered]") is a timestamp, and stays, as does a version ("v1.10.20", "18.20.4"). A date can end straight before
   // a digit: year first, only where another date starts (DATE_END), so a timestamp's day is read
   // whole.
-  { pattern: new RegExp(String.raw`(?<![A-Za-z_./-])(?:19|20)\d{2}([-/.])(?:1[0-2]|0?[1-9])\1(?:3[01]|[12]\d|0?[1-9])(?![./-]|(?:T| | at )\d{1,2}:\d{2})${DATE_END}`, "g"), replacement: MARKERS.date },
+  { pattern: new RegExp(String.raw`(?<![A-Za-z_./-])(?:19|20)\d{2}([-/.])(?:1[0-2]|0?[1-9])\1(?:3[01]|[12]\d|0?[1-9])(?![./-]|T\d{1,2}:|(?: | at )\d{1,2}:\d{2})${DATE_END}`, "g"), replacement: MARKERS.date },
   { pattern: new RegExp(String.raw`(?<![A-Za-z_./-]|(?:19|20)\d?)(?:3[01]|[12]\d|0?[1-9])([-/.])(?:3[01]|[12]\d|0?[1-9])\1(?:(?:19|20)\d{2}|\d{2})(?![./-])`, "g"), replacement: MARKERS.date },
   { pattern: new RegExp(String.raw`(?<!\w)${ORDINAL_DAY}[ -]${MONTH},?[ -](?:19|20)\d{2}(?!\d)`, "gi"), replacement: MARKERS.date },
   { pattern: new RegExp(String.raw`(?<!\w)${MONTH}[ -]${ORDINAL_DAY},?[ -](?:19|20)\d{2}(?!\d)`, "gi"), replacement: MARKERS.date },
   // IBANs: two letters, two digits, then groups of four, apart by a space or a dash or not, each with
   // a digit in it but the first (a bank's code: "GB33 BUKB 2020 ..."), and a last group of one to
   // three; in either case (ibanOrNot). Or two capitals, two digits, then 11 to 30 capitals or digits.
-  // Not glued on to a letter or a digit, but one in capitals can be straight after a digit, where a
-  // phone number can end ("0412345678DE89..."), as an ID's lower-case hex can't
-  { pattern: new RegExp(String.raw`(?<![A-Za-z])(?:(?<!\d)|(?=[A-Z]{2}))[A-Za-z]{2}\d{2}[ -]?[A-Za-z0-9]{4}(?:[ -]?(?=[A-Za-z]{0,3}\d)[A-Za-z0-9]{4}){1,6}` +
-    String.raw`(?:[ -]?(?=[A-Za-z]{0,2}\d)[A-Za-z0-9]{1,3})?(?![A-Za-z0-9])`, "g"), replacement: outsideUuids(ibanOrNot) },
-  { pattern: /(?<![A-Za-z])[A-Z]{2}\d{2}[A-Z0-9]{11,30}(?![A-Za-z0-9])/g, replacement: outsideUuids(MARKERS.iban) },
+  // Not glued on to a letter, but straight after a digit, where another shape can end
+  // ("0412345678DE89...", "4242 4242 4242 4242de89..."), and not to a letter or a digit after it, but
+  // for another IBAN's start (IBAN_END)
+  { pattern: new RegExp(String.raw`(?<![A-Za-z])[A-Za-z]{2}\d{2}[ -]?[A-Za-z0-9]{4}(?:[ -]?(?=[A-Za-z]{0,3}\d)[A-Za-z0-9]{4}){1,6}` +
+    String.raw`(?:[ -]?(?=[A-Za-z]{0,2}\d)[A-Za-z0-9]{1,3})?${IBAN_END}`, "g"), replacement: outsideUuidsAndCuids(ibanOrNot) },
+  { pattern: new RegExp(String.raw`(?<![A-Za-z])[A-Z]{2}\d{2}[A-Z0-9]{11,30}${IBAN_END}`, "g"), replacement: outsideUuidsAndCuids(MARKERS.iban) },
   // Not inside a run of digits, nor straight after a phone number's group ("+61 412 345 678 4242...",
   // "(02) 9876 5432..." are a phone number's digits), so each digit starts a number at most once, but after a number of
-  // its own ("order 12 4242...", "...4242 5555..."). Written in groups, as no ID is, anything can
-  // follow it.
-  { pattern: new RegExp(String.raw`(?<![\d+]|\d[.-]|(?:\d[ .-]|\+|\()\d{1,4}\)?[ ]|\)[ .-]?\d{1,4}[ ])` +
-    notInIdRun(String.raw`[2-6]\d(?:${CARD_GAP}?\d){11,17}(?!\d)`, CARD_GAP), "g"),
-    replacement: outsideUuids(cardOrNot), shape: "card" },
+  // its own ("order 12 4242...", "...4242 5555..."), and not in an ID (outsideIds).
+  { pattern: new RegExp(String.raw`(?<![\d+]|\d[.-]|(?:\d[ .-]|\+|\()\d{1,4}\)?[ ]|\)[ .-]?\d{1,4}[ ])[2-6]\d(?:${CARD_GAP}?\d){11,17}(?!\d)`, "g"),
+    replacement: outsideIds(cardOrNot), shape: "card" },
   // Phone numbers, wherever they are written ("phone0412345678"): a country code ("+61", "(+61)")
   // and 7 to 13 digits more, among them an area or trunk code in brackets ("+61 (0) 412 ...",
   // "+1 (555) 123-4567"); a "0" and 8 to 12 more; an area code in brackets ("(02) 9876 5432",
   // "(202) 555-0123") and 7 to 12 more; or a country code with no "+": 61, 64 or 44 and 8 to 13 more,
   // or 1 and 10 more; or a US number, three, three and four digits, apart the same way or not, with
   // a "1-" or not ("202-555-0123", "2025550123"). Digits can be apart by a PHONE_GAP. A number
-  // never starts inside a run of digits, so each digit starts one at most once. One that starts with a "+" or an area code in
-  // brackets, as no ID does, can have letters and digits straight after it ("+61412345678a1").
+  // never starts inside a run of digits, so each digit starts one at most once, and is not read in an
+  // ID (outsideIds).
   { pattern: new RegExp([
     String.raw`(?:(?<!\+)\+|\(\+)\d{1,3}\)?(?:${PHONE_GAP}(?:\(\d{1,4}\)|\d)){7,13}(?!\d)`,
-    String.raw`(?<![\d+])` + notInIdRun(String.raw`0(?:${PHONE_GAP}\d){8,12}(?!\d)`, GAP),
+    String.raw`(?<![\d+])0(?:${PHONE_GAP}\d){8,12}(?!\d)`,
     String.raw`\((?:0\d{1,3}|[2-9]\d{2})\)(?:${PHONE_GAP}\d){7,12}(?!\d)`,
-    String.raw`(?<![\d+.])` + notInIdRun(String.raw`(?:(?:61|64|44)\d{8,13}|1\d{10})(?!\d)`),
-    String.raw`(?<![\d+.])` + notInIdRun(String.raw`(?:1[ .-])?[2-9]\d{2}([ .-]?)\d{3}\1\d{4}(?!\d)`, GAP),
-  ].join("|"), "g"), replacement: outsideUuids(MARKERS.phone), shape: "phone" },
+    String.raw`(?<![\d+.])(?:(?:61|64|44)\d{8,13}|1\d{10})(?!\d)`,
+    String.raw`(?<![\d+.])(?:1[ .-])?[2-9]\d{2}([ .-]?)\d{3}\1\d{4}(?!\d)`,
+  ].join("|"), "g"), replacement: outsideIds(MARKERS.phone), shape: "phone" },
   // What a sentence names ("Guest named Jane Citizen ..."), and an account number after "A/C", to the
   // end of the line, after no letter, but after a digit ("678A/C ...")
   { pattern: /(?<![A-Za-z_])([Nn]amed[ \t]+)\S[^\r\n]*/g, replacement: `$1${FILTERED}` },
@@ -364,9 +379,9 @@ const TEXT_PATTERNS = [
     replacement: (tag, name, rest) => (isSensitiveKey(name) ? `<${name}${rest}${FILTERED}` : tag) },
   // Who is signed in ("signed in as Jane Citizen"), to the end of the line
   { pattern: /(?<![A-Za-z_])([Ss]igned (?:in |up )?as[ \t]+)\S[^\r\n]*/g, replacement: `$1${FILTERED}` },
-  // A code written straight on to its key ("OTP482913", "pin1234"), or before the words that say what
-  // it is ("482913 is your verification code")
-  { pattern: /(?<![A-Za-z])(otp|pin|code|cvc|cvv)\d{3,}/gi, replacement: `$1${FILTERED}` },
+  // A code written straight on to its key ("OTP482913", "pin1234"), but in an ID ("cmxb7cvc308...", a UUID),
+  // or before the words that say what it is ("482913 is your verification code")
+  { pattern: /(?<![A-Za-z])(otp|pin|code|cvc|cvv)\d{3,}/gi, replacement: outsideIds((code) => code.replace(/\d+$/, FILTERED)) },
   { pattern: /(?<![\w.])\d{4,8}(?=[ \t]+is[ \t]+your[ \t]+(?:[\w-]+[ \t]+){0,2}(?:code|otp|pin|passcode|password)\b)/gi, replacement: FILTERED },
 ];
 

@@ -88,7 +88,7 @@ test.each([
 });
 
 test.each([
-  "address 2026-11-29 10:00:00 x", "Report 10:00:00 failed",
+  "address 2026-11-29 10:00:00 x", "Report 10:00:00 failed", "password1232026-11-29T10:00:00Z",
 ])("scrubbing a time after a key again leaves it as scrubbing it once did: %s", (text) => {
   expectGone(text, ["00:00"]);
 });

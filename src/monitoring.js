@@ -344,6 +344,17 @@ const ADDRESS_DOMAIN = String.raw`[A-Za-z0-9.-]+\.[A-Za-z]{2,}`;
 const MORE_JOINED_ON = String.raw`(?:[A-Za-z0-9._%+@-]*\.[A-Za-z]{2,})?`;
 // An address, its "@" URL-encoded or not, and any more joined on to its domain (see TEXT_PATTERNS)
 const EMAIL = new RegExp(String.raw`(?<![A-Za-z0-9._%+-])${ADDRESS_LOCAL}(?:@|%40)${ADDRESS_DOMAIN}${MORE_JOINED_ON}`, "gi");
+// A word that parts a key from its value ("pin was 1234", "phone is 0412") is not a key's word, nor
+// is a word that starts like an IBAN ("DE89"), a value
+// ("Names are ...", "Display name set to ..."), in any case ("IS", "SET TO")
+const inAnyCase = (word) => word.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`);
+const PARTING_WORD = String.raw`(?:${["is", "was", "on", "are", "were"].map(inAnyCase).join("|")}|` +
+  String.raw`(?:${["set", "changed", "updated"].map(inAnyCase).join("|")})[ \t]+${inAnyCase("to")})(?![\w-])`;
+// The signs that part a key from its value: ":", "=" (URL-encoded too: "name%3DJane"), "=>", "->" or
+// a fullwidth colon
+const SEPARATOR_SIGN = String.raw`=>|->|[:=\uff1a]|%3[AaDd]`;
+// A dash, a bar or a tilde between spaces ("name — Jane")
+const SPACED_DASH = String.raw`[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t])`;
 // A URL's user and its ":" (see TEXT_PATTERNS), then its password, which ends at an "@" read one of
 // these ways: within so far, before the end of its host; within so far, before its host's query; in
 // compact JSON, before the double quote that ends its host; or however far. A user can't be told
@@ -365,8 +376,19 @@ const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // on to them after any sign ("u:pw@127.0.0.1:4194,jane@ex.com"), the accepted over-filter, up to a
 // space, a quote or a closing bracket, so a closing quote in JSON and what is after it stay
 // A number in groups glued on to its end goes whole with it, its closing bracket too ("x(02) 9876 5432",
-// "x+61 412 345 678"), so no group of it is left after the run
-const RUN_AFTER_PASSWORD = String.raw`(?:(?!${QUOTE})[^\s>)\]])*(?:(?<=\d)\)?(?:${CARD_GAP}{1,2}\d+)+)?`;
+// "x+61 412 345 678"), so no group of it is left after the run.
+// A key in the run keeps its value from it, so when the run holds a sign that parts a key from its
+// value (a ":" that starts no port: KEY_SIGN_IN_RUN), or a parting word, a sign or a spaced dash
+// follows it, or a parting word ends it after a "-" or "_" ("?password-is hunter2"), the rest of the
+// line goes with it, and the next line with text when the sign ends the line ("?password:\nhunter2"),
+// not across a double quote, so the next field of compact JSON stays
+const RUN_CHAR = String.raw`(?:(?!${QUOTE})[^\s>)\]])`;
+const KEY_SIGN_IN_RUN = String.raw`=|:(?!\d)|%3[AaDd]`;
+const RUN_TO_LINE_END = String.raw`(?:(?!\\?")[^\r\n])*`;
+const NEXT_LINE_AFTER_SIGN = String.raw`(?:(?<=(?:[=:]|%3[AaDd])[ \t]*)(?:\r\n|\r|\n)\s*${RUN_TO_LINE_END})?`;
+const RUN_AFTER_PASSWORD = String.raw`(?:(?:(?!${KEY_SIGN_IN_RUN})${RUN_CHAR})*(?:${KEY_SIGN_IN_RUN})${RUN_TO_LINE_END}${NEXT_LINE_AFTER_SIGN}|` +
+  String.raw`${RUN_CHAR}*(?:(?=[ \t]+(?:${PARTING_WORD}|${SEPARATOR_SIGN})|${SPACED_DASH})|(?<=[-_]${PARTING_WORD}))${RUN_TO_LINE_END}|` +
+  String.raw`${RUN_CHAR}*(?:(?<=\d)\)?(?:${CARD_GAP}{1,2}\d+)+)?)`;
 const URL_CREDENTIALS = new RegExp(String.raw`${URL_USER}` +
   String.raw`(?:${[PASSWORD_BEFORE_HOST_END, PASSWORD_BEFORE_QUERY, PASSWORD_IN_JSON, PASSWORD_TO_AN_AT].join("|")})${RUN_AFTER_PASSWORD}`, "g");
 // A phone number (see TEXT_PATTERNS), which ends before a digit only where a UUID starts
@@ -515,12 +537,6 @@ const AFTER_TAKEN_KEY = TEXT_PATTERNS.slice(TEXT_PATTERNS.findIndex(({ pattern }
 // quoted key is read only from its quote. A number can
 // also follow a phone, card or bank number key straight after a space ("account number 12 3456").
 const KEY_WORD = String.raw`\w[\w-]*`;
-// A word that parts a key from its value ("pin was 1234", "phone is 0412") is not a key's word, nor
-// is a word that starts like an IBAN ("DE89"), a value
-// ("Names are ...", "Display name set to ..."), in any case ("IS", "SET TO")
-const inAnyCase = (word) => word.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`);
-const PARTING_WORD = String.raw`(?:${["is", "was", "on", "are", "were"].map(inAnyCase).join("|")}|` +
-  String.raw`(?:${["set", "changed", "updated"].map(inAnyCase).join("|")})[ \t]+${inAnyCase("to")})(?![\w-])`;
 // A word of a key, or words in brackets ("Password (old)", "Key (email, display_name)"), or a number
 // that a separator follows ("Name #2:", "Guest name 2:"; after a key not a name's it is the value:
 // numberInKey), else a number after a key is its value
@@ -539,17 +555,12 @@ const MARKER_SPACING_LENGTH = 4;
 const MARKER_SPACING = String.raw`[ \t]{0,${MARKER_SPACING_LENGTH}}`;
 const MARKER_IN_QUOTES = String.raw`(?:${MARKER_OPENER}${MARKER_SPACING}){0,${MARKER_NESTING}}["'\`]?(?:${markerPattern(...Object.keys(MARKERS))})["'\`]?` +
   String.raw`(?:${MARKER_SPACING}${MARKER_CLOSER}){0,${MARKER_NESTING}}`;
-// The signs that part a key from its value: ":", "=" (URL-encoded too: "name%3DJane"), "=>", "->" or
-// a fullwidth colon
-const SEPARATOR_SIGN = String.raw`=>|->|[:=\uff1a]|%3[AaDd]`;
 // A shape gone between a key and a parting word or a sign is no key of its own, quoted, in brackets or
 // not: the key reads past it ("password for jane@example.com is ...", "password for
 // <jane@example.com> is ...", "password for (1990-05-14): ...")
 const MARKED_SEPARATOR = String.raw`[ \t]*(?:${SEPARATOR_SIGN})`;
 // A "#" ("Acc#1234") or a sign URL-encoded twice ("name%253DJane")
 const HASH_OR_TWICE_ENCODED = String.raw`#|%253[AaDd]`;
-// A dash, a bar or a tilde between spaces ("name — Jane")
-const SPACED_DASH = String.raw`[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t])`;
 // What can part a shape's marker from the value after it: a sign, a "#" or a sign URL-encoded twice,
 // or a spaced dash ("pin ([date]) — 1234")
 const AFTER_MARKER = String.raw`(?:${MARKED_SEPARATOR}|[ \t]*(?:${HASH_OR_TWICE_ENCODED})|${SPACED_DASH})`;

@@ -103,11 +103,37 @@ test("scrubbing keeps a count after a link's credentials whose run ends in a let
   expect(scrub("connect to postgresql://u:pw@db 3 times")).toBe("connect to postgresql://[Filtered] 3 times");
 });
 
+// A key in a link's run, after its password, keeps its value: when the run holds a sign that parts a
+// key from its value ("=", a ":" that starts no port, "%3A" or "%3D"), or a parting word or a sign
+// follows it, the rest of the line goes too, and the next line with text when the sign ends the line
+// (not across a double quote)
+test.each([
+  ["postgres://u:pw@db/x?password= hunter2", "postgres://[Filtered]"],
+  ["GET http://u:pw@db/x?name=Jane Citizen failed", "GET http://[Filtered]"],
+  ["GET http://u:pw@db/x?address=12 Vine St, Sydney", "GET http://[Filtered]"],
+  ["GET http://u:pw@db/x?password=correct horse battery staple", "GET http://[Filtered]"],
+  ["http://u:pw@db/x,name: Jane Citizen", "http://[Filtered]"],
+  ["http://u:pw@db/x;token= abc123", "http://[Filtered]"],
+  ["http://u:pw@db/x?pin= 1234", "http://[Filtered]"],
+  ["http://u:pw@db/x?pin%3D 1234", "http://[Filtered]"],
+  ["http://u:pw@db/x?password:\nhunter2", "http://[Filtered]"],
+  ["http://u:pw@db/x?password-is hunter2", "http://[Filtered]"],
+  ["http://u:pw@db/x?password is hunter2", "http://[Filtered]"],
+  ["http://u:pw@db/x?password = hunter2", "http://[Filtered]"],
+  ["http://u:pw@db/x?a=1\nnext line", "http://[Filtered]\nnext line"],
+  ["postgres://u:pw@db:5432/x next", "postgres://[Filtered] next"],
+  ['{"url":"postgres://u:pw@db/x?a=1","b":"v"}', '{"url":"postgres://[Filtered]","b":"v"}'],
+  [`{"url":"postgres://u:${"p".repeat(300)}@db","game":"g-42","b":"ops@example.com"}`, '{"url":"postgres://[Filtered]","game":"g-42","b":"[email]"}'],
+])("scrubbing removes a link's credentials and a key's value in its run: %j", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
 // QA round 19: a second link joined on to a first after a sign goes with the first's run, in one pass
 test.each([
   ["postgresql://u:pa?ss@db.example.com,postgresql://v:s3cret@db2.example.com", "postgresql://[Filtered]"],
   ["redirect https://u:pw@app.example.com?next=jane@example.com&cb=https://v:x@cb.example.com", "redirect https://[Filtered]"],
-  ["GET http://127.0.0.1:4194/a/jane@example.com,http://u:pw@db failed", "GET http://[Filtered] failed"],
+  ["GET http://127.0.0.1:4194/a/jane@example.com,http://u:pw@db failed", "GET http://[Filtered]"],
   ["dsn=postgres://u:pa?ss@db.example.com;postgres://v:pw@db2/x", "dsn=postgres://[Filtered]"],
   ["dsn=postgresql://u:p#ss@db.example.com|http://v:pw@db", "dsn=postgresql://[Filtered]"],
   ["sources=postgres://u:2024/a@db1.internal,postgres://v:2025/b@db2.internal", "sources=postgres://[Filtered]"],
@@ -164,13 +190,13 @@ test.each([
   ["GET https://example.com:8443?jane@x.com failed", "GET https://[Filtered] failed"],
   ["GET https://example.com:8443/#jane@x.com failed", "GET https://[Filtered] failed"],
   ["GET https://example.com:8443?a=1&jane@x.com failed", "GET https://[Filtered] failed"],
-  // before another "@", the rest of the run going with them
+  // before another "@", the rest of the run going with them, and the rest of the line after a key's "="
   ["GET http://127.0.0.1:4194/a/b/jane@example.com/t@later failed", "GET http://[Filtered] failed"],
-  [`GET http://db.internal:4194/jane@example.com?pad=${"x".repeat(300)}@y.com failed`, "GET http://[Filtered] failed"],
-  [`GET http://db:4194?next=jane@example.com&pad=${"x".repeat(300)}@y.com failed`, "GET http://[Filtered] failed"],
-  [`GET https://example.com:8443?next=jane@x.com?pad=${"x".repeat(300)}@y.com failed`, "GET https://[Filtered] failed"],
-  // and a "#" in it, the run ending at the space after it
-  [`GET https://example.com:8443#next=jane@x.com#pad=${"x".repeat(300)}@y.com failed`, "GET https://[Filtered] failed"],
+  [`GET http://db.internal:4194/jane@example.com?pad=${"x".repeat(300)}@y.com failed`, "GET http://[Filtered]"],
+  [`GET http://db:4194?next=jane@example.com&pad=${"x".repeat(300)}@y.com failed`, "GET http://[Filtered]"],
+  [`GET https://example.com:8443?next=jane@x.com?pad=${"x".repeat(300)}@y.com failed`, "GET https://[Filtered]"],
+  // and a "#" in it; a key's "=" in the run takes the rest of the line too
+  [`GET https://example.com:8443#next=jane@x.com#pad=${"x".repeat(300)}@y.com failed`, "GET https://[Filtered]"],
 ])("scrubbing removes a host's port and path or query as a password, with the address in it: %s", (text, scrubbed) => {
   const b = "b".repeat(40);
   expect(scrub(text.replace("{b}", b))).toBe(scrubbed.replace("{b}", b));

@@ -242,6 +242,7 @@ test.each([
   ["an object of indented lines", "address: {\n\tstreet: 12 Vine St\n\tcity: Sydney\n}", "address: [Filtered]\n}"],
   ["lines apart by a carriage return", "names=Jane Citizen,\r\n  Bob Smith\r\nretrying", "names=[Filtered]\r\nretrying"],
   ["a list's next line past a blank line", "guestPlayerNames=Jane Citizen,\n\nBob Smith", "guestPlayerNames=[Filtered]"],
+  ["a list whose lines start with its comma", "names = ['Jane Citizen'\n, 'Bob Smith'\n, 'Carol White']\nretrying", "names = [Filtered]\nretrying"],
 ])("a value that runs on to the lines after it goes with them: %s", (_shape, text, expected) => {
   expect(scrubEvent({ message: text }).message).toBe(expected);
 });

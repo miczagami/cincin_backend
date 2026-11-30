@@ -394,14 +394,14 @@ const TO_LINE_END = /[^\r\n]+/y;
 // and doesn't close runs on over lines to its close (QUOTED_LINES at most). After a line that ends
 // in a comma, opens a bracket or ends in a backslash (a list, an object or a line continued), the
 // next line goes with it. After any other, the next lines that start with a space of any kind, a
-// tab, a "-", "*" or "•", or a list's number ("2. ") go, as a list's, an address's or a YAML block's
+// tab, a "-", "*", "•" or "," (a list written with its commas first), or a list's number ("2. ") go, as a list's, an address's or a YAML block's
 // do. An address's lines all go, up to a blank line, a line that starts with a key and a separator,
 // or one that closes a bracket.
 // Blank lines are passed over, after an open list too ("Jane,\n\nBob"), and go only with a line
 // after them. Each line is read once.
 const NEXT_LINE = /(?:\r\n?|\n)([^\r\n]*)/y;
 const opensNext = (line) => /[,[{(\\]$/.test(line.trimEnd());
-const LIST_LINE = /^(?:\s|[-*•]|\d{1,3}[.)]\s)/;
+const LIST_LINE = /^(?:\s|[-*•,]|\d{1,3}[.)]\s)/;
 // A line that starts with a key and a separator, or closes a bracket
 const KEY_LINE = /^\s*(?:[\w ."'-]{1,40}?[ \t]*[:=]|[\]})])/;
 function valueEnd(text, valueAt, lineEnd, { quote, address: isAddress = false } = {}) {

@@ -117,12 +117,16 @@ test.each([
   ["http://u:pw@db/x?pin= 1234", "http://[Filtered]"],
   ["http://u:pw@db/x?pin%3D 1234", "http://[Filtered]"],
   ["http://u:pw@db/x?password:\nhunter2", "http://[Filtered]"],
+  ["http://u:pw@db/x?password: \nhunter2", "http://[Filtered]"],
+  ["http://u:pw@db/x?password:\n\nhunter2", "http://[Filtered]"],
+  ["http://u:pw@db/x?password \u2014 hunter2", "http://[Filtered]"],
   ["http://u:pw@db/x?password-is hunter2", "http://[Filtered]"],
   ["http://u:pw@db/x?password is hunter2", "http://[Filtered]"],
   ["http://u:pw@db/x?password = hunter2", "http://[Filtered]"],
   ["http://u:pw@db/x?a=1\nnext line", "http://[Filtered]\nnext line"],
   ["postgres://u:pw@db:5432/x next", "postgres://[Filtered] next"],
   ['{"url":"postgres://u:pw@db/x?a=1","b":"v"}', '{"url":"postgres://[Filtered]","b":"v"}'],
+  ['{\\"url\\":\\"postgres://u:pw@db/x?a=1\\",\\"b\\":\\"v\\"}', '{\\"url\\":\\"postgres://[Filtered]\\",\\"b\\":\\"v\\"}'],
   [`{"url":"postgres://u:${"p".repeat(300)}@db","game":"g-42","b":"ops@example.com"}`, '{"url":"postgres://[Filtered]","game":"g-42","b":"[email]"}'],
 ])("scrubbing removes a link's credentials and a key's value in its run: %j", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);

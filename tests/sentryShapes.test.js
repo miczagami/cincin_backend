@@ -31,6 +31,21 @@ test.each([
   // a password that starts with digits, as a port does, before a "#" or a "?"
   ...["2024#Secret", "12?ab", "1234#", "123#abc", "007#bond"].map((password) => [`a URL whose password is ${password} in compact JSON, an address far after it`,
     `{"dsn":"postgres://u:${password}@db","a":"${"x".repeat(260)}","to":"ops@example.com"}`, [password, password.split(/[#?]/)[1] || password]]),
+  // a password that starts with digits and a "/", as a port and a path do, after a user, not a host
+  ...["12345/", "2024/(x)", "2024/<x>", "2024/[x]"].map((password) => [`a URL whose password is ${password} in a query, an address far after it`,
+    `dsn=postgres://u:${password}@db.example.com&a=${"x".repeat(260)}&to=ops@example.com`, [password]]),
+  ["a URL whose password starts with digits and a long path, then a sign no address starts with",
+    `postgres://u:1234/${"a/".repeat(150)}#@db.example.com`, ["1234/", "#@"]],
+  ["a URL whose password starts with digits and a / before more, in a query, an address far after it",
+    `dsn=postgres://u:2024/pw@db.example.com&a=${"x".repeat(260)}&to=ops@example.com`, ["2024"]],
+  ["a URL whose password starts with digits and holds a short path", "postgres://u:2024/x/y@db.example.com/x", ["2024/x"]],
+  ["a URL whose password starts with digits and a #, in a query, an address far after it",
+    `dsn=postgres://u:007#bond@db.example.com&a=${"x".repeat(260)}&to=ops@example.com`, ["007#", "bond"]],
+  // once its address is gone, a host's port and path are still read as before another "@"
+  ["a long path after a host's port to an address with more joined on to its domain",
+    `GET http://db:4194/${"a/".repeat(150)}jane@example.com_x/t failed`, ["jane", "example.com"]],
+  ["a URL whose password starts with digits and a long path to an address, an @ after it",
+    `postgres://u:1234/${"a/".repeat(150)}Secret@db.example.com@later`, ["Secret"]],
 ])("scrubbing removes the credentials in %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });
@@ -45,10 +60,27 @@ test.each([
 });
 
 // Nor is a host's port with a long path after it: an address in the path goes whole
-test("scrubbing removes an address whole in a long path after a host's port", () => {
-  const scrubbed = scrub(`GET http://127.0.0.1:4194/${"a/".repeat(150)}jane@example.com/tail failed`);
-  expect(scrubbed).toBe(`GET http://127.0.0.1:4194/${"a/".repeat(150)}[email]/tail failed`);
+test.each(["127.0.0.1", "db"])("scrubbing removes an address whole in a long path after a host's port, the host %s", (host) => {
+  const scrubbed = scrub(`GET http://${host}:4194/${"a/".repeat(150)}jane@example.com/tail failed`);
+  expect(scrubbed).toBe(`GET http://${host}:4194/${"a/".repeat(150)}[email]/tail failed`);
   expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
+// and in a short path after the port of a host with a dot in it, or localhost
+test.each([
+  ["GET http://127.0.0.1:4194/a/{b}/jane@example.com/tail failed", "GET http://127.0.0.1:4194/a/{b}/[email]/tail failed"],
+  ["GET http://127.0.0.1:4194/jane@example.com/tail failed", "GET http://127.0.0.1:4194/[email]/tail failed"],
+  ['{"url":"http://localhost:4194/a/{b}/jane@example.com","x":"y"}', '{"url":"http://localhost:4194/a/{b}/[email]","x":"y"}'],
+  ["GET https://example.com:8443?next=jane@x.com failed", "GET https://example.com:8443?next=[email] failed"],
+  // where the email shape reads one, with more joined on to its domain
+  ["GET http://127.0.0.1:4194/a/jane@example.com-x/t failed", "GET http://127.0.0.1:4194/a/[email]-x/t failed"],
+  // once the address is gone too, before another "@"
+  ["GET http://127.0.0.1:4194/a/b/jane@example.com/t@later failed", "GET http://127.0.0.1:4194/a/b/[email]/t@later failed"],
+  [`GET http://db.internal:4194/jane@example.com?pad=${"x".repeat(300)}@y.com failed`, "GET http://db.internal:4194/[email]?pad=[email] failed"],
+])("scrubbing removes an address whole in a short path after a host's port: %s", (text, scrubbed) => {
+  const b = "b".repeat(40);
+  expect(scrub(text.replace("{b}", b))).toBe(scrubbed.replace("{b}", b));
+  expect(scrub(scrubbed.replace("{b}", b))).toBe(scrubbed.replace("{b}", b));
 });
 
 // A link's query is no credentials, though it holds a ":" and an "@" (the address in it goes)
@@ -60,6 +92,10 @@ test("scrubbing keeps the host and path of a link whose query holds a colon and 
 test("scrubbing keeps the host and port of a link in compact JSON, an address far after it", () => {
   expect(scrub(`{"url":"https://example.com:8443","a":"${"x".repeat(300)}","b":"ops@example.com"}`))
     .toMatch(/^\{"url":"https:\/\/example\.com:8443"/);
+});
+// a host with no dot in it too
+test("scrubbing keeps the host and port of a link with no dot in its host, whose long query holds an address", () => {
+  expect(scrub(`GET http://db:4194?next=jane@example.com&pad=${"x".repeat(300)}@y.com failed`)).toBe("GET http://db:4194?next=[email]&pad=[email] failed");
 });
 test.each(["?", "#"])("scrubbing keeps the host and port of a link whose long part after a %s holds addresses", (mark) => {
   expect(scrub(`GET https://example.com:8443${mark}next=jane@x.com${mark}pad=${"x".repeat(300)}@y.com failed`))

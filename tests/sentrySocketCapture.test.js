@@ -19,7 +19,7 @@ const palateProfileService = require("../src/services/palateProfileService");
 const { signIn } = require("./signedIn");
 const { startRecordingSentry } = require("./recordingSentry");
 const { captureConsole } = require("./captureConsole");
-const { secondTryFindsEnded } = require("./gameEndTries");
+const { answerLost, laterTryFindsEnded } = require("./gameEndTries");
 
 const sentry = startRecordingSentry();
 const { initSocketServer } = require("../src/config/socketServer");
@@ -264,19 +264,12 @@ test("an end whose first try commits but loses its answer tells the room once, a
     id: "game-1", hostId: USER.id, status: "IN_PROGRESS",
     bottle: { category: "WINE", tastingNotes: [] }, players: [PLAYER], guestPlayers: [],
   };
-  let committed = null;
-  prisma.game.findUnique.mockImplementation(async () => (committed ? { ...game, ...committed } : game));
+  const firstTry = answerLost("Connection reset by peer");
+  prisma.game.findUnique.mockImplementation(async () => (firstTry.committed() ? { ...game, ...firstTry.committed() } : game));
   prisma.$transaction
-    .mockImplementationOnce(async (end) => end({
-      game: {
-        updateMany: async ({ data }) => {
-          committed = data; // the end lands in the database
-          throw new Error("Connection reset by peer"); // and its answer is lost
-        },
-      },
-    }))
+    .mockImplementationOnce(firstTry.tryEnd)
     // The second try finds nothing left to end, and the game ended as the first try ended it
-    .mockImplementation(secondTryFindsEnded(() => committed.endedAt));
+    .mockImplementation(laterTryFindsEnded(() => firstTry.committed().endedAt));
   const ends = joinRoomAndRecordEnds("game-1");
 
   const ack = await emit("game:end", { gameId: "game-1" });

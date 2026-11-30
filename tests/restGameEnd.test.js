@@ -19,7 +19,7 @@ const palateProfileService = require("../src/services/palateProfileService");
 const { signIn } = require("./signedIn");
 const { startRecordingSentry } = require("./recordingSentry");
 const { captureConsole } = require("./captureConsole");
-const { secondTryFindsEnded } = require("./gameEndTries");
+const { answerLost, laterTryFindsEnded } = require("./gameEndTries");
 
 const sentry = startRecordingSentry();
 const app = require("../src/app");
@@ -289,17 +289,15 @@ test("an end that waits on an end that can't read the game it ended answers as i
 // The first try committed, and its answer was lost: the game has ended, by this End, though it can't
 // be read after
 test("an End whose first try commits but loses its answer, and can't read the game after, is answered as one", async () => {
-  let committed = null;
+  const firstTry = answerLost("Connection reset by peer");
   prisma.game.findUnique.mockImplementation(async () => {
-    if (committed) throw new Error("Connection refused (answer lost)");
+    if (firstTry.committed()) throw new Error("Connection refused (answer lost)");
     return { ...GAME, players: [PLAYER] };
   });
   prisma.$transaction
-    .mockImplementationOnce(async (end) => end({
-      game: { updateMany: async ({ data }) => { committed = data; throw new Error("Connection reset by peer"); } },
-    }))
+    .mockImplementationOnce(firstTry.tryEnd)
     // The second try finds nothing left to end, and the game ended as the first try ended it
-    .mockImplementation(secondTryFindsEnded(() => committed.endedAt));
+    .mockImplementation(laterTryFindsEnded(() => firstTry.committed().endedAt));
   const room = await hostInRoom("game-1");
   try {
     const { status, body } = await post("/games/game-1/end");
@@ -322,7 +320,7 @@ test("a late end of a game another end completed, whose first try fails and ever
   prisma.$transaction
     .mockImplementationOnce(async () => { throw new Error("Connection reset by peer"); })
     // The second try finds nothing left to end, and the game ended as the other end ended it
-    .mockImplementation(secondTryFindsEnded(() => new Date("2026-11-29T09:30:00Z")));
+    .mockImplementation(laterTryFindsEnded(() => new Date("2026-11-29T09:30:00Z")));
   prisma.game.findUnique.mockImplementation(async () => { throw new Error("Connection refused (late end)"); });
   const room = await hostInRoom("game-1");
   try {
@@ -335,26 +333,26 @@ test("a late end of a game another end completed, whose first try fails and ever
   }
 });
 
-// Both tries fail, and the check after finds the game completed: by another end, or by this one's
-// first try, whose answer was lost, as the time it ended shows. No read of the game works after.
+// Every try fails, three in all, and the check after finds the game completed: by another end, or by
+// this one's first try, whose answer was lost, as the time it ended shows. No read of the game works
+// after.
 test.each([
   ["another end, before", () => new Date("2026-11-29T09:30:00Z"), []],
   ["this end's first try", (tried) => tried.endedAt, [["game:ended", { gameId: "game-1", reason: "ALL_OPTED_OUT", results: null }]]],
-])("an end whose tries both fail, and finds the game completed by %s, tells the room so", async (_by, endedAt, told) => {
-  let tried;
+])("an end whose tries all fail, and finds the game completed by %s, tells the room so", async (_by, endedAt, told) => {
+  const firstTry = answerLost("Connection reset by peer");
   prisma.$transaction
-    .mockImplementationOnce(async (end) => end({
-      game: { updateMany: async ({ data }) => { tried = data; throw new Error("Connection reset by peer"); } },
-    }))
+    .mockImplementationOnce(firstTry.tryEnd)
     .mockRejectedValue(new Error("Connection reset by peer"));
   prisma.game.findUnique.mockImplementation(async ({ select }) => {
-    if (select) return { status: "COMPLETED", endedAt: endedAt(tried), endReason: "HOST_ENDED" };
+    if (select) return { status: "COMPLETED", endedAt: endedAt(firstTry.committed()), endReason: "HOST_ENDED" };
     throw new Error("Connection refused (tries failed)");
   });
   const room = await hostInRoom("game-1");
   try {
     expect(await endGame("game-1", "ALL_OPTED_OUT")).toBe(true);
 
+    expect(prisma.$transaction).toHaveBeenCalledTimes(3);
     expect(await room.toldSoFar()).toEqual(told);
   } finally {
     room.close();
@@ -365,14 +363,12 @@ test.each([
 // works: the check finds the game ended when this end ended it, so the room is told once, and the
 // palate stats are written (backend QA round 16)
 test("the last opt-out's end whose first try commits and loses its answer, and whose second is cut, ends the game", async () => {
-  let committed = null;
+  const firstTry = answerLost("Server has closed the connection.");
   prisma.$transaction
-    .mockImplementationOnce(async (end) => end({
-      game: { updateMany: async ({ data }) => { committed = data; throw new Error("Server has closed the connection."); } },
-    }))
+    .mockImplementationOnce(firstTry.tryEnd)
     .mockRejectedValue(new Error("Server has closed the connection."));
   prisma.game.findUnique.mockImplementation(async ({ select }) => (select
-    ? { status: "COMPLETED", endedAt: committed.endedAt, endReason: "ALL_OPTED_OUT" } : ENDED("ALL_OPTED_OUT")));
+    ? { status: "COMPLETED", endedAt: firstTry.committed().endedAt, endReason: "ALL_OPTED_OUT" } : ENDED("ALL_OPTED_OUT")));
   const room = await hostInRoom("game-1");
   try {
     expect(await endGame("game-1", "ALL_OPTED_OUT")).toBe(true);
@@ -389,19 +385,18 @@ test("the last opt-out's end whose first try commits and loses its answer, and w
 // then still finds it in progress, and a try that writes the game waits for the commit, and finds
 // the end this end made
 test("the last opt-out's end whose first try commits late, and whose second is cut, ends the game", async () => {
-  let committed = null;
+  const firstTry = answerLost("Server has closed the connection.");
   prisma.$transaction
-    .mockImplementationOnce(async (end) => end({
-      game: { updateMany: async ({ data }) => { committed = data; throw new Error("Server has closed the connection."); } },
-    }))
+    .mockImplementationOnce(firstTry.tryEnd)
     .mockRejectedValueOnce(new Error("Server has closed the connection."))
-    .mockImplementation(secondTryFindsEnded(() => committed.endedAt));
+    .mockImplementation(laterTryFindsEnded(() => firstTry.committed().endedAt));
   prisma.game.findUnique.mockImplementation(async ({ select }) => (select
     ? { status: "IN_PROGRESS", endedAt: null, endReason: null } : ENDED("ALL_OPTED_OUT")));
   const room = await hostInRoom("game-1");
   try {
     expect(await endGame("game-1", "ALL_OPTED_OUT")).toBe(true);
 
+    expect(prisma.$transaction).toHaveBeenCalledTimes(3);
     expect(await room.toldSoFar()).toEqual([["game:ended", expect.objectContaining({ gameId: "game-1", reason: "ALL_OPTED_OUT" })]]);
     expect(palateProfileService.recordGameResults).toHaveBeenCalledTimes(1);
     expect(await sentry.events()).toEqual([]);
@@ -414,7 +409,7 @@ test("the last opt-out's end whose first try commits late, and whose second is c
 test("a late end of a game another end completed, whose first try fails and every read after, is answered with the game completed", async () => {
   prisma.$transaction
     .mockImplementationOnce(async () => { throw new Error("Connection reset by peer"); })
-    .mockImplementation(secondTryFindsEnded(() => new Date("2026-11-29T09:30:00Z")));
+    .mockImplementation(laterTryFindsEnded(() => new Date("2026-11-29T09:30:00Z")));
   prisma.game.findUnique.mockImplementation(async () => { throw new Error("Connection refused (late end)"); });
 
   expect(await gameService.endGameOnce("game-1", "ALL_OPTED_OUT")).toEqual({

@@ -146,6 +146,12 @@ test.each([
 
 test.each([
   "Retrying in 5s - attempt 2", "Updated to v2.3", "Settings changed to default", "issue #42: fixed",
+  // a shape's marker alone before a parting word is no key
+  "Backup of [date] was retried", "[date] is a holiday",
+  // nor is a word in brackets that marks no shape
+  "[info]: server started",
+  // nor a marker with no separator after it, before a time
+  "[date] 2026-11-29T10:00:00Z failed",
 ])("scrubbing keeps %s", (text) => {
   expect(scrub(text)).toBe(text);
 });
@@ -279,10 +285,15 @@ test.each([
   ["a password for a quoted customer, before an equals sign", "password for 'cus_abcdefgh123' = hunter2", ["hunter2"]],
   ["a password for a card in spaced brackets, before a colon", "password for ( 4242 4242 4242 4242 ): hunter2", ["hunter2"]],
   ["a password for a date in spaced brackets, before a colon", "password for ( 1990-05-14 ): hunter2", ["hunter2"]],
+  ["a password for a card in brackets spaced twice, before a colon", "password for (  4242 4242 4242 4242  ): hunter2", ["hunter2"]],
+  ["a password for an email in brackets spaced by a tab and a space, before a colon", "password for (\t jane@example.com \t): hunter2", ["hunter2"]],
   ["a password for a date in brackets, before a URL-encoded colon", "password for (1990-05-14)%3A hunter2", ["hunter2"]],
   ["a password for a date in brackets, before a URL-encoded equals sign", "password for (1990-05-14)%3D hunter2", ["hunter2"]],
   ["a value under an email in angle brackets in a key's brackets", "password[<jane@example.com>]: x", ["x"]],
   ["a password under a date in a key's brackets", "password[1990-05-14]: hunter2", ["hunter2"]],
+  ["a password under an email in double brackets in a key's brackets", "password[((jane@example.com))]: hunter2", ["hunter2"]],
+  ["a password under a date in brackets in angle brackets in a key's brackets", "password[<(1990-05-14)>] = hunter2", ["hunter2"]],
+  ["a password under a card in brackets in quotes in a key's brackets", 'password["(4242 4242 4242 4242)"]: hunter2', ["hunter2"]],
   ["a password under a customer in a key's brackets, before a parting word", "password[cus_abcdefgh123] is hunter2", ["hunter2"]],
   // a quoted shape in brackets, with no key before it or a plain word
   ["a name after a quoted email in angle brackets", '<"jane@example.com"> is Jane Citizen', ["Jane", "Citizen"]],
@@ -298,6 +309,24 @@ test.each([
   ["a password after a Stripe key, after a plain word", "Charge sk_live_abcdefghij123456 = hunter2", ["hunter2"]],
   ["a password after a private key's marker, after a plain word", "Error for [private key] => hunter2", ["hunter2"]],
   ["a name after a quoted Stripe key's marker, after plain words", "Mail to '[stripe key]': Jane Citizen", ["Jane", "Citizen"]],
+  // any shape's marker is a key of its own: alone before a sign, or in brackets or quotes before a
+  // parting word too
+  ["a password after a date in angle brackets", "<1990-05-14>: hunter2", ["hunter2"]],
+  ["a name after a quoted Stripe customer, after plain words", "Mail to 'cus_abcdefgh123': Jane Citizen", ["Jane", "Citizen"]],
+  ["a name after a date's marker", "[date]: Jane Citizen", ["Jane", "Citizen"]],
+  ["a name after a Stripe customer's marker", "x [stripe id] = Jane Citizen", ["Jane", "Citizen"]],
+  ["a name after a filtered value's marker", "[Filtered]: Jane Citizen", ["Jane", "Citizen"]],
+  ["a name after a date in brackets, before a parting word", "Mail to (1990-05-14) is Jane Citizen", ["Jane", "Citizen"]],
+  ["a name after a date in spaced brackets, before a parting word", "( 1990-05-14 ) is Jane Citizen", ["Jane", "Citizen"]],
+  ["a password after a date in spaced square brackets, before a parting word", "[ 1990-05-14 ] was hunter2", ["hunter2"]],
+  // a date in brackets after a key, before a dash, a "#", a bar or a tilde
+  ...["\u2014", "#", "|", "~"].map((sign) => [`a PIN after a date in brackets, before a spaced ${sign}`, `pin (1990-05-14) ${sign} hunter2`, ["hunter2"]]),
+  ["a PIN after a date in brackets, before a #", "pin (1990-05-14)# hunter2", ["hunter2"]],
+  ["a password for a quoted email in angle brackets, before a spaced #", 'password for "<jane@example.com>" # hunter2', ["hunter2"]],
+  // a marker in a key's brackets, before a dash, a "#" or a bar
+  ["a password after a Stripe key in a key's brackets, before a dash", "customer[sk_live_abcdefghij123456] \u2014 hunter2", ["hunter2"]],
+  ["a password after a Stripe key in a key's brackets, before a #", "Charge[sk_live_abcdefghij123456]# hunter2", ["hunter2"]],
+  ["a password after a private key's marker in a key's brackets, before a bar", "user[[private key]] | hunter2", ["hunter2"]],
 ])("scrubbing removes the value of %s, with a shape or a marker before a parting word or a separator", (_kind, text, parts) => {
   expectGone(text, parts);
 });
@@ -416,6 +445,15 @@ test.each([
   ['password expired: \\"x\\"', 'password expired: \\"[Filtered]\\"'],
   ['password expired: "x"', 'password expired: "[Filtered]"'],
 ])("scrubbing %s keeps its closing quote", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
+// An index or a mark on what happened is the key's, and stays: the value starts after the separator
+test.each([
+  ["password expired[x]: hunter2", "password expired[x]: [Filtered]"],
+  ["token revoked(s): abc123", "token revoked(s): [Filtered]"],
+])("scrubbing %s keeps the index after what happened", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);
 });

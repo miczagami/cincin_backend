@@ -348,8 +348,9 @@ const PASSWORD_BEFORE_QUERY = String.raw`[^\s?#]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$
 const PASSWORD_IN_JSON = String.raw`${FAR_SIGN}+(?=@[^\s/@"]*")`;
 const PASSWORD_TO_AN_AT = String.raw`${FAR_SIGN}+(?=@)`;
 // A password read that ends in an address's part before its "@", after a "/", "?", "#", "=" or "&"
-// ("u:4194/a/jane@example.com/x"), ends at the address's domain, which goes with it
-const ADDRESS_DOMAIN_AFTER = String.raw`(?:(?<=[/?#=&]${ADDRESS_LOCAL})@${ADDRESS_DOMAIN}${MORE_JOINED_ON})?`;
+// ("u:4194/a/jane@example.com/x"), or in one joined on to another address there
+// ("u:4194/a/jane@ex.com+bob@ex.org"), ends at the address's domain, which goes with it
+const ADDRESS_DOMAIN_AFTER = String.raw`(?:(?<=[/?#=&][A-Za-z0-9._%+@-]+)@${ADDRESS_DOMAIN}${MORE_JOINED_ON})?`;
 const URL_CREDENTIALS = new RegExp(String.raw`${URL_USER}` +
   String.raw`(?:${[PASSWORD_BEFORE_HOST_END, PASSWORD_BEFORE_QUERY, PASSWORD_IN_JSON, PASSWORD_TO_AN_AT].join("|")})${ADDRESS_DOMAIN_AFTER}`, "g");
 const TEXT_PATTERNS = [

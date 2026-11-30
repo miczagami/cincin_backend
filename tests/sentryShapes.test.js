@@ -177,10 +177,12 @@ test.each([
   ['DATABASE_URL=postgresql://cincin:"s3cret"@db:5432/cincin', "DATABASE_URL=postgresql://[Filtered]/cincin"],
   ['{"dsn":"postgres://u:pa\\"ss@db"}', '{"dsn":"postgres://[Filtered]"}'],
   ['postgres://u:hunter2"@db', "postgres://[Filtered]"],
+  ['postgres://u:hun"ter2@db.example.com/app', "postgres://[Filtered]/app"],
   ['{"dsn":"postgres://u:s3cret@db","to":"jane.citizen@citizenfamily.net"}', '{"dsn":"postgres://[Filtered]","to":"[Filtered]'],
   ['x "postgres://u:p"\ny@z.com', 'x "postgres://u:p"\n[email]'],
   ['{"l":["postgres://u:p"],"to":"ops@example.com"}', '{"l":["postgres://u:p"],"to":"[Filtered]'],
   ['[["postgres://u:p"],["ops@example.com"]]', '[["postgres://u:p"],["[email]"]]'],
+  ['[{"u":"postgres://u:p"},"ops@example.com"]', '[{"u":"postgres://u:p"},"[email]"]'],
   ['{"a":{"u":"postgres://u:p"},"to":"ops@example.com"}', '{"a":{"u":"postgres://u:p"},"to":"[Filtered]'],
   ['{"postgres://u:p":"ops@example.com"}', '{"postgres://u:p":"[email]"}'],
   // and a spaced shape, which is one word once it is gone
@@ -198,11 +200,15 @@ test.each([
   ['postgres://u:hun":ter2@db/app', "postgres://[Filtered]/app"],
   ['postgres://u:s3cret"]@db/app', "postgres://[Filtered]/app"],
   ['postgres://u:s3cret"}@db/app', "postgres://[Filtered]/app"],
+  ['postgres://admin[1]:hun",ter2@db/app', "postgres://[Filtered]/app"],
+  ['postgres://u:p",ss@w0rd@db/x', "postgres://[Filtered]/x"],
   // or to an address after it, which went by its shape first, but for one in a string of its own
   ['postgres://u:hun",ter2@db.example.com:5432/app', "postgres://[Filtered]/app"],
   ['postgres://u:hun":ter2@db.example.com/app', "postgres://[Filtered]/app"],
   // with its port, but not with a name glued on to it, which is read as any text is
   ["x http://http://ab#jane@ex.com_pin 1234", "x http://http://ab#[email]_pin [Filtered]"],
+  ["x http://http://ab#jane@ex.com-pin 1234", "x http://http://ab#[email]-pin [Filtered]"],
+  ["x http://http://ab#[email].pin 1234", "x http://http://ab#[email].pin [Filtered]"],
   ['{"dsn":"postgres://u:pa\\",ss@db"}', '{"dsn":"postgres://[Filtered]"}'],
   ['["postgres://u:p"],x@db', '["postgres://[Filtered]'],
   ["postgres://u:pa://ss@db/x", "postgres://[Filtered]/x"],
@@ -224,6 +230,7 @@ test.each([
   ["http://u:p@name Jane Citizen", "http://[Filtered]@name [Filtered]"],
   ["http://u:p@password=hunter2", "http://[Filtered]@password=[Filtered]"],
   ["redis://:s3cret@token:abc123", "redis://[Filtered]@token:[Filtered]"],
+  ["http://u:p@pin:1234 failed", "http://[Filtered]@pin:[Filtered]"],
   ["http://u:p@dob 1990-05-14/a/", "http://[Filtered]@dob [Filtered]"],
   [":http://:@name '[;1990-05-14/a/", ":http://[Filtered]@name [Filtered]"],
 ])("scrubbing leaves a key's word after a link's @ for the key: %j", (text, scrubbed) => {
@@ -238,6 +245,7 @@ test("scrubbing leaves a key's word after a link's @ for the key, its value to t
 // the end of its line, and the next line when its value is empty
 test.each([
   ["ftp://jane@example.com:s3cret@files.example.com/x", "ftp://[email]:[Filtered]"],
+  ['ftp://"jane@example.com":s3cret@files.example.com/x', 'ftp://"[email]":[Filtered]'],
   ["http://jane@ex.com:pw@db@<Jane Citizen,;x", "http://[email]:[Filtered]"],
   ["http://;[date][phone]:@\n was Jane Citizen", "http://;[date][phone]:[Filtered]"],
   // and after another link's "://" (review round 20)

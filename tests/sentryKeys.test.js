@@ -193,15 +193,54 @@ test.each([
   expectGone(text, parts);
 });
 
-// A number alone before a separator is no key's number: the text is scrubbed, not filtered whole.
-// A shape's marker before a parting word is no key either: it says what the number was, not what
-// the words after it are
+// A number alone before a separator is no key's number: the text is scrubbed, not filtered whole
+// (what follows the phone number's marker goes, as a phone's value)
+test("scrubbing a phone number after a digit, before a parting word, keeps the words before it", () => {
+  expect(scrub("SMS failed: 2+61412345678 is unreachable (game game-42)")).toBe("SMS failed: 2[phone] is [Filtered]");
+});
+
+// A shape's marker is a key: what follows it after a parting word is its value, as it is after a
+// sensitive key, whatever is before it
+const PARTING_WORDS = ["is", "was", "on", "are", "were", "set to", "changed to", "updated to", "is:", "Is"];
+const SHAPES_BEFORE_PARTING_WORDS = [
+  ["an address", "jane@example.com"], ["a phone number", "0412345678"], ["a phone number with a country code", "+61 412 345 678"],
+  ["a phone number after a digit", "2+61412345678"], ["a card number", "4242 4242 4242 4242"], ["an IBAN", "DE89370400440532013000"],
+  ["a JWT", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefghijk"],
+];
+test.each(SHAPES_BEFORE_PARTING_WORDS.flatMap(([kind, shape]) => PARTING_WORDS.flatMap((word) => [
+  [kind, word, `${shape} ${word} Jane Citizen`], [kind, word, `Mail to ${shape} ${word} Jane Citizen`],
+])))("scrubbing removes the value after %s and %s", (_kind, _word, text) => {
+  expectGone(text, ["Jane", "Citizen"]);
+});
+
+// A sensitive key's value goes when a shape sits between the key and a parting word, quoted or not,
+// or a marker is the key or its index
 test.each([
-  ["a phone number after a digit", "SMS failed: 2+61412345678 is unreachable (game game-42)", "SMS failed: 2[phone] is unreachable (game game-42)"],
-  ["a phone number", "SMS to +61412345678 was dropped (game game-42)", "SMS to [phone] was dropped (game game-42)"],
-  ["an address", "Mail to jane@example.com is bouncing (game game-42)", "Mail to [email] is bouncing (game game-42)"],
-])("scrubbing %s before a parting word keeps the words around it", (_kind, text, scrubbed) => {
-  expect(scrub(text)).toBe(scrubbed);
+  ["a password for an email", "password for jane@example.com is hunter2", ["hunter2"]],
+  ["a value after a marker in a key's brackets", "user[token] was s3cr3tv4lue", ["s3cr3tv4lue"]],
+  ["a token's value under a key in brackets", "Error: [token] was s3cr3tv4lue", ["s3cr3tv4lue"]],
+  ["a password after a phone number", "password for jane@example.com, +61412345678 is hunter2", ["hunter2"]],
+  ["a password that was", "Failed login: password for jane@example.com was hunter2 (attempt 3)", ["hunter2"]],
+  ["a password changed", "Password for jane@example.com changed to hunter2", ["hunter2"]],
+  ["a temporary password", "Temporary password for jane@example.com is Xy7pq2Lm", ["Xy7pq2Lm"]],
+  ["a secret", "secret for jane@example.com is s3cr3tValue", ["s3cr3tValue"]],
+  ["a token", "token for jane@example.com is abcdef123456", ["abcdef123456"]],
+  ["a reset token", "Reset token for jane@example.com is abc123def456ghi", ["abc123def456ghi"]],
+  ["a reset code", "reset code for jane@example.com is 834212", ["834212"]],
+  ["a verification code", "Verification code for jane@example.com is 482913", ["482913"]],
+  ["a new PIN", "New PIN for jane@example.com is 4821", ["4821"]],
+  ["an API key set", "api key for jane@example.com set to sk_abc123def456", ["sk_abc123def456"]],
+  ["a display name set", "display name of jane@example.com set to Jane Citizen", ["Jane", "Citizen"]],
+  ["a display name changed", "Display name for jane@example.com changed to Jane Citizen", ["Jane", "Citizen"]],
+  ["a password for a phone number", "password for +61412345678 is hunter2", ["hunter2"]],
+  ["a password for a quoted email", 'password for "jane@example.com" is hunter2', ["hunter2"]],
+  ["a quoted password for a quoted email", 'password for "jane@example.com" is "hunter2"', ["hunter2"]],
+  ["a value after a user's address", "user jane@x.com is hunter2", ["hunter2"]],
+  ["a name after a quoted address", 'Mail to "jane@example.com" is Jane Citizen', ["Jane", "Citizen"]],
+  ["a value after an email in a key's brackets", "user[]jane@ex.com is hunter2", ["hunter2"]],
+  ["a value after a marker in a query's key", "params[email] is jane.citizen", ["jane.citizen"]],
+])("scrubbing removes the value of %s, with a shape or a marker before a parting word", (_kind, text, parts) => {
+  expectGone(text, parts);
 });
 
 // A code written straight on to its key, or before the words that say what it is
@@ -215,9 +254,20 @@ test.each([
   expectGone(text, parts);
 });
 
+// A secret's value after a word that says what happened to it: the next word, when it holds a digit
+test.each([
+  ["an expired password", "Login: password expired hunter2xyz", ["hunter2xyz"]],
+  ["an invalid token of digits", "token invalid 123456", ["123456"]],
+  ["a token that didn't match", "CSRF token mismatch abc123def456", ["abc123def456"]],
+  ["an invalid token", "token invalid abc123def456", ["abc123def456"]],
+])("scrubbing removes %s after what happened to it", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
 test.each([
   "token expired", "password reset failed", "name taken", "Token refreshed for user-7f3a", "Invalid password length",
-  "the name of the game",
+  "the name of the game", "Token registered (android)", "token stored", "token rotated", "password failed", "token refresh",
+  "token expired ... retry",
 ])("scrubbing keeps %s", (text) => {
   expect(scrub(text)).toBe(text);
 });

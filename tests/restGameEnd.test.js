@@ -19,6 +19,7 @@ const palateProfileService = require("../src/services/palateProfileService");
 const { signIn } = require("./signedIn");
 const { startRecordingSentry } = require("./recordingSentry");
 const { captureConsole } = require("./captureConsole");
+const { secondTryFindsEnded } = require("./gameEndTries");
 
 const sentry = startRecordingSentry();
 const app = require("../src/app");
@@ -298,9 +299,7 @@ test("an End whose first try commits but loses its answer, and can't read the ga
       game: { updateMany: async ({ data }) => { committed = data; throw new Error("Connection reset by peer"); } },
     }))
     // The second try finds nothing left to end, and the game ended as the first try ended it
-    .mockImplementation(async (end) => end({
-      game: { updateMany: async () => ({ count: 0 }), findUnique: async () => ({ endedAt: committed.endedAt }) },
-    }));
+    .mockImplementation(secondTryFindsEnded(() => committed.endedAt));
   const room = await hostInRoom("game-1");
   try {
     const { status, body } = await post("/games/game-1/end");
@@ -323,9 +322,7 @@ test("a late end of a game another end completed, whose first try fails and ever
   prisma.$transaction
     .mockImplementationOnce(async () => { throw new Error("Connection reset by peer"); })
     // The second try finds nothing left to end, and the game ended as the other end ended it
-    .mockImplementation(async (end) => end({
-      game: { updateMany: async () => ({ count: 0 }), findUnique: async () => ({ endedAt: new Date("2026-11-29T09:30:00Z") }) },
-    }));
+    .mockImplementation(secondTryFindsEnded(() => new Date("2026-11-29T09:30:00Z")));
   prisma.game.findUnique.mockImplementation(async () => { throw new Error("Connection refused (late end)"); });
   const room = await hostInRoom("game-1");
   try {
@@ -368,9 +365,7 @@ test.each([
 test("a late end of a game another end completed, whose first try fails and every read after, is answered with the game completed", async () => {
   prisma.$transaction
     .mockImplementationOnce(async () => { throw new Error("Connection reset by peer"); })
-    .mockImplementation(async (end) => end({
-      game: { updateMany: async () => ({ count: 0 }), findUnique: async () => ({ endedAt: new Date("2026-11-29T09:30:00Z") }) },
-    }));
+    .mockImplementation(secondTryFindsEnded(() => new Date("2026-11-29T09:30:00Z")));
   prisma.game.findUnique.mockImplementation(async () => { throw new Error("Connection refused (late end)"); });
 
   expect(await gameService.endGameOnce("game-1", "ALL_OPTED_OUT")).toEqual({

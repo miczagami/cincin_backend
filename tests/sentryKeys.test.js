@@ -66,6 +66,25 @@ test.each([
   expectGone(text, [number]);
 });
 
+// A timestamp is no word of a key: after a key with no separator it is the value, whole, and after
+// any other word it stays
+test.each(["Report", "Session", "label", "owner", "contact", "address", "password", "[email]"])(
+  "scrubbing removes a timestamp after %s whole", (key) => {
+    expect(scrub(`${key} 2026-11-29T10:00:00.000Z failed`)).toBe(`${key} [Filtered]`);
+  });
+
+test.each([
+  "Game 2026-11-29T10:00:00.000Z ended", "Game started 2026-11-29 10:00:00 and ended",
+])("scrubbing keeps a timestamp after a word that is no key: %s", (text) => {
+  expect(scrub(text)).toBe(text);
+});
+
+test.each([
+  "address 2026-11-29 10:00:00 x", "Report 10:00:00 failed",
+])("scrubbing a time after a key again leaves it as scrubbing it once did: %s", (text) => {
+  expectGone(text, ["00:00"]);
+});
+
 test("scrubbing reads a number after a name's key as its index", () => {
   expect(scrub("Guest name 2: Jane Citizen")).toBe("Guest name 2: [Filtered]");
 });

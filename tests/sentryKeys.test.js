@@ -278,6 +278,7 @@ test.each([
   ["a password for a date in brackets, before a colon", "password for (1990-05-14): hunter2", ["hunter2"]],
   ["a password for a quoted customer, before an equals sign", "password for 'cus_abcdefgh123' = hunter2", ["hunter2"]],
   ["a password for a card in spaced brackets, before a colon", "password for ( 4242 4242 4242 4242 ): hunter2", ["hunter2"]],
+  ["a password for a date in spaced brackets, before a colon", "password for ( 1990-05-14 ): hunter2", ["hunter2"]],
   ["a password for a date in brackets, before a URL-encoded colon", "password for (1990-05-14)%3A hunter2", ["hunter2"]],
   ["a password for a date in brackets, before a URL-encoded equals sign", "password for (1990-05-14)%3D hunter2", ["hunter2"]],
   ["a value under an email in angle brackets in a key's brackets", "password[<jane@example.com>]: x", ["x"]],
@@ -290,6 +291,8 @@ test.each([
   ["a password after a quoted email in angle brackets, after a label", 'Failed login: <"jane@example.com"> is hunter2', ["hunter2"]],
   ["a name after a quoted IBAN in brackets, after a plain word", 'Error ("DE89370400440532013000"): Jane Citizen', ["Jane", "Citizen"]],
   ["a name after a quoted phone number in square brackets, before an arrow", '["+61412345678"] -> Jane Citizen', ["Jane", "Citizen"]],
+  ["a password after an email in spaced brackets", "( jane@example.com ): hunter2", ["hunter2"]],
+  ["a password after an email in double brackets", "((jane@example.com)): hunter2", ["hunter2"]],
   // a marker that is a key alone, after a word that isn't one
   ["a name after a Stripe key, after a plain word", "Stripe sk_live_abcdefghij123456: No such customer for Jane Citizen", ["Jane", "Citizen"]],
   ["a password after a Stripe key, after a plain word", "Charge sk_live_abcdefghij123456 = hunter2", ["hunter2"]],

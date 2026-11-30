@@ -783,8 +783,10 @@ function scrubText(original) {
     }
     const valueAt = span.at;
     // A quoted value that ends in its quote keeps the closing quote ('password: "[Filtered]"'), an
-    // empty one too ('password: ""'); no quote ends in its own start, so it is never the opening one
-    const closing = openingQuote && text.startsWith(openingQuote, end - openingQuote.length) ? openingQuote : "";
+    // empty one too ('password: ""'); no quote ends in its own start, so it is never the opening one.
+    // A value that starts among the key's words takes the opening quote with it, and so the closing
+    // one too ('api key refresh: "x"' is "api key [Filtered]")
+    const closing = openingQuote && valueAt >= keyEnd && text.startsWith(openingQuote, end - openingQuote.length) ? openingQuote : "";
     out += text.slice(kept, valueAt) + FILTERED + closing;
     kept = end;
     KEY_IN_TEXT.lastIndex = kept;

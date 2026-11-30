@@ -375,6 +375,20 @@ test.each([
   expect(scrub(scrubbed)).toBe(scrubbed);
 });
 
+// A value that starts among its key's words, before the quote after the separator, goes with that
+// quote, so a text scrubbed again reads as once
+test.each([
+  ['api key refresh: "x"', "api key [Filtered]"],
+  ['password hunter2: "x"', "password [Filtered]"],
+  ['pin 1234: "wrong"', "pin [Filtered]"],
+  ['token expired for user: "x"', "token expired [Filtered]"],
+  ["token expired: 'hunter2'", "token expired: '[Filtered]'"],
+  ['password expired = "hunter2"', 'password expired = "[Filtered]"'],
+])("scrubbing %s keeps no closing quote of a value that starts in its key", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
 // A value filtered after a key with no separator reads the same scrubbed again
 test.each(["secret key1 +61 412 345 678", "otp code 1990-05-14", "pin 4242 4242 4242 4242"])("scrubbing %s again leaves it as once", (text) => {
   const once = scrub(text);

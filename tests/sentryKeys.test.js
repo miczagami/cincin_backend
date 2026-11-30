@@ -269,6 +269,9 @@ test.each([
   ["a password for an email in brackets, before a colon", "password for (jane@example.com): hunter2", ["hunter2"]],
   ["a password for an email in angle brackets, before a colon", "password for <jane@example.com>: hunter2", ["hunter2"]],
   ["a password for an email in brackets, before an equals sign", "password for (jane@example.com) = hunter2", ["hunter2"]],
+  ["a password for a date in angle brackets, before an arrow", "password for <1990-05-14> => hunter2", ["hunter2"]],
+  ["a password for a date in brackets, before a thin arrow", "password for (1990-05-14) -> hunter2", ["hunter2"]],
+  ["a password for a customer in square brackets, before a fullwidth colon", "password for [cus_abcdefgh123]\uff1a hunter2", ["hunter2"]],
   ["a name after an email in angle brackets, before a colon", "Mail to <jane@example.com>: Jane Citizen", ["Jane", "Citizen"]],
   ["a password after an email in angle brackets", "<jane@example.com> is hunter2", ["hunter2"]],
   ["a password after an email in square brackets", "[jane@example.com] is hunter2", ["hunter2"]],
@@ -424,6 +427,22 @@ test.each([
   ["token expired: 'hunter2'", "token expired: '[Filtered]'"],
   ['password expired = "hunter2"', 'password expired = "[Filtered]"'],
 ])("scrubbing %s keeps no closing quote of a value that starts in its key", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
+// A value that starts at a number among its key's words, quoted after the separator, goes with its
+// quotes, however they are written (backend QA round 16)
+test.each([
+  ['pin 1234: "5678"', "pin [Filtered]"],
+  ['password 2: "hunter2"', "password [Filtered]"],
+  ['card 4242: "4242424242424242"', "card [Filtered]"],
+  ['secret key 123:"', "secret key [Filtered]"],
+  ['token abc123:"', "token [Filtered]"],
+  ["pin 1234:'", "pin [Filtered]"],
+  ["pin 1234: &quot;5678&quot;", "pin [Filtered]"],
+  ["pin 1234=%225678%22", "pin [Filtered]"],
+])("scrubbing %s leaves no closing quote, and scrubbed again reads as once", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);
 });

@@ -229,6 +229,11 @@ const QUOTED_LINES = 16;
 // (phoneAcross). The run is read a fixed way either side of the shape.
 const HEX_ID = /^(?=[0-9a-f]*[a-f])[0-9a-f]{16,}$/;
 const CUID = /^c[l-p][a-z0-9]{23}$/;
+// Where a cuid's time ends: its "c" and 8 characters. A shape is in a cuid only when it starts in
+// the cuid's time or after a digit: after more letters than that the run is a word
+// ("contactnumber447911123456"), whose shape is read.
+const CUID_TIME_END = 9;
+const isCuid = (run, before) => CUID.test(run) && (before.length <= CUID_TIME_END || /\d/.test(before));
 const RUN_READ = 64;
 const IS_ALNUM = /[A-Za-z0-9]/;
 // `match`, at `at` in `text`, with the letters and digits either side of it: the run it is in, when
@@ -255,8 +260,8 @@ function phoneAcross(text, from, to) {
   return crossing(Math.max(0, from - ACROSS), from, from) || crossing(Math.max(from, to - ACROSS), to, to);
 }
 const inIdRun = (match, at, text) => {
-  const { run, from, to } = runAround(match, at, text);
-  return (HEX_ID.test(run) || CUID.test(run)) && !phoneAcross(text, from, to);
+  const { run, before, from, to } = runAround(match, at, text);
+  return (HEX_ID.test(run) || isCuid(run, before)) && !phoneAcross(text, from, to);
 };
 // An IBAN is read in a run of hex digits among digits alone ("4242de89370400440532013000") or other
 // IBANs, as its check digits tell it from them (ibanOrNot), but not with any other hex letter before

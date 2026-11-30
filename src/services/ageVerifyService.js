@@ -272,9 +272,9 @@ const onfidoProvider = {
     // "reports") is read as a key whose value the scrubber filters: the body comes last, under a
     // key of its own
     if (!res.ok) {
-      const body = await res.text();
+      const responseText = await res.text();
       throw withReportDetail(new AppError("Age verification is unavailable right now", 502),
-        `Onfido ${res.status} (${method} ${path}) ${res.statusText}\nresponse: ${body}`);
+        `Onfido ${res.status} (${method} ${path}) ${res.statusText}\nresponse: ${responseText}`);
     }
     return res.json();
   },

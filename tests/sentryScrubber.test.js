@@ -964,6 +964,8 @@ test.each([
   ["many markers in brackets, each before a colon and no key", (n) => "([date]) : ".repeat(n / 11)],
   ["many quoted markers, each before a parting word", (n) => '"[email]" IS '.repeat(n / 13)],
   ["many URLs' passwords with a / and no @", (n) => "x://u:a/".repeat(n / 8)],
+  ["many URLs' passwords with a ? or a # and no @", (n) => "x://u:a?b#".repeat(n / 10)],
+  ["a URL's password with a long run of ? and #, and no @", (n) => "x://u:" + "?#".repeat(n / 2)],
   ["many keys, each with a shape before a parting word", (n) => "password for a@b.co is ".repeat(n / 23)],
   ["many keys, each with a quoted marker before a parting word", (n) => 'password "[email]" is '.repeat(n / 22)],
   ["many phone numbers' markers before a parting word", (n) => "2[phone] is ".repeat(n / 12)],

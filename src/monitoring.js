@@ -759,7 +759,8 @@ function scrubText(original) {
   KEY_IN_TEXT.lastIndex = 0;
   for (let key = KEY_IN_TEXT.exec(text); key; key = KEY_IN_TEXT.exec(text)) {
     const [match, , quotedKey, quotedIndex, keyInBrackets, bareKey, bareIndex, openingQuote, noSeparator] = key;
-    const marker = MARKER_BEFORE_SEPARATOR.exec(match)?.[0] ?? "";
+    const markerRead = MARKER_BEFORE_SEPARATOR.exec(match);
+    const marker = markerRead?.[0] ?? "";
     const written = keysWritten(quotedKey ?? keyInBrackets ?? bareKey, `${parentPath(text, key.index)}${quotedIndex ?? bareIndex ?? ""}${marker}`);
     // A key in brackets is one only with a separator or a number after it, so a marker ("[token] ...")
     // isn't one
@@ -775,9 +776,12 @@ function scrubText(original) {
       address: written.keys.some((k) => normaliseKey(k).includes("address")),
     });
     if (!span || end === span.at) {
-      // A key with no separator and a word after it may have run on into words that start another
-      // key: try from its next word. One with a number after it is not sensitive ("status code 500").
-      if (noSeparator !== undefined && !startsNumber(text, key.index + match.length)) KEY_IN_TEXT.lastIndex = key.index + 1;
+      // A key that read past a shape's marker, and has no value, leaves the marker to be read as a key
+      // of its own ("Stripe [stripe key]: ...", "Mail to '[stripe key]': ..."). A key with no separator
+      // and a word after it may have run on into words that start another key: try from its next
+      // word. One with a number after it is not sensitive ("status code 500").
+      if (markerRead?.index > 0) KEY_IN_TEXT.lastIndex = key.index + markerRead.index;
+      else if (noSeparator !== undefined && !startsNumber(text, key.index + match.length)) KEY_IN_TEXT.lastIndex = key.index + 1;
       continue;
     }
     const valueAt = span.at;

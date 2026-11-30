@@ -283,11 +283,13 @@ const UUID = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-
 const UUID_LENGTH = 36;
 const outsideUuidsAnd = (inId) => (marker, shape) => {
   const mark = (match) => (typeof marker === "function" ? marker(match) : marker);
-  const whole = shape && new RegExp(String.raw`(?:${shape.source})$`, `${shape.flags.replace("g", "")}y`);
+  // The shape read from the part's start within it: as the part starts a match and ends at a digit,
+  // a shape found there reads it whole
+  const shapeAt = shape && new RegExp(shape.source, `${shape.flags.replace("g", "")}y`);
   const isWhole = (before, at, text) => {
-    if (!whole) return true;
-    whole.lastIndex = at;
-    return whole.test(text.slice(0, at + before.length));
+    if (!shapeAt) return true;
+    shapeAt.lastIndex = at;
+    return shapeAt.test(text.slice(0, at + before.length));
   };
   return (match, ...rest) => {
     const [at, text] = rest.slice(-2);
@@ -351,9 +353,9 @@ const EMAIL = new RegExp(String.raw`(?<![A-Za-z0-9._%+-])${ADDRESS_LOCAL}(?:@|%4
 const URL_USER = String.raw`(?<=:\/\/)[^\s/@:]*:`;
 const FAR_SIGN = String.raw`(?:(?!:\/\/)[^\s@"])`;
 // No password is read across a double quote, which ends a link in compact JSON (an "@" in a later
-// field is no link's), nor is a host
-const PASSWORD_BEFORE_HOST_END = String.raw`[^\s"]{1,256}?(?=@[^\s/@"]*(?:[\s/"]|$))`;
-const PASSWORD_BEFORE_QUERY = String.raw`[^\s?#"]{1,256}?(?=@[^\s/@"]*(?:[\s/?#"]|$))`;
+// field is no link's)
+const PASSWORD_BEFORE_HOST_END = String.raw`[^\s"]{1,256}?(?=@[^\s/@]*(?:[\s/]|$))`;
+const PASSWORD_BEFORE_QUERY = String.raw`[^\s?#"]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$))`;
 const PASSWORD_IN_JSON = String.raw`${FAR_SIGN}+(?=@[^\s/@"]*")`;
 const PASSWORD_TO_AN_AT = String.raw`${FAR_SIGN}+(?=@)`;
 // A quote: ", ' or `, or one escaped with a backslash, as JSON inside a string writes it, or by HTML
@@ -399,8 +401,8 @@ const TEXT_PATTERNS = [
   // A Slack webhook's path, which posts to its channel
   { pattern: /(hooks\.slack\.com\/services\/)[\w/-]+/gi, replacement: `$1${MARKERS.token}` },
   // The user and password in a URL ("postgresql://cincin:s3cret@db"), before the host: up to the "@"
-  // that has no other between it and the end of the host (a space, a "/", a double quote or the end),
-  // and never across a double quote, as a password
+  // that has no other between it and the end of the host (a space, a "/" or the end), and never
+  // across a double quote, as a password
   // can hold an "@", a "/", a "?" or a "#" ("p@ss/w0rd", "p@ss?w0rd"), and at most so far. An address
   // in the query after a path ("/x?owner=ops@example.com") is no host; one straight after the host
   // ("@redis?client=ops@example.com") is read as it, and the host goes with the password. With no

@@ -361,8 +361,8 @@ const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // A link's password and host: its password runs to the last "@" in its run, or to the last address
 // in it, gone by its shape ("u:s3cret@db.example.com" is "u:[email]"), whatever it holds before it
 // ("p@ss/w0rd", "1234#hunter2/x", 'hun"ter2'), as a password can hold any sign. Its run ends at a
-// space, at a double quote that closes a string (a ",", ":", "}" or "]" after it, or the end of
-// its line), as in compact JSON, and at a second link's "://", so each link is read on its own. A
+// space, at a double quote that closes a string (a ",", ":", "}" or "]" after it), as in compact
+// JSON, and at a second link's "://", so each link is read on its own. A
 // password with no "@" before its run ends runs on to a raw "@" up to 256 characters on instead,
 // across a closing quote or a "://" ('hun",ter2@db', "pa://ss@db"), or to an address there not
 // opened by a double quote, as one in a string of its own is, or by a "/", as a second link's user is
@@ -371,7 +371,7 @@ const QUOTE = String.raw`(?:\\?["'\`]|&quot;|&#34;|&#x22;|\\u0022|%22)`;
 // its port too (the accepted over-filter): a name whose last part holds a letter ("db",
 // "db.example.com"), or an IPv4 or IPv6 address. What is after it, a path, a query or a shape glued on
 // ("@db.0412 345 678"), is read as any text is, its keys' values filtered by the keys.
-const CLOSING_QUOTE = String.raw`"(?=[ \t]*(?:[,:}\]\r\n]|$))`;
+const CLOSING_QUOTE = String.raw`"(?=[,:}\]])`;
 // A link's user and its ":" (see TEXT_PATTERNS), straight after its "://": a bracket in it too
 // ("admin[1]:"), and a double quote, but for one that closes a string, which ends it as in compact
 // JSON, unless its ":" is next ('"admin":'), and no "://" after it, where a second link starts (but

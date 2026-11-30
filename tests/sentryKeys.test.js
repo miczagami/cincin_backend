@@ -286,14 +286,32 @@ test.each([
   ["a password for a card in spaced brackets, before a colon", "password for ( 4242 4242 4242 4242 ): hunter2", ["hunter2"]],
   ["a password for a date in spaced brackets, before a colon", "password for ( 1990-05-14 ): hunter2", ["hunter2"]],
   ["a password for a card in brackets spaced twice, before a colon", "password for (  4242 4242 4242 4242  ): hunter2", ["hunter2"]],
+  // a marker alone before a parting word, after a word that is a key only on its own
+  ["a password after a date, after mail to, before a parting word", "Mail to 1990-05-14 is hunter2", ["hunter2"]],
+  ["a name after a customer, after from, before a parting word", "Refund from cus_abcdefgh123 was Jane Citizen", ["Jane", "Citizen"]],
+  ["a name after a customer, after from glued on to a number, before a parting word", "Refund 2from cus_abcdefgh123 was Jane Citizen", ["Jane", "Citizen"]],
+  // a marker with no key before it, spaced twice or more in its brackets, spaced in quotes, or in
+  // brackets in quotes
+  ["a password after a date in brackets spaced twice, before a colon", "(  1990-05-14  ): hunter2", ["hunter2"]],
+  ["a name after a date in brackets spaced four times, before a parting word", "(    1990-05-14    ) is Jane Citizen", ["Jane", "Citizen"]],
+  ["a password after an email's marker in brackets in quotes, before a colon", '"([email])": hunter2', ["hunter2"]],
+  ["a name after a date's marker spaced in quotes, before a colon", '" [date] ": Jane Citizen', ["Jane", "Citizen"]],
+  ["a password after a Stripe key in angle brackets in backticks, spaced, before a parting word", "`< sk_live_abcdefghij123456 >` is hunter2", ["hunter2"]],
+  ["a password after a date in spaced double brackets in quotes, before a colon", '"(( 1990-05-14 ))": hunter2', ["hunter2"]],
   ["a password for an email in brackets spaced by a tab and a space, before a colon", "password for (\t jane@example.com \t): hunter2", ["hunter2"]],
   ["a password for a date in brackets, before a URL-encoded colon", "password for (1990-05-14)%3A hunter2", ["hunter2"]],
   ["a password for a date in brackets, before a URL-encoded equals sign", "password for (1990-05-14)%3D hunter2", ["hunter2"]],
   ["a value under an email in angle brackets in a key's brackets", "password[<jane@example.com>]: x", ["x"]],
   ["a password under a date in a key's brackets", "password[1990-05-14]: hunter2", ["hunter2"]],
+  ["a password under a phone number spaced in a key's brackets, with no separator", "password[ +61412345678 ] hunter2", ["hunter2"]],
+  ["a password under an email's marker spaced in a key's brackets, before what happened", "password[ [email] ] expired: hunter2", ["hunter2"]],
   ["a password under an email in double brackets in a key's brackets", "password[((jane@example.com))]: hunter2", ["hunter2"]],
   ["a password under a date in brackets in angle brackets in a key's brackets", "password[<(1990-05-14)>] = hunter2", ["hunter2"]],
   ["a password under a card in brackets in quotes in a key's brackets", 'password["(4242 4242 4242 4242)"]: hunter2', ["hunter2"]],
+  // spaced between its brackets, each from the next
+  ["a password under a card in spaced double brackets in a key's brackets", "password[( (4242 4242 4242 4242) )]: hunter2", ["hunter2"]],
+  ["a password under a date in spaced brackets in spaced angle brackets in a key's brackets", "pin[< ( 1990-05-14 ) >] = hunter2", ["hunter2"]],
+  ["a password under an email in spaced triple brackets in a key's brackets, before a parting word", "password[((( jane@example.com )))] is hunter2", ["hunter2"]],
   ["a password under a customer in a key's brackets, before a parting word", "password[cus_abcdefgh123] is hunter2", ["hunter2"]],
   // a quoted shape in brackets, with no key before it or a plain word
   ["a name after a quoted email in angle brackets", '<"jane@example.com"> is Jane Citizen', ["Jane", "Citizen"]],
@@ -329,6 +347,19 @@ test.each([
   ["a password after a private key's marker in a key's brackets, before a bar", "user[[private key]] | hunter2", ["hunter2"]],
 ])("scrubbing removes the value of %s, with a shape or a marker before a parting word or a separator", (_kind, text, parts) => {
   expectGone(text, parts);
+});
+
+// A "#" or a sign URL-encoded twice parts a marker from its value on its own line only: a next line
+// that starts with one is no value of the marker's, so a text scrubbed once scrubs to itself
+test.each([
+  ["pin 1234\n#2 retried", "pin [Filtered]\n#2 retried"],
+  ["pin 1234\r\n# notes follow", "pin [Filtered]\r\n# notes follow"],
+  ["pin 1234\n\n#1234 issue", "pin [Filtered]\n\n#1234 issue"],
+  ["pin 1234 \n%253A next", "pin [Filtered]\n%253A next"],
+  ["[Filtered]\n#3", "[Filtered]\n#3"],
+])("scrubbing leaves a next line that starts with a # or an encoded sign: %j", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
 });
 
 // A code written straight on to its key, or before the words that say what it is

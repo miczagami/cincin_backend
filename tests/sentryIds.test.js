@@ -181,8 +181,19 @@ test.each([
   ["an IBAN in lower case longer than its country's, with right check digits", "de543704004405320130001"],
   ["a UUID's groups of digits", "3af51700-0412-4123-8123-ab12cd34ef56"],
   ["a UUID's last group of digits", "3af51700-ab12-4c34-8d56-041234567890"],
+  ["a hash ending in a phone number's digits, before a UUID", "Hash deadbeefdeadbeef0412345678 3af51700-0412-4123-8123-ab12cd34ef56"],
 ])("scrubbing keeps %s", (_kind, text) => {
   expect(scrub(text)).toBe(text);
+});
+
+// A phone number before a UUID goes, though its last group could run into the UUID's first; the
+// UUID after its marker is then read as the number's value, as any number after it is
+test.each([
+  ["SMS to 0412345678 3af51700-0412-4123-8123-ab12cd34ef56", "SMS to [phone] [Filtered]"],
+  ["SMS to +61 412 345 678 8c433548-0412-4123-8123-ab12cd34ef56", "SMS to [phone] [Filtered]"],
+])("scrubbing removes a phone number before a UUID: %s", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
 });
 
 // Only the event's own Sentry fields are kept: the same names deeper in, in the extra data, a

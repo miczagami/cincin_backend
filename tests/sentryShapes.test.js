@@ -87,6 +87,19 @@ test.each([
   expect(scrub(scrubbed)).toBe(scrubbed);
 });
 
+// QA round 19: a second link joined on to a first after a sign goes with the first's run, in one pass
+test.each([
+  ["postgresql://u:pa?ss@db.example.com,postgresql://v:s3cret@db2.example.com", "postgresql://[Filtered]"],
+  ["redirect https://u:pw@app.example.com?next=jane@example.com&cb=https://v:x@cb.example.com", "redirect https://[Filtered]"],
+  ["GET http://127.0.0.1:4194/a/jane@example.com,http://u:pw@db failed", "GET http://[Filtered] failed"],
+  ["dsn=postgres://u:pa?ss@db.example.com;postgres://v:pw@db2/x", "dsn=postgres://[Filtered]"],
+  ["dsn=postgresql://u:p#ss@db.example.com|http://v:pw@db", "dsn=postgresql://[Filtered]"],
+  ["sources=postgres://u:2024/a@db1.internal,postgres://v:2025/b@db2.internal", "sources=postgres://[Filtered]"],
+])("scrubbing removes a link's credentials and another link joined on to it, once for all: %j", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
 // An address glued on to a host after any sign goes whole, its domain too
 test.each([",", "(", ";", ":", "!", "*", "'", "~", "$", "|", "+", "%3F", "?a=1;"])("scrubbing removes the credentials and an address after a host and a %j", (sign) => {
   const scrubbed = scrub(`GET http://u:pw@127.0.0.1:4194${sign}jane@mail-x.org failed`);

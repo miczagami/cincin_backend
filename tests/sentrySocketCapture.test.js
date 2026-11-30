@@ -353,6 +353,28 @@ test("a fault reading the game the host's end committed tells the host and the r
   });
 });
 
+// A read that fails once after the end committed is tried again, so the game's palate stats are
+// recorded and its room told the results, and nothing is reported
+test("a read of the game the host's end committed that fails once is tried again, and the palate stats recorded", async () => {
+  const game = {
+    id: "game-1", hostId: USER.id, status: "IN_PROGRESS",
+    bottle: { category: "WINE", tastingNotes: [] }, players: [PLAYER], guestPlayers: [],
+  };
+  prisma.game.findUnique
+    .mockResolvedValueOnce(game) // the host's end checks the game
+    .mockRejectedValueOnce(new Error("Connection reset after the end")) // the end commits, and its read fails
+    .mockResolvedValue({ ...game, status: "COMPLETED" });
+  prisma.$transaction.mockResolvedValue(1);
+  const ends = joinRoomAndRecordEnds("game-1");
+
+  const ack = await emit("game:end", { gameId: "game-1" });
+
+  expect(ack).toEqual({ success: true, ended: true });
+  expect(palateProfileService.recordGameResults).toHaveBeenCalledTimes(1);
+  expect(ends).toEqual([expect.objectContaining({ gameId: "game-1", reason: "HOST_ENDED", results: expect.anything() })]);
+  expect(await sentry.events()).toEqual([]);
+});
+
 test("a fault recording palate stats after the game has ended is reported, and the host is told the game ended", async () => {
   prisma.game.findUnique.mockResolvedValue({
     id: "game-1", hostId: USER.id, status: "IN_PROGRESS",

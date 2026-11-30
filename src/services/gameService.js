@@ -1146,12 +1146,17 @@ async function runEnd(gameId, reason, { userId }) {
 
   // Once this end has committed (a try ended the game, or one was tried again and the game has
   // completed: the first committed, and its answer was lost), the game has ended whatever goes wrong
-  // after: a fault reading the game it ended is reported, not passed on, and the end is answered with
-  // the game as it ended, unread (`unread`), so its room is told with no results
+  // after. A read that fails is tried once more, as a dropped connection usually clears, so the
+  // ended game's palate stats are recorded; a second fault is reported, not passed on, and the end is answered with the game as
+  // it ended, unread (`unread`), so its room is told with no results, and no palate stats recorded
   let unread = false;
+  const committed = transitioned > 0 || triedAgain;
   const game = await findEndedGame(gameId).catch((err) => {
-    if (!transitioned && !triedAgain) throw err;
-    console.error(`[Game] ended game ${gameId} not read: ${err.message}`);
+    console.warn(`[Game] reading ended game ${gameId} failed, trying again: ${err.message}`);
+    return findEndedGame(gameId);
+  }).catch((err) => {
+    if (!committed) throw err;
+    console.error(`[Game] ended game ${gameId} not read, palate stats not recorded: ${err.message}`);
     reportError(taggedWithEnd(err, reason), { userId });
     unread = true;
     return { id: gameId, ...completed };

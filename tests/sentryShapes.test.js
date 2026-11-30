@@ -237,14 +237,19 @@ test.each([
   expect(scrub(scrubbed)).toBe(scrubbed);
 });
 
-// and on to the end of its line, as what it crossed can be a later field or link holding a key and
-// its value, not its host (review round 21)
+// and on to the end of the text, as what it crossed can be a later field or link holding a key, its
+// value on a later line (review rounds 21 and 22)
 test.each([
   ['{"url":"http://localhost:3000","password":"p@ss word2"}', '{"url":"http://[Filtered]'],
   ['{"url":"https://api.example.com:443/v1","user":{"name":"@jc Jane Citizen"}}', '{"url":"https://[Filtered]'],
   ['{"url":"http://localhost:3000","token":"a@b abcdef123456"}', '{"url":"http://[Filtered]'],
   ["GET http://h:8080/cb?r=https://x.com/?password=p@ss hunter2 failed", "GET http://[Filtered]"],
-  ['{"url":"http://localhost:3000","password":"p@ss word2"}\nnext line', '{"url":"http://[Filtered]\nnext line'],
+  ['{"url":"http://localhost:3000","password":"p@ss word2"}\nnext line', '{"url":"http://[Filtered]'],
+  ["GET http://h:8080/cb?r=https://x.com/@jc password:\nhunter2", "GET http://[Filtered]"],
+  ['{"url":"http://localhost:3000","to":"@jc","password":\n"hunter2"}', '{"url":"http://[Filtered]'],
+  ["GET http://h:8080/cb?r=https://x.com/@jc password=\n\nhunter2", "GET http://[Filtered]"],
+  ["GET http://h:8080/cb?r=https://x.com/@jc name Jane\nCitizen", "GET http://[Filtered]"],
+  ["GET http://h:8080/cb?r=https://x.com/@jc password:\r\nhunter2", "GET http://[Filtered]"],
   // to an address with a name glued on to it too, as a final period or a dashed name
   ['postgres://u:hun",ter2@db.example.com. failed', "postgres://[Filtered]"],
   ['postgres://u:hun",ter2@db.example.com-replica:5432/app', "postgres://[Filtered]"],
@@ -258,7 +263,7 @@ test.each([
   ['DATABASE_URL=postgresql://cincin:9bzfx":S1ZcGN7M"eLIE@db.example.com:5432/cincin', "DATABASE_URL=postgresql://[Filtered]"],
   ['DATABASE_URL=postgresql://cincin:DG9rT{f`k*&<[k",3["2@db.example.com:5432/cincin', "DATABASE_URL=postgresql://[Filtered]"],
   ['DATABASE_URL=postgresql://cincin:""}0t(6P_>qw`:"rqroP@db.example.com:5432/cincin', "DATABASE_URL=postgresql://[Filtered]"],
-])("scrubbing filters the rest of the line after a link's password read across a closing quote or a \"://\": %j", (text, scrubbed) => {
+])("scrubbing filters the rest of the text after a link's password read across a closing quote or a \"://\": %j", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);
 });

@@ -388,7 +388,7 @@ const URL_USER = String.raw`(?<=:\/\/)(?:(?!${CLOSING_QUOTE})[^\s/@:])*(?<!${mar
 const WORD_USER = String.raw`(?<=:\/\/)(?:(?!${CLOSING_QUOTE}|${markerPattern(...Object.keys(MARKERS))})[^\s/@:])*"?:`;
 const PASSWORD_CHAR = String.raw`(?:(?!:\/\/|${CLOSING_QUOTE})\S)`;
 const HOST = String.raw`(?:\d{1,3}(?:\.\d{1,3}){3}|\[[\dA-Fa-f:.]*\]|[\w.-]*[A-Za-z][\w-]*)?(?::\d+)?`;
-const PASSWORD_TO_AN_AT = String.raw`\S{1,256}(?:@|(?<!(?:":|,|[:,[{][[{])")${markerPattern("email")})[^\r\n]*`;
+const PASSWORD_TO_AN_AT = String.raw`\S{1,256}(?:@|(?<!(?:":|,|[:,[{][[{])")${markerPattern("email")})[\s\S]*`;
 const URL_CREDENTIALS = new RegExp(String.raw`(?:${URL_USER}(?:${PASSWORD_CHAR}*(?:@|${markerPattern("email")})|${PASSWORD_TO_AN_AT})` +
   String.raw`|${WORD_USER}${PASSWORD_TO_AN_AT})${HOST}`, "g");
 // What a link's credentials and host become (URL_CREDENTIALS's replacement): a host that is a

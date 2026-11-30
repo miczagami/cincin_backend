@@ -191,7 +191,15 @@ function ibanChecks(characters) {
   }
   return remainder === 1;
 }
-const ibanOrNot = (match) => (/^[A-Z]{2}/.test(match) || ibanChecks(match.replace(/[ -]/g, "")) ? MARKERS.iban : match);
+// A run that only starts like one can hold one after its start, glued to a letter too (IBAN_START),
+// read as the IBANs in groups are (IBAN_IN_GROUPS): "to61412345678de89370400440532013000"
+const IBAN_START = /[A-Za-z]{2}\d{2}/g;
+function ibanOrNot(match) {
+  if (/^[A-Z]{2}/.test(match) || ibanChecks(match.replace(/[ -]/g, ""))) return MARKERS.iban;
+  IBAN_START.lastIndex = 1;
+  const next = IBAN_START.exec(match);
+  return next ? match.slice(0, next.index) + match.slice(next.index).replace(IBAN_IN_GROUPS, ibanOrNot) : match;
+}
 
 // Between a phone number's digits: one or two spaces (no-break, thin and figure spaces too), dots or
 // dashes
@@ -215,9 +223,12 @@ const QUOTED_LINES = 16;
 // A shape glued on to letters or digits is one ("phone0412345678", "0412345678x5555...", "B0412345678"),
 // but not inside a run of letters and digits that is an ID (inIdRun): 16 hex digits or more, with a
 // letter among them (an event, trace or span ID, a hash: "5150b1070412345678abcdef0123"), or a cuid
-// ("cmxzml7471078134r6vx46ghv"). The run is read a fixed way either side of the shape.
+// ("cmxzml7471078134r6vx46ghv"): Prisma's, "c", a time in base 36 that starts with "l" to "p" (2022
+// to 2034), 25 characters in all, so a word that starts with "c" is none
+// ("contactphone0412345678"), and with no phone number in groups running across its ends
+// (phoneAcross). The run is read a fixed way either side of the shape.
 const HEX_ID = /^(?=[0-9a-f]*[a-f])[0-9a-f]{16,}$/;
-const CUID = /^c[a-z0-9]{20,31}$/;
+const CUID = /^c[l-p][a-z0-9]{23}$/;
 const RUN_READ = 64;
 const IS_ALNUM = /[A-Za-z0-9]/;
 // `match`, at `at` in `text`, with the letters and digits either side of it: the run it is in, when
@@ -227,19 +238,33 @@ function runAround(match, at, text) {
   while (from > 0 && at - from < RUN_READ && IS_ALNUM.test(text[from - 1])) from -= 1;
   let to = at + match.length;
   while (to < text.length && to - at - match.length < RUN_READ && IS_ALNUM.test(text[to])) to += 1;
-  return { run: text.slice(from, to), before: text.slice(from, at), after: text.slice(at + match.length, to) };
+  return { run: text.slice(from, to), before: text.slice(from, at), after: text.slice(at + match.length, to), from, to };
+}
+// A run is no ID when a phone number in groups runs into it or out of it: its digits at that end are
+// one of the number's groups ("0412345678abc202-555-0123", "202-555-0123abc0412345678"). A number
+// is read from each place a phone number's length at most before each end of the run.
+const ACROSS = 24;
+function phoneAcross(text, from, to) {
+  const crossing = (start, end, edge) => {
+    for (let at = start; at < end; at += 1) {
+      PHONE_AT.lastIndex = at;
+      if (PHONE_AT.test(text) && PHONE_AT.lastIndex > edge) return true;
+    }
+    return false;
+  };
+  return crossing(Math.max(0, from - ACROSS), from, from) || crossing(Math.max(from, to - ACROSS), to, to);
 }
 const inIdRun = (match, at, text) => {
-  const { run } = runAround(match, at, text);
-  return HEX_ID.test(run) || CUID.test(run);
+  const { run, from, to } = runAround(match, at, text);
+  return (HEX_ID.test(run) || CUID.test(run)) && !phoneAcross(text, from, to);
 };
 // An IBAN is read in a run of hex digits among digits alone ("4242de89370400440532013000") or other
 // IBANs, as its check digits tell it from them (ibanOrNot), but not with any other hex letter before
-// or after it, as in a hash
-const withHexLetters = (part) => /[a-f]/.test(part.replace(/[a-f]{2}(?=\d{2})/g, ""));
+// or after it, as in a hash (holdsHashLetter: a hex letter that starts no IBAN)
+const holdsHashLetter = (part) => /[a-f]/.test(part.replace(/[a-f]{2}(?=\d{2})/g, ""));
 const ibanInId = (match, at, text) => {
-  const { run, before, after } = runAround(match, at, text);
-  return CUID.test(run) || (HEX_ID.test(run) && (withHexLetters(before) || withHexLetters(after)));
+  const { run, before, after, from, to } = runAround(match, at, text);
+  return (CUID.test(run) || (HEX_ID.test(run) && (holdsHashLetter(before) || holdsHashLetter(after)))) && !phoneAcross(text, from, to);
 };
 // Nor inside a UUID, whose groups of hex digits are apart by dashes as a phone number's can be
 // ("3af51700-0412-4123-..."). `marker`: what a shape found anywhere else becomes, or a function of it.
@@ -259,6 +284,11 @@ const outsideIds = outsideUuidsAnd(inIdRun);
 const outsideUuidsAndIbanIds = outsideUuidsAnd(ibanInId);
 // A row Postgres failed to write and the lines after it, as many as a quote opened runs over
 const FAILED_ROW = new RegExp(String.raw`(Failing row contains )(\([^\r\n]*(?:${LINE_BREAK}[^\r\n]*){0,${QUOTED_LINES}})`, "g");
+// A line of a row, with its line break, and the line break a line ends in
+const ROW_LINE = new RegExp(String.raw`[^\r\n]*(?:${LINE_BREAK}|$)`, "g");
+const ENDS_IN_LINE_BREAK = new RegExp(`${LINE_BREAK}$`);
+// The row filtered (FAILED_ROW's match), and what follows it kept (afterRow)
+const filterRow = (_, before, row) => `${before}${FILTERED}${afterRow(row)}`;
 /**
  * What follows a row Postgres failed to write, in `row` (the row, from its "(", and the lines after):
  * the lines after the one that closes it, where the brackets it opens are all closed and that ends
@@ -267,17 +297,20 @@ const FAILED_ROW = new RegExp(String.raw`(Failing row contains )(\([^\r\n]*(?:${
  */
 function afterRow(row) {
   let depth = 0;
-  for (const line of row.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g)) {
+  for (const line of row.matchAll(ROW_LINE)) {
     for (const char of line[0]) depth += char === "(" ? 1 : char === ")" ? -1 : 0;
     if (depth <= 0 && /\)\.?\s*$/.test(line[0])) {
-      return row.slice(line.index + line[0].length - (line[0].match(/(?:\r\n?|\n)$/)?.[0].length ?? 0))
-        .replace(FAILED_ROW, (_, before, next) => `${before}${FILTERED}${afterRow(next)}`);
+      return row.slice(line.index + line[0].length - (line[0].match(ENDS_IN_LINE_BREAK)?.[0].length ?? 0))
+        .replace(FAILED_ROW, filterRow);
     }
   }
   return "";
 }
+const TAKEN_KEY = /(Key \()([^()\r\n]{1,256})(\)=)\([^\r\n]*/g;
 // Where an IBAN ends: before no letter or digit, or where another starts ("...3000de8937...")
 const IBAN_END = String.raw`(?:(?![A-Za-z0-9])|(?=[A-Za-z]{2}\d{2}))`;
+const IBAN_IN_GROUPS = new RegExp(String.raw`(?<![A-Za-z])[A-Za-z]{2}\d{2}[ -]?[A-Za-z0-9]{4}(?:[ -]?(?=[A-Za-z]{0,3}\d)[A-Za-z0-9]{4}){1,6}` +
+  String.raw`(?:[ -]?(?=[A-Za-z]{0,2}\d)[A-Za-z0-9]{1,3})?${IBAN_END}`, "g");
 const TEXT_PATTERNS = [
   // A private key or certificate, over lines, to its END line, or to the next BEGIN or the end of the
   // text if it has none: the loop stops before either, so each block is read once
@@ -286,12 +319,14 @@ const TEXT_PATTERNS = [
   // game's share token reads its results unsigned in), before any shape its characters could hold
   { pattern: /(\/(?:reset|verify|invite|token|magic|shared)[\w-]*\/)[\w-]{20,}/gi, replacement: `$1${MARKERS.token}` },
   // The row Postgres failed to write, which holds its columns' values, over lines too (failedRow)
-  { pattern: FAILED_ROW, replacement: (_, before, row) => `${before}${FILTERED}${afterRow(row)}` },
+  { pattern: FAILED_ROW, replacement: filterRow },
   // The values Postgres found taken ("Key (email)=(jane@example.com) already exists."), to the end of
-  // the line, when a column of them is a sensitive key, quoted or not ('Key ("userId", token)=(...)')
+  // the line, when a column of them is a sensitive key, quoted or not ('Key ("userId", token)=(...)'),
+  // read as the shapes the patterns after this one find in it leave it ("Key (jane@x.com)=" is
+  // "Key ([email])="), so a text scrubbed again reads it as it did
   {
-    pattern: /(Key \()([^()\r\n]{1,256})(\)=)\([^\r\n]*/g,
-    replacement: (key, open, columns, close) => (columns.split(",").some((column) => isSensitiveKey(column.replace(/"/g, "")))
+    pattern: TAKEN_KEY,
+    replacement: (key, open, columns, close) => (shaped(columns, AFTER_TAKEN_KEY).split(",").some((column) => isSensitiveKey(column.replace(/"/g, "")))
       ? `${open}${columns}${close}${FILTERED}` : key),
   },
   // A Slack webhook's path, which posts to its channel
@@ -300,8 +335,10 @@ const TEXT_PATTERNS = [
   // that has no other between it and the end of the host (a space, a "/" or the end), as a password
   // can hold an "@", a "/", a "?" or a "#" ("p@ss/w0rd", "p@ss?w0rd"), and at most so far. An address
   // in the query after a path ("/x?owner=ops@example.com") is no host; one straight after the host
-  // ("@redis?client=ops@example.com") is read as it, and the host goes with the password.
-  { pattern: /(?<=:\/\/)[^\s/@:]*:\S{1,256}?(?=@[^\s/@]*(?:[\s/]|$))/g, replacement: FILTERED },
+  // ("@redis?client=ops@example.com") is read as it, and the host goes with the password. With no
+  // such "@" within that far, the password ends at the first "@" whose host a "?", a "#", a space,
+  // a "/" or the end ends, and holds no "?" or "#" ("u:s3cret@db?ssl=1", and a long query after).
+  { pattern: /(?<=:\/\/)[^\s/@:]*:(?:\S{1,256}?(?=@[^\s/@]*(?:[\s/]|$))|[^\s?#]{1,256}?(?=@[^\s/@]*(?:[\s/?#]|$)))/g, replacement: FILTERED },
   // The lookbehind starts a match only where an address can start, so a long run of word
   // characters is read once, not once from every position in it. It reads the text as it was,
   // so an address joined on to the one before ("jane@ex.com+bob@ex.org") can't start a match of
@@ -346,12 +383,12 @@ const TEXT_PATTERNS = [
   { pattern: new RegExp(String.raw`(?<!\w)${MONTH}[ -]${ORDINAL_DAY},?[ -](?:19|20)\d{2}(?!\d)`, "gi"), replacement: MARKERS.date },
   // IBANs: two letters, two digits, then groups of four, apart by a space or a dash or not, each with
   // a digit in it but the first (a bank's code: "GB33 BUKB 2020 ..."), and a last group of one to
-  // three; in either case (ibanOrNot). Or two capitals, two digits, then 11 to 30 capitals or digits.
+  // three; in either case (ibanOrNot, which reads one inside a run that only starts like one). Or
+  // two capitals, two digits, then 11 to 30 capitals or digits.
   // Not glued on to a letter, but straight after a digit, where another shape can end
   // ("0412345678DE89...", "4242 4242 4242 4242de89..."), and not to a letter or a digit after it, but
   // for another IBAN's start (IBAN_END)
-  { pattern: new RegExp(String.raw`(?<![A-Za-z])[A-Za-z]{2}\d{2}[ -]?[A-Za-z0-9]{4}(?:[ -]?(?=[A-Za-z]{0,3}\d)[A-Za-z0-9]{4}){1,6}` +
-    String.raw`(?:[ -]?(?=[A-Za-z]{0,2}\d)[A-Za-z0-9]{1,3})?${IBAN_END}`, "g"), replacement: outsideUuidsAndIbanIds(ibanOrNot) },
+  { pattern: IBAN_IN_GROUPS, replacement: outsideUuidsAndIbanIds(ibanOrNot) },
   { pattern: new RegExp(String.raw`(?<![A-Za-z])[A-Z]{2}\d{2}[A-Z0-9]{11,30}${IBAN_END}`, "g"), replacement: outsideUuidsAndIbanIds(MARKERS.iban) },
   // Not inside a run of digits, nor straight after a phone number's group ("+61 412 345 678 4242...",
   // "(02) 9876 5432..." are a phone number's digits), so each digit starts a number at most once, but after a number of
@@ -389,6 +426,8 @@ const TEXT_PATTERNS = [
   { pattern: /(?<![A-Za-z])(otp|pin|code|cvc|cvv)\d{3,}/gi, replacement: outsideIds((code) => code.replace(/\d+$/, FILTERED)) },
   { pattern: /(?<![\w.])\d{4,8}(?=[ \t]+is[ \t]+your[ \t]+(?:[\w-]+[ \t]+){0,2}(?:code|otp|pin|passcode|password)\b)/gi, replacement: FILTERED },
 ];
+// The patterns after the one that reads the values Postgres found taken
+const AFTER_TAKEN_KEY = TEXT_PATTERNS.slice(TEXT_PATTERNS.findIndex(({ pattern }) => pattern === TAKEN_KEY) + 1);
 
 // Keys inside text: JSON, JS object literals (Prisma echoes its arguments), key=value and
 // command-line options ("--password=..."). A key is a word, which can start with a digit
@@ -478,7 +517,7 @@ const TO_LINE_END = /[^\r\n]+/y;
 // or one that closes a bracket.
 // Blank lines are passed over, after an open list too ("Jane,\n\nBob"), and go only with a line
 // after them. Each line is read once.
-const NEXT_LINE = /(?:\r\n?|\n)([^\r\n]*)/y;
+const NEXT_LINE = new RegExp(String.raw`${LINE_BREAK}([^\r\n]*)`, "y");
 const opensNext = (line) => /[,[{(\\]$/.test(line.trimEnd());
 const LIST_LINE = /^(?:\s|[-*•,]|\d{1,3}[.)]\s)/;
 // A line that starts with a key and a separator, or closes a bracket
@@ -658,6 +697,9 @@ function parentPath(text, keyAt) {
   return text.slice(from, keyAt);
 }
 
+// A marker as a key, or a key's index ("2[phone] is ..."), and a parting word after it
+const MARKER_BEFORE_PARTING_WORD = new RegExp(String.raw`(?:${markerPattern(...Object.keys(MARKERS))})[ \t]+${PARTING_WORD}`);
+
 // Emails, tokens, phone numbers and IBANs go by their shape first, so a key's value is read with
 // them gone, and a text scrubbed once is scrubbed whole ("user[]jane@ex.com=x" is "user[][email]=").
 function scrubText(original) {
@@ -671,9 +713,11 @@ function scrubText(original) {
     const [match, , quotedKey, quotedIndex, keyInBrackets, bareKey, bareIndex, openingQuote, noSeparator] = key;
     const written = keysWritten(quotedKey ?? keyInBrackets ?? bareKey, `${parentPath(text, key.index)}${quotedIndex ?? bareIndex ?? ""}`);
     // A key in brackets is one only with a separator or a number after it, so a marker ("[token] ...")
-    // isn't one
+    // isn't one, nor is a marker, or a key it is the index of, before a parting word ("[phone] is
+    // unreachable", "2[phone] is ...")
     const keyEnd = key.index + match.length + (openingQuote?.length ?? 0);
-    const keyed = keyInBrackets === undefined || noSeparator === undefined || startsNumber(text, keyEnd);
+    const keyed = (keyInBrackets === undefined || noSeparator === undefined || startsNumber(text, keyEnd)) &&
+      !MARKER_BEFORE_PARTING_WORD.test(match);
     const span = keyed && isSensitiveWritten(written) && valueSpan(text, written, {
       noSeparator: noSeparator !== undefined,
       writtenAt: key.index + match.indexOf(written.whole),
@@ -751,6 +795,8 @@ function scrubbedBeforeSplit(text) {
 // in the shape of a card's or a phone's goes under any key
 const KEY_SHAPES = TEXT_PATTERNS.filter(({ shape }) => shape === "email" || shape === "phone");
 const NUMBER_SHAPES = TEXT_PATTERNS.filter(({ shape }) => shape === "phone" || shape === "card");
+// A phone number, read where it starts (phoneAcross)
+const PHONE_AT = new RegExp(TEXT_PATTERNS.find(({ shape }) => shape === "phone").pattern.source, "y");
 const shaped = (text, shapes) => shapes.reduce((scrubbed, { pattern, replacement }) => scrubbed.replace(pattern, replacement), text);
 function scrubNumber(number) {
   if (!Number.isSafeInteger(number)) return number;

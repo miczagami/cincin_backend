@@ -119,6 +119,33 @@ test.each([
   ["a digit and letters before a phone number", "3ab0412345678", ["0412345678"]],
   ["a run longer than a cuid's around a phone number", "cx0412345678abcdefghijklmnopqrstuv", ["0412345678"]],
   ["two IBANs in lower case glued together", "de89370400440532013000de89370400440532013000", ["de89", "3704"]],
+  // A word that starts with "c", a run as long as a cuid's or not, is no cuid: a cuid is Prisma's,
+  // "c", a time and then 16 more, 25 in all
+  ["a contact word before a phone number", "SMS to contactphone0412345678 failed", ["0412345678"]],
+  ["a customer word before a phone number", "customerphone0412345678 bounced", ["0412345678"]],
+  ["a callback word before a mobile number, as long as a cuid", "callbackmobile61412345678", ["412345678"]],
+  ["a card word before a card number", "cardnumber4242424242424242 declined", ["4242"]],
+  ["a short run that starts with c around a phone number", "Game cx0412345678abcdefghi", ["0412345678"]],
+  ["a contact number word before a phone number", "contactnumber0412345678", ["0412345678"]],
+  ["a callback number word before a phone number", "callbacknumber0412345678", ["0412345678"]],
+  ["a customer word before a phone number with a country code", "customerphone61412345678", ["412345678"]],
+  ["a contact word before a phone number, a run one shorter than a cuid's", "contactphone0412345678ab", ["0412345678"]],
+  ["a contact word before a phone number, a run one longer than a cuid's", "contactmobile0412345678abc", ["0412345678"]],
+  ["a customer word before a phone number, after words", "SMS failed for customerphone0412345678", ["0412345678"]],
+  ["a contact word before a phone number, alone", "contactphone0412345678", ["0412345678"]],
+  ["a credit card word before a card number", "creditcard4242424242424242", ["4242"]],
+  ["a card word before a card number and a letter after it", "card4242424242424242x", ["4242"]],
+  ["a cell number word before a phone number with a country code", "cellnumber61412345678", ["412345678"]],
+  ["a card code word before a long run of digits", "cvc1234567890123456789", ["1234567890123456789"]],
+  // A run of hex digits is no ID when a number in groups runs out of it or into it: its digits at
+  // that end are one of the number's groups
+  ["a hex run whose end is a grouped number's first group", "0412345678abc202-555-0123", ["0412345678", "555-0123"]],
+  ["a hex run whose start is a grouped number's last group", "202-555-0123abc0412345678", ["0412345678", "555-0123"]],
+  ["a hex run whose end is a card number's first group", "0412345678abc4242 4242 4242 4242", ["0412345678", "4242 4242"]],
+  ["an IBAN in a hash that a grouped number runs into", "202-555-0123abcd4567abcd8901234567890123de89370400440532013000", ["555-0123", "de89", "3704"]],
+  // A run that only starts like an IBAN holds a real one after it, glued to a letter too
+  ["an IBAN in lower case after a run that only starts like one", "to61412345678de89370400440532013000", ["412345678", "de89", "3704"]],
+  ["an IBAN in lower case glued to a letter after a run that only starts like one", "to6141234567xde89370400440532013000", ["41234567", "de89", "3704"]],
 ])("scrubbing removes a shape with %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });
@@ -128,8 +155,10 @@ test.each([
   ["hex letters and a digit after a card number", "4242424242424242a1"],
   ["an event ID holding a phone number's digits", "Event 5150b1070412345678abcdef0123 dropped"],
   ["a cuid holding a phone number's digits", "Game cmxzml7471078134r6vx46ghv not found"],
-  ["a short cuid holding a phone number's digits", "Game cx0412345678abcdefghi not found"],
-  ["a cuid holding an IBAN's letters and digits", "Game cmx9de89370400440532013000 not found"],
+  ["a cuid holding a phone number's digits after its time", "Game cmi0412345678abcdefghijkl not found"],
+  ["a cuid from 2022 holding a phone number's digits", "Game cl0412345678abcdefghijklm not found"],
+  ["a cuid from 2034 holding a phone number's digits", "Game cp0412345678abcdefghijklm not found"],
+  ["a cuid holding an IBAN's letters and digits", "Game cm9de89370400440532013000 not found"],
   ["a hash with pairs of letters, ending in an IBAN's letters and digits", "Hash 0123abcd4567abcd8901234567890123de89370400440532013000 seen"],
   ["an event ID holding an IBAN's letters and digits", "Game 6de89370400440532013000ea213787f2f0aef not found"],
   ["a hash ending in an IBAN's letters and digits", "Hash 1282dded0176019f7a583e9cff8e9d112f4cef5540de89370400440532013000 seen"],

@@ -193,10 +193,15 @@ test.each([
   expectGone(text, parts);
 });
 
-// A number alone before a separator is no key's number: the text is scrubbed, not filtered whole
-// (what follows the phone number's marker goes, as a phone's value)
-test("scrubbing a phone number after a digit, before a parting word, keeps the words before it", () => {
-  expect(scrub("SMS failed: 2+61412345678 is unreachable (game game-42)")).toBe("SMS failed: 2[phone] is [Filtered]");
+// A number alone before a separator is no key's number: the text is scrubbed, not filtered whole.
+// A shape's marker before a parting word is no key either: it says what the number was, not what
+// the words after it are
+test.each([
+  ["a phone number after a digit", "SMS failed: 2+61412345678 is unreachable (game game-42)", "SMS failed: 2[phone] is unreachable (game game-42)"],
+  ["a phone number", "SMS to +61412345678 was dropped (game game-42)", "SMS to [phone] was dropped (game game-42)"],
+  ["an address", "Mail to jane@example.com is bouncing (game game-42)", "Mail to [email] is bouncing (game game-42)"],
+])("scrubbing %s before a parting word keeps the words around it", (_kind, text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
 });
 
 // A code written straight on to its key, or before the words that say what it is

@@ -18,6 +18,9 @@ test.each([
   ["a URL whose password holds a # and digits", "connect failed: postgresql://cincin:Abc#123@db.internal:5432", ["Abc", "123"]],
   ["a URL whose user and password are short", "postgres://u:a#b@db/x", ["a#b"]],
   ["a URL whose query straight after the host holds an address", "connect failed: redis://:s3cret@redis?client=ops@example.com", ["s3cret"]],
+  // An "@" after the URL more than a password's length on is no end of the password
+  ["a URL with a query in compact JSON, an address far after it", `{"url":"postgres://u:s3cret@db?ssl=1","a":"${"x".repeat(300)}","b":"ops@example.com"}`, ["s3cret"]],
+  ["a URL with a long query that holds an @ at its end", `postgres://u:s3cret@db?application_name=${"x".repeat(300)}@x`, ["s3cret"]],
 ])("scrubbing removes the credentials in %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });
@@ -34,6 +37,12 @@ test.each([
 // A link's query is no credentials, though it holds a ":" and an "@" (the address in it goes)
 test("scrubbing keeps the host and path of a link whose query holds a colon and an @", () => {
   expect(scrub("GET https://example.com/a?u=x:y@z.com failed")).toBe("GET https://example.com/a?u=x:[email] failed");
+});
+
+// Nor is a host's port, with a query or a fragment after it that holds an "@" far on
+test.each(["?", "#"])("scrubbing keeps the host and port of a link whose long part after a %s holds addresses", (mark) => {
+  expect(scrub(`GET https://example.com:8443${mark}next=jane@x.com${mark}pad=${"x".repeat(300)}@y.com failed`))
+    .toMatch(/^GET https:\/\/example\.com:8443/);
 });
 
 // A number of 13 to 19 digits that passes the Luhn check, apart by spaces, dashes or dots or not
@@ -147,8 +156,9 @@ test("scrubbing keeps the values of columns Postgres found taken that are not pe
 });
 
 // What follows the row's values is kept: they end at the line that closes the row, 16 lines on at most
-test("scrubbing keeps the lines after the row Postgres failed on", () => {
-  expect(scrub("Failing row contains (u1, Jane\nCitizen).\n    at insert (/app/src/x.js:1:2)")).toBe("Failing row contains [Filtered]\n    at insert (/app/src/x.js:1:2)");
+test.each(["\n", "\r\n", "\r"])("scrubbing keeps the lines after the row Postgres failed on, its lines apart by %j", (lineBreak) => {
+  expect(scrub(`Failing row contains (u1, Jane${lineBreak}Citizen).${lineBreak}    at insert (/app/src/x.js:1:2)`))
+    .toBe(`Failing row contains [Filtered]${lineBreak}    at insert (/app/src/x.js:1:2)`);
 });
 
 test("a US number's country code goes with it", () => {
@@ -163,6 +173,10 @@ test.each([
   ["the value of a quoted column Postgres found taken", 'Unique constraint failed\nDETAIL: Key ("displayName")=(Jane Citizen) already exists.', ["Jane", "Citizen"]],
   ["the values of columns Postgres found taken together", 'DETAIL: Key ("userId", token)=(cmx2iis9z0000134rxwbgndga, ExponentPushToken[abc123]) already exists.', ["ExponentPushToken", "abc123"]],
   ["the values of quoted columns Postgres found taken together", 'DETAIL: Key ("userId", "fcm")=(cmx2iis9z0000134rxwbgndga, fcm-abc123) already exists.', ["fcm-abc123"]],
+  // A column is read as the shapes in it leave it, so a text scrubbed again reads it as it did
+  ["the value of a column Postgres found taken whose name holds a card number", "cvcKey (/4242424242424242)=(jane@x.com) already exists.", ["4242", "jane@"]],
+  ["the value of a column Postgres found taken whose name is an address", "Key (jane@x.com)=(hunter2) already exists.", ["jane@", "hunter2"]],
+  ["the value of a column Postgres found taken whose name is a phone number", "Key (0412345678)=(Jane Citizen) already exists.", ["0412345678", "Jane"]],
   ["two rows Postgres failed on", "Failing row contains (u1, Jane).\nFailing row contains (u2,\nBob Smith).", ["Jane", "Bob"]],
   ["a row Postgres failed on with a value holding a closing bracket", "Failing row contains (u1, ':-)' Jane\nCitizen, x).", ["Citizen"]],
   ["a row Postgres failed on that the text cuts before it closes", "Failing row contains (u1, Jane\nCitizen", ["Citizen"]],

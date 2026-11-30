@@ -1118,8 +1118,14 @@ async function runEnd(gameId, reason, { userId }) {
   // A failed transaction leaves the game as it was, so it is tried once more at once, as a dropped
   // connection usually clears. A second failure is passed on, unless the game has completed after
   // all (a try committed, but its answer was lost).
+  // Both tries end the game at the same time, so when a try committed but its answer was lost (the
+  // next try, or the check after a second failure, then finds the game completed), the game's end
+  // time shows this end did it (endedHere). The next try reads it as it finds nothing to end, in the
+  // same transaction. A first try that finds the game completed didn't: another end, as quick, may
+  // share the millisecond.
   const completed = { status: "COMPLETED", endedAt: new Date(), endReason: reason };
-  const endInOneTransaction = () => prisma.$transaction(async (tx) => {
+  const endedHere = (game) => game?.endedAt?.getTime() === completed.endedAt.getTime();
+  const endInOneTransaction = ({ again }) => prisma.$transaction(async (tx) => {
     const { count: played } = await tx.game.updateMany({
       where: { id: gameId, status: "IN_PROGRESS" },
       data: completed,
@@ -1128,29 +1134,37 @@ async function runEnd(gameId, reason, { userId }) {
       await addBonusPoints(tx, await commerceService.recordSponsoredBonuses(tx, gameId));
       return played;
     }
-    return (await tx.game.updateMany({
+    const { count } = await tx.game.updateMany({
       where: { id: gameId, status: { not: "COMPLETED" } },
       data: completed,
-    })).count;
+    });
+    if (count || !again) return count;
+    return endedHere(await tx.game.findUnique({ where: { id: gameId }, select: { endedAt: true } })) ? 1 : 0;
   });
   let triedAgain = false;
-  const transitioned = await endInOneTransaction().catch((err) => {
+  // How the game ended, as the check after a second failure read it
+  let checked = null;
+  const transitioned = await endInOneTransaction({ again: false }).catch((err) => {
     triedAgain = true;
     console.warn(`[Game] ending game ${gameId} failed, trying again: ${err.message}`);
-    return endInOneTransaction();
+    return endInOneTransaction({ again: true });
   }).catch(async (err) => {
-    const now = await prisma.game.findUnique({ where: { id: gameId }, select: { status: true } }).catch(() => null);
-    if (now?.status !== "COMPLETED") throw err;
-    return 0;
+    checked = await prisma.game.findUnique({
+      where: { id: gameId }, select: { status: true, endedAt: true, endReason: true },
+    }).catch(() => null);
+    if (checked?.status !== "COMPLETED") throw err;
+    return endedHere(checked) ? 1 : 0;
   });
+  const endedNow = transitioned > 0;
 
-  // Once this end has committed (a try ended the game, or one was tried again and the game has
-  // completed: the first committed, and its answer was lost), the game has ended whatever goes wrong
-  // after. A read that fails is tried once more, as a dropped connection usually clears, so the
-  // ended game's palate stats are recorded; a second fault is reported, not passed on, and the end is answered with the game as
-  // it ended, unread (`unread`), so its room is told with no results, and no palate stats recorded
+  // Once this end has committed (a try ended the game), or may have (it was tried again), the game
+  // has ended whatever goes wrong after. A read that fails is tried once more, as a dropped
+  // connection usually clears, so the ended game's palate stats are recorded; a second fault is
+  // reported, not passed on, and the end is answered with the game as it ended, unread (`unread`),
+  // so its room is told with no results, and no palate stats recorded: by this end, or, when another
+  // end completed it, as the check read it
   let unread = false;
-  const committed = transitioned > 0 || triedAgain;
+  const committed = endedNow || triedAgain;
   const game = await findEndedGame(gameId).catch((err) => {
     console.warn(`[Game] reading ended game ${gameId} failed, trying again: ${err.message}`);
     return findEndedGame(gameId);
@@ -1159,14 +1173,8 @@ async function runEnd(gameId, reason, { userId }) {
     console.error(`[Game] ended game ${gameId} not read, palate stats not recorded: ${err.message}`);
     reportError(taggedWithEnd(err, reason), { userId });
     unread = true;
-    return { id: gameId, ...completed };
+    return { id: gameId, ...(endedNow ? completed : { status: "COMPLETED", ...checked }) };
   });
-
-  // Both tries end the game at the same time, so when a try committed but its answer was lost (the
-  // next try, or the check, then finds the game completed), the game's end time shows this end did
-  // it. An end whose first try found the game completed didn't: another end, as quick, may share
-  // the millisecond.
-  const endedNow = transitioned > 0 || (triedAgain && game.endedAt?.getTime() === completed.endedAt.getTime());
 
   // Update palate profile stats + trend snapshots for registered players. The game has ended by
   // now, and ending it again would find nothing to end, so a fault here is reported, not passed on.

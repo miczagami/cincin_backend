@@ -142,6 +142,10 @@ test.each([
   expectGone(text, parts);
 });
 
+test("scrubbing keeps the values of columns Postgres found taken that are not personal", () => {
+  expect(scrub('DETAIL: Key ("gameId", "roundNumber")=(g-42, 3) already exists.')).toBe('DETAIL: Key ("gameId", "roundNumber")=(g-42, 3) already exists.');
+});
+
 // What follows the row's values is kept: they end at the line that closes the row, 16 lines on at most
 test("scrubbing keeps the lines after the row Postgres failed on", () => {
   expect(scrub("Failing row contains (u1, Jane\nCitizen).\n    at insert (/app/src/x.js:1:2)")).toBe("Failing row contains [Filtered]\n    at insert (/app/src/x.js:1:2)");
@@ -156,6 +160,9 @@ test.each([
   ["a row Postgres failed on", 'new row for relation "users" violates check constraint\nDETAIL: Failing row contains (u1, Jane Citizen, jane, 1990-05-14 00:00:00, x).',
     ["Jane", "jane,", "1990-05-14"]],
   ["a row Postgres failed on over lines", "DETAIL: Failing row contains (u1, Jane\nCitizen, jane@x\n, 1990-05-14, x).\nnext", ["Citizen", "1990-05-14", "x)"]],
+  ["the value of a quoted column Postgres found taken", 'Unique constraint failed\nDETAIL: Key ("displayName")=(Jane Citizen) already exists.', ["Jane", "Citizen"]],
+  ["the values of columns Postgres found taken together", 'DETAIL: Key ("userId", token)=(cmx2iis9z0000134rxwbgndga, ExponentPushToken[abc123]) already exists.', ["ExponentPushToken", "abc123"]],
+  ["the values of quoted columns Postgres found taken together", 'DETAIL: Key ("userId", "fcm")=(cmx2iis9z0000134rxwbgndga, fcm-abc123) already exists.', ["fcm-abc123"]],
   ["two rows Postgres failed on", "Failing row contains (u1, Jane).\nFailing row contains (u2,\nBob Smith).", ["Jane", "Bob"]],
   ["a row Postgres failed on with a value holding a closing bracket", "Failing row contains (u1, ':-)' Jane\nCitizen, x).", ["Citizen"]],
   ["a row Postgres failed on that the text cuts before it closes", "Failing row contains (u1, Jane\nCitizen", ["Citizen"]],

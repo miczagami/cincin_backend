@@ -268,6 +268,13 @@ const TEXT_PATTERNS = [
   { pattern: /(\/(?:reset|verify|invite|token|magic|shared)[\w-]*\/)[\w-]{20,}/gi, replacement: `$1${MARKERS.token}` },
   // The row Postgres failed to write, which holds its columns' values, over lines too (failedRow)
   { pattern: FAILED_ROW, replacement: (_, before, row) => `${before}${FILTERED}${afterRow(row)}` },
+  // The values Postgres found taken ("Key (email)=(jane@example.com) already exists."), to the end of
+  // the line, when a column of them is a sensitive key, quoted or not ('Key ("userId", token)=(...)')
+  {
+    pattern: /(Key \()([^()\r\n]{1,256})(\)=)\([^\r\n]*/g,
+    replacement: (key, open, columns, close) => (columns.split(",").some((column) => isSensitiveKey(column.replace(/"/g, "")))
+      ? `${open}${columns}${close}${FILTERED}` : key),
+  },
   // A Slack webhook's path, which posts to its channel
   { pattern: /(hooks\.slack\.com\/services\/)[\w/-]+/gi, replacement: `$1${MARKERS.token}` },
   // The user and password in a URL ("postgresql://cincin:s3cret@db"), before the host: up to the "@"

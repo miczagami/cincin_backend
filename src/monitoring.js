@@ -581,10 +581,10 @@ function wordValue(text, words, { writtenAt, keyEnd }, read) {
 }
 // A number that ends a key's words before its separator is the key's index only after a name ("Guest
 // name 2:"; "Name #2:" is one after any key): after a secret's, a code's or a number's it is the
-// value ("pin 1234: wrong", "PIN for card 4242: 1234")
+// value ("pin 1234: wrong", "PIN for card 4242: 1234"); a number alone is no key's
 function numberInKey(text, words, { writtenAt, keyEnd }) {
   const last = words.at(-1);
-  if (!/^\d{1,4}$/.test(last[0]) || holdsName(normaliseKey(words.at(-2)[0]))) return null;
+  if (words.length < 2 || !/^\d{1,4}$/.test(last[0]) || holdsName(normaliseKey(words.at(-2)[0]))) return null;
   return { at: writtenAt + last.index, from: keyEnd, lineEnd: lineEndOf(text, keyEnd) };
 }
 // Whether the key's word `i` is a secret's: by itself, or as a "key" or a "code" after another word

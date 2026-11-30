@@ -193,6 +193,12 @@ test.each([
   expectGone(text, parts);
 });
 
+// A number alone before a separator is no key's number: the text is scrubbed, not filtered whole
+// (what follows the phone number's marker goes, as a phone's value)
+test("scrubbing a phone number after a digit, before a parting word, keeps the words before it", () => {
+  expect(scrub("SMS failed: 2+61412345678 is unreachable (game game-42)")).toBe("SMS failed: 2[phone] is [Filtered]");
+});
+
 // A code written straight on to its key, or before the words that say what it is
 test.each([
   ["a one-time code in capitals", "OTP482913", ["482913"]],

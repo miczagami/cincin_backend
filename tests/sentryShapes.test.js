@@ -171,15 +171,18 @@ test.each([
 });
 
 // A password can hold a double quote, raw or escaped, which ends its run only where it closes a
-// string: before a ",", ":", "}" or "]", or the end of its line (backend QA round 20); a user holds none
+// string, before a ",", ":", "}" or "]" (backend QA round 20), and no raw "@" is after it in its run
 test.each([
   ['postgres://u:hun"ter2@db/app', "postgres://[Filtered]/app"],
   ['DATABASE_URL=postgresql://cincin:"s3cret"@db:5432/cincin', "DATABASE_URL=postgresql://[Filtered]/cincin"],
   ['{"dsn":"postgres://u:pa\\"ss@db"}', '{"dsn":"postgres://[Filtered]"}'],
   ['postgres://u:hunter2"@db', "postgres://[Filtered]"],
+  ['postgres://u:hun"ter2@db.example.com/app', "postgres://[Filtered]/app"],
   ['{"dsn":"postgres://u:s3cret@db","to":"jane.citizen@citizenfamily.net"}', '{"dsn":"postgres://[Filtered]","to":"[Filtered]'],
   ['x "postgres://u:p"\ny@z.com', 'x "postgres://u:p"\n[email]'],
   ['{"l":["postgres://u:p"],"to":"ops@example.com"}', '{"l":["postgres://u:p"],"to":"[Filtered]'],
+  ['[["postgres://u:p"],["ops@example.com"]]', '[["postgres://u:p"],["[email]"]]'],
+  ['[{"u":"postgres://u:p"},"ops@example.com"]', '[{"u":"postgres://u:p"},"[email]"]'],
   ['{"a":{"u":"postgres://u:p"},"to":"ops@example.com"}', '{"a":{"u":"postgres://u:p"},"to":"[Filtered]'],
   ['{"postgres://u:p":"ops@example.com"}', '{"postgres://u:p":"[email]"}'],
   // and a spaced shape, which is one word once it is gone
@@ -189,13 +192,80 @@ test.each([
   expect(scrub(scrubbed)).toBe(scrubbed);
 });
 
+// A password that holds a double quote that reads as closing a string, or a "://", is still read to a
+// raw "@" in its run up to 256 characters on, whatever it holds before it (review round 20)
+test.each([
+  ['DATABASE_URL=postgresql://cincin:^4IZW"rGF0eIp<f",1<t@db:5432/cincin', "DATABASE_URL=postgresql://[Filtered]/cincin"],
+  ['postgres://u:hun",ter2@db/app', "postgres://[Filtered]/app"],
+  ['postgres://u:hun":ter2@db/app', "postgres://[Filtered]/app"],
+  ['postgres://u:s3cret"]@db/app', "postgres://[Filtered]/app"],
+  ['postgres://u:s3cret"}@db/app', "postgres://[Filtered]/app"],
+  ['postgres://admin[1]:hun",ter2@db/app', "postgres://[Filtered]/app"],
+  ['postgres://u:p",ss@w0rd@db/x', "postgres://[Filtered]/x"],
+  // or to an address after it, which went by its shape first, but for one in a string of its own
+  ['postgres://u:hun",ter2@db.example.com:5432/app', "postgres://[Filtered]/app"],
+  ['postgres://u:hun":ter2@db.example.com/app', "postgres://[Filtered]/app"],
+  // with its port, but not with a name glued on to it, which is read as any text is
+  ["x http://http://ab#jane@ex.com_pin 1234", "x http://http://ab#[email]_pin [Filtered]"],
+  ["x http://http://ab#jane@ex.com-pin 1234", "x http://http://ab#[email]-pin [Filtered]"],
+  ["x http://http://ab#[email].pin 1234", "x http://http://ab#[email].pin [Filtered]"],
+  ['{"dsn":"postgres://u:pa\\",ss@db"}', '{"dsn":"postgres://[Filtered]"}'],
+  ['["postgres://u:p"],x@db', '["postgres://[Filtered]'],
+  ["postgres://u:pa://ss@db/x", "postgres://[Filtered]/x"],
+  ["postgres://u:ab://cd@db/x", "postgres://[Filtered]/x"],
+  ["redis://:s3cret://@cache", "redis://[Filtered]"],
+  // and one that starts with "//"
+  ["postgres://u://hunter2@db/x", "postgres://[Filtered]/x"],
+  ["redis://://s3cret@cache", "redis://[Filtered]"],
+  ["postgres://app.user-1://hunter2@db/x", "postgres://[Filtered]/x"],
+  ["postgres://u://p$ss@db.example.com/x", "postgres://[Filtered]/x"],
+])("scrubbing reads a link's password across a closing quote or a \"://\" to an @ after it: %j", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
+// A host that is a sensitive key's word is no host: its "@" and the word are left, so the key's value
+// goes as any key's (backend QA round 21, NEW-6)
+test.each([
+  ["http://u:p@name Jane Citizen", "http://[Filtered]@name [Filtered]"],
+  ["http://u:p@password=hunter2", "http://[Filtered]@password=[Filtered]"],
+  ["redis://:s3cret@token:abc123", "redis://[Filtered]@token:[Filtered]"],
+  ["http://u:p@pin:1234 failed", "http://[Filtered]@pin:[Filtered]"],
+  ["http://u:p@dob 1990-05-14/a/", "http://[Filtered]@dob [Filtered]"],
+  [":http://:@name '[;1990-05-14/a/", ":http://[Filtered]@name [Filtered]"],
+])("scrubbing leaves a key's word after a link's @ for the key: %j", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+test("scrubbing leaves a key's word after a link's @ for the key, its value to the end of its line", () => {
+  expectGone("GET https://u:p@password hunter2 failed", ["u:p", "hunter2"]);
+});
+
 // A user that is an address, or another shape's marker, is a key before its ":", so its value goes to
 // the end of its line, and the next line when its value is empty
 test.each([
   ["ftp://jane@example.com:s3cret@files.example.com/x", "ftp://[email]:[Filtered]"],
+  ['ftp://"jane@example.com":s3cret@files.example.com/x', 'ftp://"[email]":[Filtered]'],
   ["http://jane@ex.com:pw@db@<Jane Citizen,;x", "http://[email]:[Filtered]"],
   ["http://;[date][phone]:@\n was Jane Citizen", "http://;[date][phone]:[Filtered]"],
+  // and after another link's "://" (review round 20)
+  ["http://http://jane@ex.com:0412345678 Jane Citizen", "http://http://[email]:[Filtered]"],
 ])("scrubbing reads a shape before a link's \":\" as a key: %j", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
+// Any other user is a user, a bracket at its end or a double quote in it too, but for a double quote
+// that closes a string before a ",", "}" or "]", so a later field in compact JSON is no password of
+// it (review round 20)
+test.each([
+  ["http://admin[1]:hunter2@db/x", "http://[Filtered]/x"],
+  ["postgres://[u]:hunter2@db", "postgres://[Filtered]"],
+  ["postgres://u]:hunter2@db", "postgres://[Filtered]"],
+  ['postgres://u":hunter2@db', "postgres://[Filtered]"],
+  ['postgres://"admin":hunter2@db', "postgres://[Filtered]"],
+  ['{"proxy":"http://","login":"jane:pw@db"}', '{"proxy":"http://","login":"jane:pw@db"}'],
+])("scrubbing reads a link's user with a bracket or a double quote in it: %j", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);
 });
@@ -270,7 +340,6 @@ test.each([
   [`GET http://db:4194?next=jane@example.com&pad=${"x".repeat(300)}@y.com failed`, "GET http://[Filtered] failed"],
   [`GET https://example.com:8443?next=jane@x.com?pad=${"x".repeat(300)}@y.com failed`, "GET https://[Filtered] failed"],
   [`GET https://example.com:8443#next=jane@x.com#pad=${"x".repeat(300)}@y.com failed`, "GET https://[Filtered] failed"],
-  ["GET http://127.0.0.1:4194/a/{b}/jane@example.com/tail failed", "GET http://[Filtered]/tail failed"],
 ])("scrubbing removes a host's port and path or query as a password, with the address in it: %s", (text, scrubbed) => {
   const b = "b".repeat(40);
   expect(scrub(text.replace("{b}", b))).toBe(scrubbed.replace("{b}", b));

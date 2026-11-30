@@ -271,7 +271,7 @@ const inIdRun = inRunOf(({ run, before }) => HEX_ID.test(run) || isCuid(run, bef
 // IBANs, as its check digits tell it from them (ibanOrNot), but not with any other hex letter before
 // or after it, as in a hash (holdsHashLetter: a hex letter that starts no IBAN)
 const holdsHashLetter = (part) => /[a-f]/.test(part.replace(/[a-f]{2}(?=\d{2})/g, ""));
-const ibanInId = inRunOf(({ run, before, after }) => CUID.test(run) || (HEX_ID.test(run) && (holdsHashLetter(before) || holdsHashLetter(after))));
+const ibanInId = inRunOf(({ run, before, after }) => isCuid(run, before) || (HEX_ID.test(run) && (holdsHashLetter(before) || holdsHashLetter(after))));
 // Nor inside a UUID, whose groups of hex digits are apart by dashes as a phone number's can be
 // ("3af51700-0412-4123-..."). `marker`: what a shape found anywhere else becomes, or a function of it.
 const UUID = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/g;
@@ -330,12 +330,13 @@ const TEXT_PATTERNS = [
   // the line, when a column of them is a sensitive key, quoted or not ('Key ("userId", token)=(...)'),
   // read as the shapes the patterns after this one find in it leave it ("Key (jane@x.com)=" is
   // "Key ([email])="), so a text scrubbed again reads it as it did; a column is sensitive with a value
-// gone from it too ("code123456" is "code[Filtered]")
+  // gone from it too ("code123456" is "code[Filtered]")
   {
     pattern: TAKEN_KEY,
-    replacement: (key, open, columns, close) => (shaped(columns, AFTER_TAKEN_KEY).split(",").some((column) => isSensitiveKey(column.replace(/"/g, "")) ||
-      isSensitiveKey(column.replace(/"/g, "").replaceAll(FILTERED, "")))
-      ? `${open}${columns}${close}${FILTERED}` : key),
+    replacement: (key, open, columns, close) => (shaped(columns, AFTER_TAKEN_KEY).split(",").some((column) => {
+      const unquoted = column.replace(/"/g, "");
+      return isSensitiveKey(unquoted) || isSensitiveKey(unquoted.replaceAll(FILTERED, ""));
+    }) ? `${open}${columns}${close}${FILTERED}` : key),
   },
   // A Slack webhook's path, which posts to its channel
   { pattern: /(hooks\.slack\.com\/services\/)[\w/-]+/gi, replacement: `$1${MARKERS.token}` },
@@ -704,7 +705,7 @@ function wordValue(text, words, { writtenAt, keyEnd, digitWordAfter }, read) {
   const afterHappened = (from) => {
     const at = digitWordAfter(from);
     if (at < 0) return null;
-    return at < keyEnd ? { at, from: keyEnd, lineEnd: lineEndOf(text, keyEnd), inKey: true } : { at, lineEnd: lineEndOf(text, at) };
+    return at < keyEnd ? valueAtWord(text, at, keyEnd) : { at, lineEnd: lineEndOf(text, at) };
   };
   const happenedAt = (at) => {
     HAPPENED_AT.lastIndex = at;
@@ -724,7 +725,7 @@ function wordValue(text, words, { writtenAt, keyEnd, digitWordAfter }, read) {
     if (value) return value;
     // A number a separator follows is the key's index ("password 2: ..."), not its value
     const startsValue = /^["'(]/.test(next) || (secret ? !/^#?\d+$/.test(next) && SECRET_WORD.test(next) : /^[A-Z]/.test(next));
-    if (startsValue) return { at: writtenAt + words[i + 1].index, from: keyEnd, lineEnd: lineEndOf(text, keyEnd), inKey: true };
+    if (startsValue) return valueAtWord(text, writtenAt + words[i + 1].index, keyEnd);
     if (!secret) return null;
   }
   return null;
@@ -735,8 +736,10 @@ function wordValue(text, words, { writtenAt, keyEnd, digitWordAfter }, read) {
 function numberInKey(text, words, { writtenAt, keyEnd }) {
   const last = words.at(-1);
   if (words.length < 2 || !/^\d{1,4}$/.test(last[0]) || holdsName(normaliseKey(words.at(-2)[0]))) return null;
-  return { at: writtenAt + last.index, from: keyEnd, lineEnd: lineEndOf(text, keyEnd) };
+  return valueAtWord(text, writtenAt + last.index, keyEnd);
 }
+// A value that starts at `at`, among the key's words (`inKey`), whose line is read from the key's end
+const valueAtWord = (text, at, keyEnd) => ({ at, from: keyEnd, lineEnd: lineEndOf(text, keyEnd), inKey: true });
 // Whether the key's word `i` is a secret's: by itself, or as a "key" or a "code" after another word
 // ("API key", "access key", "invite code"); a key that only looks like one ("primary key") is not
 // sensitive

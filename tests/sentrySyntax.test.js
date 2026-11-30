@@ -12,6 +12,8 @@ test.each([
   ["a password in XML", "<password>hunter2</password>", ["hunter2"]],
   ["a name in XML", "<displayName>Jane Citizen</displayName>", ["Jane"]],
   ["a name in an XML tag with attributes", '<guestName lang="en">Jane Citizen</guestName>', ["Jane"]],
+  ["a password in XML over lines", "<password>\nhunter2\n</password>", ["hunter2"]],
+  ["a name in XML over lines", "<displayName>Jane\nCitizen\n</displayName>", ["Jane", "Citizen"]],
   ["HTML-escaped quotes", "&quot;displayName&quot;:&quot;Jane Citizen&quot;", ["Jane"]],
   ["HTML-escaped quotes by number", "&#34;displayName&#34;:&#34;Jane Citizen&#34;", ["Jane"]],
   ["JSON's escaped quotes", "{\\u0022displayName\\u0022:\\u0022Jane Citizen\\u0022}", ["Jane"]],

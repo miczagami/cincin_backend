@@ -194,6 +194,10 @@ const MONTH = String.raw`(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z
 const DATE_END = String.raw`(?=\D|\d{1,4}[-/.]\d|$)`;
 const ORDINAL_DAY = String.raw`\d{1,2}(?:st|nd|rd|th)?`;
 
+// A line's end, and the most lines a quote opened and not closed runs over (valueEnd), or what a tag
+// holds does
+const LINE_BREAK = String.raw`(?:\r\n?|\n)`;
+const QUOTED_LINES = 16;
 // Each is a pattern and what it becomes, and for the shapes that go under object keys too, which
 // shape it is (KEY_SHAPES, NUMBER_SHAPES).
 // A shape can start straight after a digit, where another shape (a phone number) can end, so a shape
@@ -295,9 +299,11 @@ const TEXT_PATTERNS = [
   // end of the line, after no letter, but after a digit ("678A/C ...")
   [/(?<![A-Za-z_])([Nn]amed[ \t]+)\S[^\r\n]*/g, `$1${FILTERED}`],
   [/(?<![A-Za-z_])([Aa]\/[Cc](?:[ \t]*(?:[:#=]|no\.?))?[ \t]*)\d[^\r\n]*/g, `$1${FILTERED}`],
-  // What a tag holds in XML or HTML, when its name is a sensitive key ("<password>hunter2</password>")
-  [/<([A-Za-z][\w:.-]{0,63})((?:[ \t][^<>\r\n]{0,256})?>)([^<\r\n]+)/g,
-    (tag, name, rest) => (isSensitiveKey(name) ? `<${name}${rest}${FILTERED}` : tag)],
+  // What a tag holds in XML or HTML, when its name is a sensitive key ("<password>hunter2</password>"),
+  // to the next tag, over lines too, as many as a quote opened runs over (QUOTED_LINES)
+  [new RegExp(String.raw`<([A-Za-z][\w:.-]{0,63})((?:[ \t][^<>\r\n]{0,256})?>)` +
+    String.raw`([^<\r\n]+(?:${LINE_BREAK}[^<\r\n]*){0,${QUOTED_LINES}}|(?:${LINE_BREAK}[^<\r\n]*){1,${QUOTED_LINES}})`, "g"),
+  (tag, name, rest) => (isSensitiveKey(name) ? `<${name}${rest}${FILTERED}` : tag)],
   // Who is signed in ("signed in as Jane Citizen"), to the end of the line
   [/(?<![A-Za-z_])([Ss]igned (?:in |up )?as[ \t]+)\S[^\r\n]*/g, `$1${FILTERED}`],
   // A code written straight on to its key ("OTP482913", "pin1234"), or before the words that say what
@@ -398,7 +404,6 @@ const opensNext = (line) => /[,[{(\\]$/.test(line.trimEnd());
 const LIST_LINE = /^(?:\s|[-*•]|\d{1,3}[.)]\s)/;
 // A line that starts with a key and a separator, or closes a bracket
 const KEY_LINE = /^\s*(?:[\w ."'-]{1,40}?[ \t]*[:=]|[\]})])/;
-const QUOTED_LINES = 16;
 function valueEnd(text, valueAt, lineEnd, { quote, address: isAddress = false } = {}) {
   const first = text.slice(valueAt, lineEnd).trim();
   // A value already filtered took the lines that went with it then, so a text scrubbed again keeps

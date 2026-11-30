@@ -88,7 +88,7 @@ test.each([
 });
 
 test.each([
-  "address 2026-11-29 10:00:00 x", "Report 10:00:00 failed",
+  "address 2026-11-29 10:00:00 x", "Report 10:00:00 failed", "password1232026-11-29T10:00:00Z",
 ])("scrubbing a time after a key again leaves it as scrubbing it once did: %s", (text) => {
   expectGone(text, ["00:00"]);
 });
@@ -180,6 +180,23 @@ test.each([
   ["who is signed in", "signed in as Jane Citizen", ["Jane", "Citizen"]],
 ])("scrubbing removes %s written straight after its key", (_kind, text, parts) => {
   expectGone(text, parts);
+});
+
+// A value straight after its key keeps the key's reading when a timestamp follows the value: the
+// timestamp is no value of a word of the key's
+test.each([
+  ["a password", "password hunter2 2026-11-29T10:00:00Z rejected", ["hunter2"]],
+  ["a name", "name Jane Citizen 2026-11-29T10:00:00Z", ["Jane", "Citizen"]],
+  ["a token", "token abc123def456 2026-11-29T10:00:00Z", ["abc123def456"]],
+  ["a secret key", "secret key s3cr3tvalue 2026-11-29T10:00:00Z", ["s3cr3tvalue"]],
+])("scrubbing removes %s written straight after its key with a timestamp after it", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
+// A number alone before a separator is no key's number: the text is scrubbed, not filtered whole
+// (what follows the phone number's marker goes, as a phone's value)
+test("scrubbing a phone number after a digit, before a parting word, keeps the words before it", () => {
+  expect(scrub("SMS failed: 2+61412345678 is unreachable (game game-42)")).toBe("SMS failed: 2[phone] is [Filtered]");
 });
 
 // A code written straight on to its key, or before the words that say what it is

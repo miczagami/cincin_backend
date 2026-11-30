@@ -10,6 +10,14 @@ test.each([
   ["a URL with a password and no user", "redis://:s3cret@redis:6379 refused", ["s3cret"]],
   ["a URL whose password holds an @", "connect failed: postgresql://cincin:p@ssw0rd@db:5432/x", ["cincin:", "ssw0rd"]],
   ["a URL whose password holds a /", "connect failed: postgresql://u:s3/cret@db/x", ["s3/", "cret"]],
+  ["a URL whose password holds a ?", "connect failed: postgresql://cincin:pa?ss@db:5432/x", ["pa?", "ss@"]],
+  ["a URL whose password holds a #", "connect failed: postgresql://cincin:pa#ss@db:5432/x", ["pa#", "ss@"]],
+  ["a URL whose password holds a # before more", "postgresql://cincin:p#ss3cret@db:5432/app", ["ss3cret"]],
+  ["a URL with no user whose password holds a ?", "redis://:hunter2?x@redis refused", ["hunter2"]],
+  ["a URL whose password holds an @ and a ?", "postgresql://cincin:p@ss?w0rd@db/x", ["ss?", "w0rd"]],
+  ["a URL whose password holds a # and digits", "connect failed: postgresql://cincin:Abc#123@db.internal:5432", ["Abc", "123"]],
+  ["a URL whose user and password are short", "postgres://u:a#b@db/x", ["a#b"]],
+  ["a URL whose query straight after the host holds an address", "connect failed: redis://:s3cret@redis?client=ops@example.com", ["s3cret"]],
 ])("scrubbing removes the credentials in %s", (_kind, text, parts) => {
   expectGone(text, parts);
 });
@@ -18,8 +26,14 @@ test.each([
   "connect failed: postgresql://cincin:s3cret@db:5432/x", "connect failed: postgresql://cincin:p@ssw0rd@db:5432/x",
   "connect failed: postgresql://cincin:s3cret@db:5432/x?owner=ops@example.com",
   "connect failed: postgresql://cincin:s3cret@db:5432/x/@archive",
+  "connect failed: postgresql://cincin:pa?ss@db:5432/x?owner=ops@example.com",
 ])("scrubbing keeps the host of a URL whose credentials it removes: %s", (text) => {
   expect(scrub(text)).toMatch(/^connect failed: postgresql:\/\/\[Filtered\]@db:5432\/x/);
+});
+
+// A link's query is no credentials, though it holds a ":" and an "@" (the address in it goes)
+test("scrubbing keeps the host and path of a link whose query holds a colon and an @", () => {
+  expect(scrub("GET https://example.com/a?u=x:y@z.com failed")).toBe("GET https://example.com/a?u=x:[email] failed");
 });
 
 // A number of 13 to 19 digits that passes the Luhn check, apart by spaces, dashes or dots or not
@@ -128,6 +142,15 @@ test.each([
   expectGone(text, parts);
 });
 
+test("scrubbing keeps the values of columns Postgres found taken that are not personal", () => {
+  expect(scrub('DETAIL: Key ("gameId", "roundNumber")=(g-42, 3) already exists.')).toBe('DETAIL: Key ("gameId", "roundNumber")=(g-42, 3) already exists.');
+});
+
+// What follows the row's values is kept: they end at the line that closes the row, 16 lines on at most
+test("scrubbing keeps the lines after the row Postgres failed on", () => {
+  expect(scrub("Failing row contains (u1, Jane\nCitizen).\n    at insert (/app/src/x.js:1:2)")).toBe("Failing row contains [Filtered]\n    at insert (/app/src/x.js:1:2)");
+});
+
 test("a US number's country code goes with it", () => {
   expect(scrub("Call 1-202-555-0123 now")).toBe("Call [phone] now");
 });
@@ -136,6 +159,14 @@ test.each([
   ["a JWT of two parts", "sent eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0 back", ["eyJhbGci", "eyJzdWIi"]],
   ["a row Postgres failed on", 'new row for relation "users" violates check constraint\nDETAIL: Failing row contains (u1, Jane Citizen, jane, 1990-05-14 00:00:00, x).',
     ["Jane", "jane,", "1990-05-14"]],
+  ["a row Postgres failed on over lines", "DETAIL: Failing row contains (u1, Jane\nCitizen, jane@x\n, 1990-05-14, x).\nnext", ["Citizen", "1990-05-14", "x)"]],
+  ["the value of a quoted column Postgres found taken", 'Unique constraint failed\nDETAIL: Key ("displayName")=(Jane Citizen) already exists.', ["Jane", "Citizen"]],
+  ["the values of columns Postgres found taken together", 'DETAIL: Key ("userId", token)=(cmx2iis9z0000134rxwbgndga, ExponentPushToken[abc123]) already exists.', ["ExponentPushToken", "abc123"]],
+  ["the values of quoted columns Postgres found taken together", 'DETAIL: Key ("userId", "fcm")=(cmx2iis9z0000134rxwbgndga, fcm-abc123) already exists.', ["fcm-abc123"]],
+  ["two rows Postgres failed on", "Failing row contains (u1, Jane).\nFailing row contains (u2,\nBob Smith).", ["Jane", "Bob"]],
+  ["a row Postgres failed on with a value holding a closing bracket", "Failing row contains (u1, ':-)' Jane\nCitizen, x).", ["Citizen"]],
+  ["a row Postgres failed on that the text cuts before it closes", "Failing row contains (u1, Jane\nCitizen", ["Citizen"]],
+  ["a row Postgres failed on with a value holding a bracket", "Failing row contains (u1, Jane (JC)\nCitizen, x)", ["Citizen"]],
   ["a Slack token", "xoxb-123456789012-abcdefABCDEF", ["xoxb", "abcdefABCDEF"]],
   ["a GitHub token", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", ["ghp_", "abcdefghij"]],
   ["a GitHub fine-grained token", "github_pat_11ABCDEFG0123456789_abcdefghijklmnop", ["github_pat_", "11ABCDEFG", "abcdefghij"]],

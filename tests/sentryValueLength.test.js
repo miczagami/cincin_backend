@@ -4,6 +4,7 @@
  */
 const { scrubEvent, reportError, withReportDetail } = require("../src/monitoring");
 const { startRecordingSentry } = require("./recordingSentry");
+const { captureConsole } = require("./captureConsole");
 
 const sentry = startRecordingSentry();
 afterAll(() => sentry.stop());
@@ -38,7 +39,11 @@ test.each(SHAPES)("an error's message as long as the SDK keeps reaches the repor
   reportError(new Error(across(CUT_AT, shape)));
 
   const [event] = await sentry.events();
-  expect(event.exception.values[0].value).not.toContain(part);
+  const { value } = event.exception.values[0];
+  expect(value).not.toContain(part);
+  // Scrubbed and cut, not filtered whole as a string the scrubber fails on is
+  expect(value.startsWith("x x x")).toBe(true);
+  expect(value.endsWith(CUT)).toBe(true);
 });
 
 // The SDK cuts an error's message before scrubbing, far past where the scrubber cuts it, but a long
@@ -75,6 +80,7 @@ test.each(SHAPES)("a text whose cut splits the marker %s becomes keeps none of t
   for (let at = 8110; at < 8128; at += 1) {
     const { message } = scrubEvent({ message: `${"x".repeat(at)}${shape} ${"y ".repeat(CUT_AT)}` });
 
+    expect(message.endsWith(CUT)).toBe(true);
     expect(parts.some((part) => message.endsWith(part + CUT))).toBe(false);
   }
 });
@@ -89,6 +95,7 @@ test.each([
   const once = scrubEvent({ message: text }).message;
 
   expect(once.length).toBeLessThanOrEqual(CUT_AT + CUT.length);
+  expect(once.endsWith(CUT)).toBe(true);
   expect(scrubEvent({ message: once }).message).toBe(once);
 });
 
@@ -128,7 +135,9 @@ describe.each(COMPRESSING)("after a run of %s", (_values, prefix) => {
     reportError(new Error(`${kind} ${prefix.length}\n${plantedAt(65536, prefix, shape).slice(kind.length + 6)}`));
 
     const [event] = await sentry.events();
-    expect(event.exception.values[0].value).not.toContain(part);
+    const { value } = event.exception.values[0];
+    expect(value).not.toContain(part);
+    expect(value.endsWith(CUT)).toBe(true);
   });
 });
 
@@ -139,11 +148,35 @@ test("a string scrubbing fails on is filtered, and the event is kept", () => {
     if (String(this).includes("fails here")) throw new RangeError("Maximum call stack size exceeded");
     return replace.apply(this, args);
   });
+  const consoleOut = captureConsole();
   try {
     const event = scrubEvent({ message: "scrubbing fails here", extra: { game: "game-42 ended" } });
 
     expect(event).toEqual({ message: "[Filtered]", extra: { game: "game-42 ended" } });
+    expect(consoleOut.output()).toContain("scrubbing failed on 1 of");
   } finally {
+    consoleOut.restore();
+    spy.mockRestore();
+  }
+});
+
+// A crash in the scrubber is seen in the log, once for the event, with none of the text it failed on
+test("a string scrubbing fails on is logged once for the event, without the string", () => {
+  const replace = String.prototype.replace;
+  const spy = jest.spyOn(String.prototype, "replace").mockImplementation(function (...args) {
+    if (String(this).includes("fails here")) throw new RangeError("Maximum call stack size exceeded");
+    return replace.apply(this, args);
+  });
+  const consoleOut = captureConsole();
+  try {
+    scrubEvent({ message: "password hunter2 fails here", extra: { a: "jane@example.com fails here", b: "game-42 ended" } });
+
+    const lines = consoleOut.output().split("\n");
+    expect(lines).toEqual([expect.stringContaining("[Sentry]")]);
+    expect(lines[0]).toContain("on 2 of");
+    expect(lines[0]).not.toMatch(/hunter2|jane|fails here/);
+  } finally {
+    consoleOut.restore();
     spy.mockRestore();
   }
 });

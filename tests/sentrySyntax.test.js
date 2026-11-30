@@ -77,17 +77,26 @@ test("scrubbing keeps a short part of a path after a token's", () => {
   expect(scrub("GET /invite/accept 404")).toBe("GET /invite/accept 404");
 });
 
-test("object keys that become the same marker each keep their value", () => {
+test("object keys that become the same marker are each kept, numbered", () => {
   const { extra } = scrubEvent({ extra: { "jane@a.com": "first", "bob@b.com": "second", "[email]#2": "third" } });
 
-  expect(Object.values(extra).sort()).toEqual(["first", "second", "third"]);
+  expect(Object.keys(extra).sort()).toEqual(["[email]", "[email]#2", "[email]#2#2"]);
   expect(scrubEvent({ extra }).extra).toEqual(extra);
 });
 
-test("an object key that is an email address or a phone number becomes a marker", () => {
+// What is held under a person's address or number is theirs, as under any key that names one
+test("an object key that is an email address or a phone number becomes a marker, and its value goes", () => {
   const { extra } = scrubEvent({ extra: { "jane@example.com": "joined", "+61 412 345 678": "called" } });
 
-  expect(extra).toEqual({ "[email]": "joined", "[phone]": "called" });
+  expect(extra).toEqual({ "[email]": "[Filtered]", "[phone]": "[Filtered]" });
+});
+
+test.each([
+  ["an address's", { "[email]": "jane-joined" }],
+  ["a phone number's", { "[phone]": "jane-called" }],
+  ["a numbered address's", { "[email]#2": "jane-joined" }],
+])("scrubbing removes the value under %s marker as a key", (_kind, extra) => {
+  expect(JSON.stringify(scrubEvent({ extra }).extra)).not.toContain("jane");
 });
 
 test.each([

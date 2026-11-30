@@ -689,10 +689,13 @@ function valueSpan(text, written, { noSeparator, writtenAt, keyEnd }) {
 // correcthorse retry 2", "name changed Jane Citizen"), and none when no word is left on it ("token
 // expired", "token expired.\nretry 42").
 function wordValue(text, words, { writtenAt, keyEnd }, read) {
+  // A word past the key's words, before its end, is in the separator or the quote after it ("expired:
+  // &quot;x"): the value starts at the key's end, as after any separator
+  const wordsEnd = writtenAt + words.at(-1).index + words.at(-1)[0].length;
   const afterHappened = (from) => {
     VALUE_AFTER_HAPPENED.lastIndex = from;
     if (!VALUE_AFTER_HAPPENED.test(text)) return null;
-    const at = VALUE_AFTER_HAPPENED.lastIndex;
+    const at = VALUE_AFTER_HAPPENED.lastIndex < wordsEnd ? VALUE_AFTER_HAPPENED.lastIndex : Math.max(VALUE_AFTER_HAPPENED.lastIndex, keyEnd);
     return at < keyEnd ? valueAtWord(text, at, keyEnd) : { at, lineEnd: lineEndOf(text, at) };
   };
   const happenedAt = (at) => {

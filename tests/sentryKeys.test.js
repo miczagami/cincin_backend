@@ -391,6 +391,11 @@ test.each([
   ['{\\"password\\":\\"hunter2\\"', '{\\"password\\":\\"[Filtered]\\"'],
   ['password: ""', 'password: "[Filtered]"'],
   ["password: &quot;&quot;", "password: &quot;[Filtered]&quot;"],
+  // a quote after what happened and a separator is the value's, however it is written
+  ["password expired: &quot;x&quot;", "password expired: &quot;[Filtered]&quot;"],
+  ["password expired: %22x%22", "password expired: %22[Filtered]%22"],
+  ['password expired: \\"x\\"', 'password expired: \\"[Filtered]\\"'],
+  ['password expired: "x"', 'password expired: "[Filtered]"'],
 ])("scrubbing %s keeps its closing quote", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);

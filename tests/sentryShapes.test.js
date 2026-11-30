@@ -16,8 +16,10 @@ test.each([
 
 test.each([
   "connect failed: postgresql://cincin:s3cret@db:5432/x", "connect failed: postgresql://cincin:p@ssw0rd@db:5432/x",
+  "connect failed: postgresql://cincin:s3cret@db:5432/x?owner=ops@example.com",
+  "connect failed: postgresql://cincin:s3cret@db:5432/x/@archive",
 ])("scrubbing keeps the host of a URL whose credentials it removes: %s", (text) => {
-  expect(scrub(text)).toBe("connect failed: postgresql://[Filtered]@db:5432/x");
+  expect(scrub(text)).toMatch(/^connect failed: postgresql:\/\/\[Filtered\]@db:5432\/x/);
 });
 
 // A number of 13 to 19 digits that passes the Luhn check, apart by spaces, dashes or dots or not

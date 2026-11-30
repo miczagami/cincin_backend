@@ -68,6 +68,17 @@ test("an error's message keeps what follows values that scrub short, up to where
 
 const VALUES_ON_LINES = "password=hunter2\n".repeat(CUT_AT / 10); // each line scrubbed to 20 characters
 
+// The cut can split a marker a value became: none of it is kept, as none of a value is
+test.each(SHAPES)("a text whose cut splits the marker %s becomes keeps none of the marker", (_shape, shape) => {
+  const marked = scrubEvent({ message: shape }).message;
+  const parts = [...marked.slice(1)].map((_, i) => marked.slice(0, i + 2)).slice(0, -1);
+  for (let at = 8110; at < 8128; at += 1) {
+    const { message } = scrubEvent({ message: `${"x".repeat(at)}${shape} ${"y ".repeat(CUT_AT)}` });
+
+    expect(parts.some((part) => message.endsWith(part + CUT))).toBe(false);
+  }
+});
+
 test.each([
   ["a long text", "x ".repeat(CUT_AT)],
   ["values on lines, one of them across the cut", VALUES_ON_LINES],

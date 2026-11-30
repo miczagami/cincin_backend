@@ -603,13 +603,28 @@ function scrubText(original) {
   return out + text.slice(kept);
 }
 
+// What a value or shape becomes when it is scrubbed
+const MARKERS = {
+  filtered: FILTERED, email: "[email]", token: "[token]", stripeKey: "[stripe key]", stripeId: "[stripe id]",
+  privateKey: "[private key]", date: "[date]", iban: "[iban]", card: "[card]", phone: "[phone]",
+};
+// `text` without the start of a marker it ends in ("...[pho"), where a cut split one
+function withoutSplitMarker(text) {
+  for (const marker of Object.values(MARKERS)) {
+    for (let length = marker.length - 1; length > 0; length -= 1) {
+      if (text.endsWith(marker.slice(0, length))) return text.slice(0, -length);
+    }
+  }
+  return text;
+}
+
 // Room left under VALUE_LENGTH for the markers a text cut short can gain when it is scrubbed again
 const CUT_MARGIN = 64;
 /**
  * A string scrubbed, and cut to VALUE_LENGTH once scrubbed, ending in CUT: a shape or value split
- * by the cut would no longer be one the scrubber knows. What is kept is scrubbed again (a marker the
- * cut splits is whole again), so a cut text scrubs to itself: one ending in CUT is scrubbed without
- * it, and keeps it. A string longer than the SDK keeps an error's message (one it cut, or one it
+ * by the cut would no longer be one the scrubber knows. What is kept is scrubbed again, and keeps
+ * none of a marker the cut splits ("[pho"), so a cut text scrubs to itself: one ending in CUT is
+ * scrubbed without it, and keeps it. A string longer than the SDK keeps an error's message (one it cut, or one it
  * doesn't cut, as an error's detail) is read only that far, and cut, however short it scrubs to.
  * A string the scrubber fails on is filtered whole, and the rest of the event is kept.
  */
@@ -620,7 +635,7 @@ function scrubString(text) {
     const tooLong = body.length > SDK_VALUE_LENGTH;
     const scrubbed = tooLong ? scrubbedBeforeSplit(body.slice(0, SDK_VALUE_LENGTH)) : scrubText(body);
     if (scrubbed.length <= VALUE_LENGTH && !tooLong) return wasCut ? scrubbed + CUT : scrubbed;
-    return scrubText(scrubbed.slice(0, VALUE_LENGTH - CUT_MARGIN)) + CUT;
+    return scrubText(withoutSplitMarker(scrubbed.slice(0, VALUE_LENGTH - CUT_MARGIN))) + CUT;
   } catch {
     return FILTERED;
   }

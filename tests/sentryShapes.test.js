@@ -171,7 +171,7 @@ test.each([
 });
 
 // A password can hold a double quote, raw or escaped, which ends its run only where it closes a
-// string: before a ",", ":", "}" or "]", or the end of its line (backend QA round 20)
+// string, before a ",", ":", "}" or "]" (backend QA round 20), and no raw "@" is after it in its run
 test.each([
   ['postgres://u:hun"ter2@db/app', "postgres://[Filtered]/app"],
   ['DATABASE_URL=postgresql://cincin:"s3cret"@db:5432/cincin', "DATABASE_URL=postgresql://[Filtered]/cincin"],
@@ -180,6 +180,7 @@ test.each([
   ['{"dsn":"postgres://u:s3cret@db","to":"jane.citizen@citizenfamily.net"}', '{"dsn":"postgres://[Filtered]","to":"[Filtered]'],
   ['x "postgres://u:p"\ny@z.com', 'x "postgres://u:p"\n[email]'],
   ['{"l":["postgres://u:p"],"to":"ops@example.com"}', '{"l":["postgres://u:p"],"to":"[Filtered]'],
+  ['[["postgres://u:p"],["ops@example.com"]]', '[["postgres://u:p"],["[email]"]]'],
   ['{"a":{"u":"postgres://u:p"},"to":"ops@example.com"}', '{"a":{"u":"postgres://u:p"},"to":"[Filtered]'],
   ['{"postgres://u:p":"ops@example.com"}', '{"postgres://u:p":"[email]"}'],
   // and a spaced shape, which is one word once it is gone

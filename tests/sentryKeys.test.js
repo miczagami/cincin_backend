@@ -3,15 +3,7 @@
  * and a value written with nothing between it and its key.
  */
 const { scrubEvent } = require("../src/monitoring");
-
-const scrub = (message) => scrubEvent({ message }).message;
-
-function expectGone(text, parts) {
-  const once = scrub(text);
-  for (const part of parts) expect(once).not.toContain(part);
-  expect(once).toContain("[Filtered]");
-  expect(scrub(once)).toBe(once);
-}
+const { scrub, expectFiltered: expectGone } = require("./scrubHelpers");
 
 // Credentials, sessions and the people a record names
 test.each([

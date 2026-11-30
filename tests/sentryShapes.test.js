@@ -3,15 +3,7 @@
  * before them: card numbers, dates, IBANs, phone numbers, credentials in a URL and provider keys.
  * A text scrubbed once is scrubbed whole.
  */
-const { scrubEvent } = require("../src/monitoring");
-
-const scrub = (message) => scrubEvent({ message }).message;
-
-function expectGone(text, parts) {
-  const once = scrub(text);
-  for (const part of parts) expect(once).not.toContain(part);
-  expect(scrub(once)).toBe(once);
-}
+const { scrub, expectGone } = require("./scrubHelpers");
 
 test.each([
   ["a database URL", "connect failed: postgresql://cincin:s3cret@db:5432/x", ["cincin:", "s3cret"]],

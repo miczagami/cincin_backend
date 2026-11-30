@@ -4,14 +4,7 @@
  * personal data, and numbers in the shape of one, go too.
  */
 const { scrubEvent } = require("../src/monitoring");
-
-const scrub = (message) => scrubEvent({ message }).message;
-
-function expectGone(text, parts) {
-  const once = scrub(text);
-  for (const part of parts) expect(once).not.toContain(part);
-  expect(scrub(once)).toBe(once);
-}
+const { scrub, expectGone } = require("./scrubHelpers");
 
 test.each([
   ["an express-validator error", '{"type":"field","value":"Jane Citizen","msg":"Invalid value","path":"displayName","location":"body"}', ["Jane"]],

@@ -187,7 +187,8 @@ function ibanChecks(characters) {
 const ibanOrNot = (match) => (/^[A-Z]{2}/.test(match) || ibanChecks(match.replace(/[ -]/g, "")) ? "[iban]" : match);
 
 // Between a phone number's digits: one or two spaces, dots, no-break spaces or dashes
-const PHONE_GAP = String.raw`[ .\u00a0\u2013-]{0,2}`;
+const GAP = String.raw`[ .\u00a0\u2013-]`;
+const PHONE_GAP = String.raw`${GAP}{0,2}`;
 const MONTH = String.raw`(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?`;
 // After a date: no digit, or the start of another date ("1990-05-141990-05-14")
 const DATE_END = String.raw`(?=\D|\d{1,4}[-/.]\d|$)`;
@@ -203,6 +204,10 @@ const ORDINAL_DAY = String.raw`\d{1,2}(?:st|nd|rd|th)?`;
 // IDs), but a word can be ("phone0412345678", "Payment4242...", "0412345678x1")
 const NOT_IN_RUN_AFTER = String.raw`(?<!\d[A-Za-z]{0,24}|(?<![A-Za-z0-9])[A-Fa-f]{1,24})`;
 const NOT_IN_RUN_BEFORE = String.raw`(?!\d|[A-Fa-f]{1,24}(?:\d|(?![A-Za-z0-9])))`;
+// A number written in groups, as no ID's digits are, can have anything glued on to it ("Call 0412 345
+// 678abc"): one with a gap in its first or last digits (fewer than a number written whole holds)
+const GROUPED_FROM_HERE = String.raw`(?=\d{1,8}${GAP})`;
+const GROUPED_TO_HERE = String.raw`(?<=${GAP}\d{1,8})`;
 // Nor inside a UUID, whose groups of hex digits are apart by dashes as a phone number's can be
 // ("3af51700-0412-4123-..."). `marker`: what a shape found anywhere else becomes, or a function of it.
 const UUID = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/g;
@@ -270,7 +275,8 @@ const TEXT_PATTERNS = [
   // is a phone number's digits), so each digit starts a number at most once, but after a number of
   // its own ("order 12 4242...", "...4242 5555..."). Written in groups, as no ID is, anything can
   // follow it.
-  [new RegExp(String.raw`(?<![\d+]|\d[.-]|(?:\d[ .-]|\+|\()\d{1,4}\)?[ ])${NOT_IN_RUN_AFTER}[2-6]\d(?:[ .-]?\d){11,17}(?!\d)(?:${NOT_IN_RUN_BEFORE}|(?<=[ .-]\d{1,12}))`, "g"),
+  [new RegExp(String.raw`(?<![\d+]|\d[.-]|(?:\d[ .-]|\+|\()\d{1,4}\)?[ ])(?:${NOT_IN_RUN_AFTER}|${GROUPED_FROM_HERE})[2-6]\d(?:[ .-]?\d){11,17}(?!\d)` +
+    String.raw`(?:${NOT_IN_RUN_BEFORE}|${GROUPED_TO_HERE})`, "g"),
     outsideUuids(cardOrNot), "card"],
   // Phone numbers, wherever they are written ("phone0412345678"): a country code ("+61", "(+61)")
   // and 7 to 13 digits more, among them an area or trunk code in brackets ("+61 (0) 412 ...",
@@ -281,7 +287,7 @@ const TEXT_PATTERNS = [
   // brackets, as no ID does, can have letters and digits straight after it ("+61412345678a1").
   [new RegExp([
     String.raw`(?:(?<!\+)\+|\(\+)\d{1,3}\)?(?:${PHONE_GAP}(?:\(\d{1,4}\)|\d)){7,13}(?!\d)`,
-    String.raw`(?<![\d+])${NOT_IN_RUN_AFTER}0(?:${PHONE_GAP}\d){8,12}(?!\d)${NOT_IN_RUN_BEFORE}`,
+    String.raw`(?<![\d+])(?:${NOT_IN_RUN_AFTER}|${GROUPED_FROM_HERE})0(?:${PHONE_GAP}\d){8,12}(?!\d)(?:${NOT_IN_RUN_BEFORE}|${GROUPED_TO_HERE})`,
     String.raw`\((?:0\d{1,3}|[2-9]\d{2})\)(?:${PHONE_GAP}\d){7,12}(?!\d)`,
     String.raw`(?<![\d+.])${NOT_IN_RUN_AFTER}(?:(?:61|64|44)\d{8,13}|1\d{10})(?!\d)${NOT_IN_RUN_BEFORE}`,
   ].join("|"), "g"), outsideUuids("[phone]"), "phone"],

@@ -90,6 +90,13 @@ test.each([
   ["letters and digits after a card number in groups", "4242 4242 4242 4242a1", ["4242"]],
   ["an IBAN in capitals straight after a phone number", "0412345678DE89370400440532013000", ["0412345678", "DE89"]],
   ["an IBAN in lower case", "iban: x, de89370400440532013000", ["de89", "3704"]],
+  ["hex letters after a phone number in groups", "Call 0412 345 678abc now", ["345 678"]],
+  ["hex letters after a phone number in dotted groups", "Call 0412.345.678fa now", ["345.678"]],
+  ["hex letters before a phone number in groups", "abc0412 345 678", ["345 678"]],
+  ["a word after a phone number with a country code", "SMS +61412345678x", ["412345678"]],
+  ["a dash and hex letters after a phone number", "Call 0412 345 678-abc now", ["345 678"]],
+  ["hex letters after a card number in groups", "4242 4242 4242 4242abc", ["4242"]],
+  ["hex letters before a card number in groups", "abc4242 4242 4242 4242", ["4242"]],
   ["an IBAN in capitals, in groups, straight after a phone number", "0412345678DE89 3704 0044 0532 0130 00", ["0412345678", "DE89", "3704"]],
 ])("scrubbing removes a shape with %s", (_kind, text, parts) => {
   expectGone(text, parts);

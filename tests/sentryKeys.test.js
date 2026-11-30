@@ -5,6 +5,14 @@
 const { scrubEvent } = require("../src/monitoring");
 const { scrub, expectFiltered: expectGone } = require("./scrubHelpers");
 
+// A key straight after a closing bracket, as an object printed into text or an index leaves it
+test.each([
+  ["Error: [object Object]password=hunter2", "hunter2"], ["a[1]password=hunter2", "hunter2"],
+  ["users[0]email=jane@x", "jane"], ["[object Object]name: Jane Citizen", "Jane"],
+])("scrubbing removes the value in %s", (text, part) => {
+  expectGone(text, [part]);
+});
+
 // Credentials, sessions and the people a record names
 test.each([
   "credentials", "pass", "pw", "session", "sid", "jwt", "auth", "x-access", "fcm", "holder", "owner", "recipient", "contact",

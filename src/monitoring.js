@@ -602,13 +602,16 @@ const TIMESTAMP_AFTER_KEY = /(?:19|20)\d{2}-\d{2}-\d{2}(?:T|[ \t]+(?:at[ \t]+)?)
 const holdsSecret = holdsOneOf(["token", "secret", "password", "passwd", "pwd", "passcode", "credential", "apikey", "jwt"],
   ["pass", "pw", "sid", "session"]);
 // Words after a secret's key that say what happened to it, not what it is ("token expired")
-const SAYS_WHAT_HAPPENED = String.raw`(?:expired|invalid|missing|required|revoked|rejected|refreshed|mismatch|incorrect|` +
+const SAYS_WHAT_HAPPENED = String.raw`(?:expired|invalid|missing|required|revoked|rejected|refresh(?:ed)?|rotated|stored|registered|failed|mismatch|incorrect|` +
   String.raw`changed|updated|verified|created|deleted|provided|accepted|generated|unavailable|malformed|length|policy|` +
   String.raw`strength|format)(?![\w-])`;
 // A secret's value with nothing between it and its key: a quote or a bracket, or a word with a digit
 // in it or of six letters or more, but for one that says what happened to the secret, and the rest
 // of the line after it
 const SECRET_VALUE_START = String.raw`(?:["'(]|(?!${SAYS_WHAT_HAPPENED})(?:[^\s"'(]*\d|[^\s"'(]{6}))`;
+const HAPPENED_WORD = new RegExp(String.raw`^${SAYS_WHAT_HAPPENED}`, "i");
+// A word that holds a digit, and the rest of the line after it
+const DIGIT_WORD_AFTER_KEY = /\S*\d[^\r\n]*/y;
 const SECRET_AFTER_KEY = new RegExp(String.raw`${SECRET_VALUE_START}[^\r\n]*`, "iy");
 const SECRET_WORD = new RegExp(String.raw`^${SECRET_VALUE_START}`, "i");
 // A name's: a quote or a bracket, or a capitalised word ("name Jane Citizen", "Name Jane")
@@ -668,6 +671,15 @@ function wordValue(text, words, { writtenAt, keyEnd }, read) {
       continue;
     }
     const next = words[i + 1][0];
+    // After a word that says what happened to a secret, the word after it is the value when it holds a
+    // digit ("password expired hunter2xyz", "token invalid 123456"), and none when it doesn't ("token
+    // expired", "Token registered (android)")
+    if (secret && HAPPENED_WORD.test(next)) {
+      const after = words[i + 2];
+      if (after && /\d/.test(after[0])) return { at: writtenAt + after.index, from: keyEnd, lineEnd: lineEndOf(text, keyEnd), inKey: true };
+      const value = !after && read(DIGIT_WORD_AFTER_KEY, keyEnd);
+      if (value) return value;
+    }
     // A number a separator follows is the key's index ("password 2: ..."), not its value
     const startsValue = /^["'(]/.test(next) || (secret ? !/^#?\d+$/.test(next) && SECRET_WORD.test(next) : /^[A-Z]/.test(next));
     if (startsValue) return { at: writtenAt + words[i + 1].index, from: keyEnd, lineEnd: lineEndOf(text, keyEnd), inKey: true };

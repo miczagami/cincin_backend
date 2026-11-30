@@ -245,9 +245,20 @@ test.each([
   expectGone(text, parts);
 });
 
+// A secret's value after a word that says what happened to it: the next word, when it holds a digit
+test.each([
+  ["an expired password", "Login: password expired hunter2xyz", ["hunter2xyz"]],
+  ["an invalid token of digits", "token invalid 123456", ["123456"]],
+  ["a token that didn't match", "CSRF token mismatch abc123def456", ["abc123def456"]],
+  ["an invalid token", "token invalid abc123def456", ["abc123def456"]],
+])("scrubbing removes %s after what happened to it", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
 test.each([
   "token expired", "password reset failed", "name taken", "Token refreshed for user-7f3a", "Invalid password length",
-  "the name of the game",
+  "the name of the game", "Token registered (android)", "token stored", "token rotated", "password failed", "token refresh",
+  "token expired ... retry",
 ])("scrubbing keeps %s", (text) => {
   expect(scrub(text)).toBe(text);
 });

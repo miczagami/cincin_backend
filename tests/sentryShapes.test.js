@@ -185,6 +185,7 @@ test.each([
   ['[{"u":"postgres://u:p"},"ops@example.com"]', '[{"u":"postgres://u:p"},"[email]"]'],
   ['{"a":{"u":"postgres://u:p"},"to":"ops@example.com"}', '{"a":{"u":"postgres://u:p"},"to":"[Filtered]'],
   ['{"postgres://u:p":"ops@example.com"}', '{"postgres://u:p":"[email]"}'],
+  ['[{"u":"postgres://u:p"},{"ops@example.com":"x"}]', '[{"u":"postgres://u:p"},{"[email]":"[Filtered]'],
   // and a spaced shape, which is one word once it is gone
   ["http://u:+61 412 345 678pw@db/x", "http://[Filtered]/x"],
 ])("scrubbing reads a link's password across a double quote that closes no string: %j", (text, scrubbed) => {
@@ -249,6 +250,12 @@ test.each([
   ['postgres://u:hun",ter2@db.example.com-replica:5432/app', "postgres://[Filtered]"],
   ['postgres://u:^4IZW"rGF0eIp<f",1<t@db.example.com-1', "postgres://[Filtered]"],
   ['postgres://u:hun",ter2@db.example.com_x failed', "postgres://[Filtered]"],
+  // or a "://" before it, or a double quote in it before the address (backend QA round 22, NEW-7)
+  ["postgres://u:hunter2://x@db.example.com", "postgres://[Filtered]"],
+  ["mongodb+srv://u:ab://cd@cluster0.example.net/db", "mongodb+srv://[Filtered]"],
+  ["postgres://u:pa://ss@db.example.com:5432/x", "postgres://[Filtered]"],
+  ['DATABASE_URL=postgresql://cincin:&{Sx`s8G"}jecqS-"1XH@db.example.com:5432/cincin', "DATABASE_URL=postgresql://[Filtered]"],
+  ['DATABASE_URL=postgresql://cincin:9bzfx":S1ZcGN7M"eLIE@db.example.com:5432/cincin', "DATABASE_URL=postgresql://[Filtered]"],
 ])("scrubbing filters the rest of the line after a link's password read across a closing quote or a \"://\": %j", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);
@@ -281,6 +288,9 @@ test.each([
   ["postgres://u:s3cret@password.example.com/app", "postgres://[Filtered]/app"],
   ["postgres://u:p4ss@passwordZq9valueQ", "postgres://[Filtered]"],
   ['https://u:p@password":"Zq9valueQ', 'https://[Filtered]":"[Filtered]'],
+  // whichever key's word a dotted host holds (backend QA round 22)
+  ["http://u:p@api_key.example.com abc123", "http://[Filtered] abc123"],
+  ["http://u:p@password.example.com hunter2", "http://[Filtered] hunter2"],
 ])("scrubbing takes a host that is no key's word with a link's credentials: %j", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);

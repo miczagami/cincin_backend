@@ -227,6 +227,7 @@ test.each([
   ["a display name set", "display name of jane@example.com set to Jane Citizen", ["Jane", "Citizen"]],
   ["a display name changed", "Display name for jane@example.com changed to Jane Citizen", ["Jane", "Citizen"]],
   ["a password for a phone number", "password for +61412345678 is hunter2", ["hunter2"]],
+  ["a password for a quoted email", 'password for "jane@example.com" is hunter2', ["hunter2"]],
   ["a value after an email in a key's brackets", "user[]jane@ex.com is hunter2", ["hunter2"]],
   ["a value after a marker in a query's key", "params[email] is jane.citizen", ["jane.citizen"]],
 ])("scrubbing removes the value of %s, with a shape or a marker before a parting word", (_kind, text, parts) => {

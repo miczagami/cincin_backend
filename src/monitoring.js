@@ -456,8 +456,8 @@ const NEXT_QUOTED_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2})[A-Za-z_][\w-]*
 // it ("is: ...")
 // A fullwidth colon or a "#" too ("Acc#1234"), a separator URL-encoded twice ("name%253DJane"), and a
 // dash, a bar or a tilde between spaces ("name — Jane"). A shape gone between a key and a parting word
-// is no key of its own: the key reads past it ("password for jane@example.com is ...")
-const SEPARATOR = String.raw`(?:\s*(?:=>|->|[:=\uff1a#]|%3[AaDd]|%253[AaDd])|[ \t]+(?:(?:${markerPattern(...Object.keys(MARKERS))})[ \t]+)?${PARTING_WORD}(?:[ \t]*[:=])?|[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t]))`;
+// is no key of its own, quoted or not: the key reads past it ("password for jane@example.com is ...")
+const SEPARATOR = String.raw`(?:\s*(?:=>|->|[:=\uff1a#]|%3[AaDd]|%253[AaDd])|[ \t]+(?:["'\`]?(?:${markerPattern(...Object.keys(MARKERS))})["'\`]?[ \t]+)?${PARTING_WORD}(?:[ \t]*[:=])?|[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t]))`;
 // An index or a key in brackets after a key, as a query string or a flattened object writes it
 // ("guestPlayerNames[]=", "names.1:", "name[first]=", "user[phone]="). A key can start after a
 // dot ("card.number", "user.2fa_secret"), the path before it read with it (parentPath), but not at

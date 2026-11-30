@@ -221,23 +221,27 @@ const CUID = /^c[a-z0-9]{20,31}$/;
 const RUN_READ = 64;
 const IS_ALNUM = /[A-Za-z0-9]/;
 // `match`, at `at` in `text`, with the letters and digits either side of it: the run it is in, when
-// it holds no other character (as no ID does)
+// it holds no other character (as no ID does), and the part of it before the match
 function runAround(match, at, text) {
   let from = at;
   while (from > 0 && at - from < RUN_READ && IS_ALNUM.test(text[from - 1])) from -= 1;
   let to = at + match.length;
   while (to < text.length && to - at - match.length < RUN_READ && IS_ALNUM.test(text[to])) to += 1;
-  return text.slice(from, to);
+  return { run: text.slice(from, to), before: text.slice(from, at) };
 }
-const inCuid = (match, at, text) => CUID.test(runAround(match, at, text));
 const inIdRun = (match, at, text) => {
-  const run = runAround(match, at, text);
+  const { run } = runAround(match, at, text);
   return HEX_ID.test(run) || CUID.test(run);
+};
+// An IBAN is read in a run of hex digits after digits alone ("4242de89370400440532013000") or another
+// IBAN, as its check digits tell it from them (ibanOrNot), but not after any other hex letter, as in
+// a hash
+const ibanInId = (match, at, text) => {
+  const { run, before } = runAround(match, at, text);
+  return CUID.test(run) || (HEX_ID.test(run) && /[a-f]/.test(before.replace(/[a-f]{2}(?=\d{2})/g, "")));
 };
 // Nor inside a UUID, whose groups of hex digits are apart by dashes as a phone number's can be
 // ("3af51700-0412-4123-..."). `marker`: what a shape found anywhere else becomes, or a function of it.
-// An IBAN is read inside a run of hex digits ("4242de89370400440532013000"), as its check digits tell
-// it from one (ibanOrNot), but not in a cuid's (outsideUuidsAndCuids).
 const UUID = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/g;
 const UUID_LENGTH = 36;
 const outsideUuidsAnd = (inId) => (marker) => (match, ...rest) => {
@@ -251,7 +255,7 @@ const outsideUuidsAnd = (inId) => (marker) => (match, ...rest) => {
   return typeof marker === "function" ? marker(match) : marker;
 };
 const outsideIds = outsideUuidsAnd(inIdRun);
-const outsideUuidsAndCuids = outsideUuidsAnd(inCuid);
+const outsideUuidsAndIbanIds = outsideUuidsAnd(ibanInId);
 // A row Postgres failed to write and the lines after it, as many as a quote opened runs over
 const FAILED_ROW = new RegExp(String.raw`(Failing row contains )(\([^\r\n]*(?:${LINE_BREAK}[^\r\n]*){0,${QUOTED_LINES}})`, "g");
 /**
@@ -346,8 +350,8 @@ const TEXT_PATTERNS = [
   // ("0412345678DE89...", "4242 4242 4242 4242de89..."), and not to a letter or a digit after it, but
   // for another IBAN's start (IBAN_END)
   { pattern: new RegExp(String.raw`(?<![A-Za-z])[A-Za-z]{2}\d{2}[ -]?[A-Za-z0-9]{4}(?:[ -]?(?=[A-Za-z]{0,3}\d)[A-Za-z0-9]{4}){1,6}` +
-    String.raw`(?:[ -]?(?=[A-Za-z]{0,2}\d)[A-Za-z0-9]{1,3})?${IBAN_END}`, "g"), replacement: outsideUuidsAndCuids(ibanOrNot) },
-  { pattern: new RegExp(String.raw`(?<![A-Za-z])[A-Z]{2}\d{2}[A-Z0-9]{11,30}${IBAN_END}`, "g"), replacement: outsideUuidsAndCuids(MARKERS.iban) },
+    String.raw`(?:[ -]?(?=[A-Za-z]{0,2}\d)[A-Za-z0-9]{1,3})?${IBAN_END}`, "g"), replacement: outsideUuidsAndIbanIds(ibanOrNot) },
+  { pattern: new RegExp(String.raw`(?<![A-Za-z])[A-Z]{2}\d{2}[A-Z0-9]{11,30}${IBAN_END}`, "g"), replacement: outsideUuidsAndIbanIds(MARKERS.iban) },
   // Not inside a run of digits, nor straight after a phone number's group ("+61 412 345 678 4242...",
   // "(02) 9876 5432..." are a phone number's digits), so each digit starts a number at most once, but after a number of
   // its own ("order 12 4242...", "...4242 5555..."), and not in an ID (outsideIds).

@@ -251,11 +251,12 @@ const TEXT_PATTERNS = [
   { pattern: /(Failing row contains )\([^\r\n]*/g, replacement: `$1${FILTERED}` },
   // A Slack webhook's path, which posts to its channel
   { pattern: /(hooks\.slack\.com\/services\/)[\w/-]+/gi, replacement: `$1${MARKERS.token}` },
-  // The user and password in a URL ("postgresql://cincin:s3cret@db"), before the host: up to the first
-  // "@" a host follows, whole to a "/", the query or the end, as a password can hold an "@", a "/", a
-  // "?" or a "#" ("p@ss/w0rd", "pa?ss"), and at most so far; the host holds none of them, so a query's
-  // address ("?owner=ops@example.com") is no host
-  { pattern: /(?<=:\/\/)[^\s/@:]*:\S{1,256}?(?=@[^\s/@]*?(?:[\s/?#]|$))/g, replacement: FILTERED },
+  // The user and password in a URL ("postgresql://cincin:s3cret@db"), before the host: up to the "@"
+  // that has no other between it and the end of the host (a space, a "/" or the end), as a password
+  // can hold an "@", a "/", a "?" or a "#" ("p@ss/w0rd", "p@ss?w0rd"), and at most so far. An address
+  // in the query after a path ("/x?owner=ops@example.com") is no host; one straight after the host
+  // ("@redis?client=ops@example.com") is read as it, and the host goes with the password.
+  { pattern: /(?<=:\/\/)[^\s/@:]*:\S{1,256}?(?=@[^\s/@]*(?:[\s/]|$))/g, replacement: FILTERED },
   // The lookbehind starts a match only where an address can start, so a long run of word
   // characters is read once, not once from every position in it. It reads the text as it was,
   // so an address joined on to the one before ("jane@ex.com+bob@ex.org") can't start a match of

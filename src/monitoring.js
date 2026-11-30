@@ -519,9 +519,10 @@ const NEXT_QUOTED_WORD = String.raw`[ \t]+(?:(?![A-Za-z]{2}\d{2})[A-Za-z_][\w-]*
 // in three brackets or quotes at most around those ("(([email]))", "<([date])>", '"([card])"',
 // "((([email])))"), each spaced from the next or not, by a few spaces or tabs at most ("( [card] )",
 // "< ( [date] ) >")
-// Its brackets and quotes are plain ones, an encoded quote opening none, so none closes one either
+// Its brackets and quotes are plain ones, an encoded quote opening none, so none closes one either.
+// A brace closes one too, as one opened in a brace is a key ("{[date]} is ...": OPENED_BEFORE)
 const MARKER_OPENER = String.raw`[<(["'\`]`;
-const MARKER_CLOSER = String.raw`[>)\]"'\`]`;
+const MARKER_CLOSER = String.raw`[>)\]}"'\`]`;
 const MARKER_NESTING = 3;
 const MARKER_SPACING_LENGTH = 4;
 const MARKER_SPACING = String.raw`[ \t]{0,${MARKER_SPACING_LENGTH}}`;

@@ -80,6 +80,10 @@ test.each(["127.0.0.1", "db"])("scrubbing removes a host's port and long path as
   expect(scrubbed).toBe("GET http://[Filtered]/tail failed");
   expect(scrub(scrubbed)).toBe(scrubbed);
 });
+// and with more joined on to the address's domain, as the email shape reads it
+test("scrubbing removes a host's port and long path as a password, with an address and another joined on to it", () => {
+  expect(scrub(`GET http://db:4194/${"a/".repeat(150)}jane@ex.com+bob@ex.org/t failed`)).toBe("GET http://[Filtered]/t failed");
+});
 
 // and a short path, or a query
 test.each([

@@ -296,6 +296,7 @@ test.each([
   ["a password after an email's marker in brackets in quotes, before a colon", '"([email])": hunter2', ["hunter2"]],
   ["a name after a date's marker spaced in quotes, before a colon", '" [date] ": Jane Citizen', ["Jane", "Citizen"]],
   ["a password after a Stripe key in angle brackets in backticks, spaced, before a parting word", "`< sk_live_abcdefghij123456 >` is hunter2", ["hunter2"]],
+  ["a password after a date in spaced double brackets in quotes, before a colon", '"(( 1990-05-14 ))": hunter2', ["hunter2"]],
   ["a password for an email in brackets spaced by a tab and a space, before a colon", "password for (\t jane@example.com \t): hunter2", ["hunter2"]],
   ["a password for a date in brackets, before a URL-encoded colon", "password for (1990-05-14)%3A hunter2", ["hunter2"]],
   ["a password for a date in brackets, before a URL-encoded equals sign", "password for (1990-05-14)%3D hunter2", ["hunter2"]],

@@ -214,6 +214,7 @@ test.each([
   ['["postgres://u:p"],x@db', '["postgres://[Filtered]'],
   ["postgres://u:pa://ss@db/x", "postgres://[Filtered]"],
   ["postgres://u:ab://cd@db/x", "postgres://[Filtered]"],
+  ["postgres://Zuser9:ab://cd@db.example.com/x", "postgres://[Filtered]"],
   ["redis://:s3cret://@cache", "redis://[Filtered]"],
   // and one that starts with "//"
   ["postgres://u://hunter2@db/x", "postgres://[Filtered]"],

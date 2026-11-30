@@ -547,8 +547,9 @@ function valueSpan(text, written, { noSeparator, writtenAt, keyEnd }) {
     return (afterWord?.inKey && afterWord) || numberInKey(text, words, { writtenAt, keyEnd }) || read(TO_LINE_END, keyEnd) ||
       { at: keyEnd, lineEnd: keyEnd };
   }
-  // After a secret's word, its value is read first ("password 12345678: too common")
-  if (afterWord && isSecretWord(words, words.length - 1)) return afterWord;
+  // After a secret's word, its value is read first ("password 12345678: too common"), as is one the
+  // key's words ran on into, whatever is after it ("password hunter2 2026-11-29T10:00:00Z rejected")
+  if (afterWord && (afterWord.inKey || isSecretWord(words, words.length - 1))) return afterWord;
   for (const reader of [numberAfter(written.lastTwoWords, written.whole), TIMESTAMP_AFTER_KEY, KEY_GOES_ON]) {
     const value = reader && read(reader, keyEnd);
     if (value) return value;

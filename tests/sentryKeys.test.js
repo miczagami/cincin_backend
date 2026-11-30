@@ -182,6 +182,17 @@ test.each([
   expectGone(text, parts);
 });
 
+// A value straight after its key keeps the key's reading when a timestamp follows the value: the
+// timestamp is no value of a word of the key's
+test.each([
+  ["a password", "password hunter2 2026-11-29T10:00:00Z rejected", ["hunter2"]],
+  ["a name", "name Jane Citizen 2026-11-29T10:00:00Z", ["Jane", "Citizen"]],
+  ["a token", "token abc123def456 2026-11-29T10:00:00Z", ["abc123def456"]],
+  ["a secret key", "secret key s3cr3tvalue 2026-11-29T10:00:00Z", ["s3cr3tvalue"]],
+])("scrubbing removes %s written straight after its key with a timestamp after it", (_kind, text, parts) => {
+  expectGone(text, parts);
+});
+
 // A code written straight on to its key, or before the words that say what it is
 test.each([
   ["a one-time code in capitals", "OTP482913", ["482913"]],

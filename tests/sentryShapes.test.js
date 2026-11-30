@@ -171,7 +171,7 @@ test.each([
 });
 
 // A password can hold a double quote, raw or escaped, which ends its run only where it closes a
-// string: before a ",", ":", "}" or "]", or the end of its line (backend QA round 20); a user holds none
+// string: before a ",", ":", "}" or "]", or the end of its line (backend QA round 20)
 test.each([
   ['postgres://u:hun"ter2@db/app', "postgres://[Filtered]/app"],
   ['DATABASE_URL=postgresql://cincin:"s3cret"@db:5432/cincin', "DATABASE_URL=postgresql://[Filtered]/cincin"],
@@ -218,6 +218,21 @@ test.each([
   ["http://jane@ex.com:pw@db@<Jane Citizen,;x", "http://[email]:[Filtered]"],
   ["http://;[date][phone]:@\n was Jane Citizen", "http://;[date][phone]:[Filtered]"],
 ])("scrubbing reads a shape before a link's \":\" as a key: %j", (text, scrubbed) => {
+  expect(scrub(text)).toBe(scrubbed);
+  expect(scrub(scrubbed)).toBe(scrubbed);
+});
+
+// Any other user is a user, a bracket at its end or a double quote in it too, but for a double quote
+// that closes a string before a ",", "}" or "]", so a later field in compact JSON is no password of
+// it (review round 20)
+test.each([
+  ["http://admin[1]:hunter2@db/x", "http://[Filtered]/x"],
+  ["postgres://[u]:hunter2@db", "postgres://[Filtered]"],
+  ["postgres://u]:hunter2@db", "postgres://[Filtered]"],
+  ['postgres://u":hunter2@db', "postgres://[Filtered]"],
+  ['postgres://"admin":hunter2@db', "postgres://[Filtered]"],
+  ['{"proxy":"http://","login":"jane:pw@db"}', '{"proxy":"http://","login":"jane:pw@db"}'],
+])("scrubbing reads a link's user with a bracket or a double quote in it: %j", (text, scrubbed) => {
   expect(scrub(text)).toBe(scrubbed);
   expect(scrub(scrubbed)).toBe(scrubbed);
 });

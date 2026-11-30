@@ -298,6 +298,10 @@ test.each([
   ["a password after a Stripe key, after a plain word", "Charge sk_live_abcdefghij123456 = hunter2", ["hunter2"]],
   ["a password after a private key's marker, after a plain word", "Error for [private key] => hunter2", ["hunter2"]],
   ["a name after a quoted Stripe key's marker, after plain words", "Mail to '[stripe key]': Jane Citizen", ["Jane", "Citizen"]],
+  // a marker in a key's brackets, before a dash, a "#" or a bar
+  ["a password after a Stripe key in a key's brackets, before a dash", "customer[sk_live_abcdefghij123456] \u2014 hunter2", ["hunter2"]],
+  ["a password after a Stripe key in a key's brackets, before a #", "Charge[sk_live_abcdefghij123456]# hunter2", ["hunter2"]],
+  ["a password after a private key's marker in a key's brackets, before a bar", "user[[private key]] | hunter2", ["hunter2"]],
 ])("scrubbing removes the value of %s, with a shape or a marker before a parting word or a separator", (_kind, text, parts) => {
   expectGone(text, parts);
 });

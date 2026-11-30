@@ -502,10 +502,14 @@ const SEPARATOR_SIGN = String.raw`=>|->|[:=\uff1a]|%3[AaDd]`;
 // not: the key reads past it ("password for jane@example.com is ...", "password for
 // <jane@example.com> is ...", "password for (1990-05-14): ...")
 const MARKED_SEPARATOR = String.raw`[ \t]*(?:${SEPARATOR_SIGN})`;
-// A sign, a "#" too ("Acc#1234") or a sign URL-encoded twice ("name%253DJane"), a parting word and any
-// ":" or "=" after it ("is: ..."), or a dash, a bar or a tilde between spaces ("name — Jane")
-const SEPARATOR = String.raw`(?:\s*(?:${SEPARATOR_SIGN}|#|%253[AaDd])|[ \t]+${MARKER_IN_QUOTES}${MARKED_SEPARATOR}|` +
-  String.raw`[ \t]+(?:${MARKER_IN_QUOTES}[ \t]+)?${PARTING_WORD}(?:[ \t]*[:=])?|[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t]))`;
+// A "#" ("Acc#1234") or a sign URL-encoded twice ("name%253DJane")
+const HASH_OR_TWICE_ENCODED = String.raw`#|%253[AaDd]`;
+// A dash, a bar or a tilde between spaces ("name — Jane")
+const SPACED_DASH = String.raw`[ \t]+(?:[\u2014\u2013|~]|--?)(?=[ \t])`;
+// A sign, a "#" too or a sign URL-encoded twice, a parting word and any ":" or "=" after it ("is:
+// ..."), or a spaced dash
+const SEPARATOR = String.raw`(?:\s*(?:${SEPARATOR_SIGN}|${HASH_OR_TWICE_ENCODED})|[ \t]+${MARKER_IN_QUOTES}${MARKED_SEPARATOR}|` +
+  String.raw`[ \t]+(?:${MARKER_IN_QUOTES}[ \t]+)?${PARTING_WORD}(?:[ \t]*[:=])?|${SPACED_DASH})`;
 // An index or a key in brackets after a key, as a query string or a flattened object writes it
 // ("guestPlayerNames[]=", "names.1:", "name[first]=", "user[phone]="). A key can start after a
 // dot ("card.number", "user.2fa_secret"), the path before it read with it (parentPath), but not at
@@ -776,8 +780,10 @@ function parentPath(text, keyAt) {
 }
 
 // A shape's marker a key reads past before a parting word or a separator ("password for [email] is",
-// "Mail to <[email]>: ..."): a key of the key's, as the marker is one alone ("[email] is ...")
-const MARKER_BEFORE_SEPARATOR = new RegExp(String.raw`${MARKER_IN_QUOTES}(?=[ \t]+${PARTING_WORD}|${MARKED_SEPARATOR})`);
+// "Mail to <[email]>: ...", "user[[private key]] | ..."): a key of the key's, as the marker is one
+// alone ("[email] is ...")
+const MARKER_BEFORE_SEPARATOR = new RegExp(
+  String.raw`${MARKER_IN_QUOTES}(?=[ \t]+${PARTING_WORD}|${MARKED_SEPARATOR}|\s*(?:${HASH_OR_TWICE_ENCODED})|${SPACED_DASH})`);
 
 // Emails, tokens, phone numbers and IBANs go by their shape first, so a key's value is read with
 // them gone, and a text scrubbed once is scrubbed whole ("user[]jane@ex.com=x" is "user[][email]=").

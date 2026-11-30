@@ -100,6 +100,21 @@ test.each([
   expect(scrub(scrubbed)).toBe(scrubbed);
 });
 
+// QA round 19: in compact JSON a link's password is no longer than its string, so a double quote
+// ends it, and an address in a later field goes by its shape, the field's key staying
+test.each([
+  ['{"url":"http://localhost:4100/api/users","email":"jane.citizen@example.com"}', '{"url":"http://localhost:4100/api/users","email":"'],
+  ['{"dsn":"http://u:pw@db.example.com","to":"ops@example.com"}', '{"dsn":"http://[Filtered]","to":"'],
+  ['{"dsn":"postgres://u:9#Secret@db","to":"ops@example.com"}', '{"dsn":"postgres://[Filtered]","to":"'],
+  ['{"dsn":"http://127.0.0.1:4194/a@db.example.com","to":"ops@example.com"}', '{"dsn":"http://[Filtered]","to":"'],
+  ['{"dsn":"postgres://u:2024/a@db.example.com","to":"jane.citizen@example.com"}', '{"dsn":"postgres://[Filtered]","to":"'],
+])("scrubbing ends a link's password at a double quote in compact JSON: %j", (text, start) => {
+  const once = scrub(text);
+  expect(once.startsWith(start)).toBe(true);
+  for (const part of ["example.com", "jane", "ops@", "Secret", "pw@"]) expect(once).not.toContain(part);
+  expect(scrub(once)).toBe(once);
+});
+
 // An address glued on to a host after any sign goes whole, its domain too
 test.each([",", "(", ";", ":", "!", "*", "'", "~", "$", "|", "+", "%3F", "?a=1;"])("scrubbing removes the credentials and an address after a host and a %j", (sign) => {
   const scrubbed = scrub(`GET http://u:pw@127.0.0.1:4194${sign}jane@mail-x.org failed`);

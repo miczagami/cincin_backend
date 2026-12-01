@@ -87,6 +87,35 @@ describe("account emails", () => {
     expect(captured.output()).toContain(`user ${USER.id}`);
     expect(captured.output()).not.toContain(USER.email);
   });
+
+  test("in development, the stand-in logs the link, so the flow can be finished locally", async () => {
+    config.env = "development";
+    config.email.sendgridApiKey = undefined;
+
+    await notificationService.sendAccountEmail(USER.email, { ...ACCOUNT_EMAIL, userId: USER.id });
+
+    expect(captured.output()).toContain(ACCOUNT_EMAIL.actionUrl);
+  });
+
+  test("in test, the stand-in stands in without logging the link or its token", async () => {
+    config.env = "test";
+    config.email.sendgridApiKey = undefined;
+    require("@sendgrid/mail").send.mockClear();
+
+    await expect(notificationService.sendAccountEmail(USER.email, { ...ACCOUNT_EMAIL, userId: USER.id })).resolves.toBe(true);
+
+    expect(captured.output()).not.toContain("token=abc");
+    expect(require("@sendgrid/mail").send).not.toHaveBeenCalled();
+  });
+
+  test("in production, an account email is never logged with its link", async () => {
+    config.env = "production";
+    config.email.sendgridApiKey = undefined;
+
+    await notificationService.sendAccountEmail(USER.email, { ...ACCOUNT_EMAIL, userId: USER.id });
+
+    expect(captured.output()).not.toContain("token=abc");
+  });
 });
 
 const NOTIFICATION_EMAIL = {

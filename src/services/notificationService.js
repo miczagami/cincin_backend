@@ -620,13 +620,16 @@ async function sendEmailNotification(email, { userId, title, body, data, type })
  * Send an account email with a single action link (verify email, reset password).
  * Logs name the recipient by `userId`, never by address.
  * Unlike notification emails these bypass preferences, and click tracking is off
- * so the token link isn't rewritten. Without SendGrid outside production the link
- * is logged instead, so the flow can be completed locally.
+ * so the token link isn't rewritten. Without SendGrid outside production the email
+ * is logged instead, with its link only in development, so the flow can be completed locally.
  * @returns {Promise<boolean>} whether the email was sent (or logged)
  */
 async function sendAccountEmail(email, { userId, type, subject, heading, body, actionUrl, actionLabel }) {
   if (!config.email.sendgridApiKey && config.env !== "production") {
-    console.log(`[Email Mock] → user ${userId} | ${subject} | ${actionUrl}`);
+    // The link carries a token that signs the player in or resets their password: only a
+    // developer's own machine prints it
+    const link = config.env === "development" ? ` | ${actionUrl}` : "";
+    console.log(`[Email Mock] → user ${userId} | ${subject}${link}`);
     return true;
   }
 

@@ -181,6 +181,10 @@ module.exports = {
     sendgridApiKey: process.env.SENDGRID_API_KEY || null,
     fromAddress: process.env.EMAIL_FROM_ADDRESS || "noreply@playcincin.com",
     fromName: process.env.EMAIL_FROM_NAME || "CinCin",
+    // Without SendGrid, an account email is logged in its place, and its link carries a token that
+    // signs the player in or resets their password: printed only where NODE_ENV says development,
+    // never because NODE_ENV is unset (env defaults to development)
+    logsAccountLinks: process.env.NODE_ENV === "development",
   },
 
   // ═══════════════════════════════════════════

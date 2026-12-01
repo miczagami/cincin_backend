@@ -982,6 +982,36 @@ function scrubString(text, length = VALUE_LENGTH) {
     return FILTERED;
   }
 }
+
+/**
+ * What a log line prints of a text that can quote a player's input (an error's message), scrubbed.
+ * A text longer than VALUE_LENGTH (a message quoting a request body of megabytes) is read only that
+ * far, and cut, as scrubString cuts one. A text the scrubber fails on is printed filtered, as
+ * scrubString sends it.
+ */
+function scrubLogText(text) {
+  try {
+    if (text.length <= VALUE_LENGTH) return scrubText(text);
+    return scrubbedBeforeSplit(text.slice(0, VALUE_LENGTH)) + CUT;
+  } catch {
+    return FILTERED;
+  }
+}
+
+/**
+ * What a log line prints of an error: its name, its code if it has one and its message, scrubbed
+ * (scrubLogText), then with `frames` its stack's frames. Never fields such as a Prisma error's meta
+ * or an error's cause: their free text (a guess, a name) is no shape the scrubber knows.
+ */
+function errorLogText(err, { frames = false } = {}) {
+  const message = String(err?.message ?? err);
+  const code = err?.code === undefined ? "" : ` (${err.code})`;
+  const head = scrubLogText(`${err?.name ?? "Error"}${code}: ${message}`);
+  if (!frames) return head;
+  const stackFrames = String(err?.stack ?? "").split("\n").filter((line) => /^\s+at /.test(line)).join("\n");
+  return stackFrames ? `${head}\n${scrubLogText(stackFrames)}` : head;
+}
+
 // Longer than any shape the scrubber reads
 const SPLIT_MARGIN = 4096;
 /**
@@ -1172,4 +1202,4 @@ function warnIfMonitoringNotStarted(env = process.env) {
 /** Send what is still queued before the process exits. Resolves within `timeoutMs`. */
 const flushReports = (timeoutMs = 2000) => Sentry.close(timeoutMs);
 
-module.exports = { sentryOptions, scrubEvent, scrubText, reportError, withReportDetail, monitorCronJob, warnIfMonitoringNotStarted, flushReports };
+module.exports = { sentryOptions, scrubEvent, scrubLogText, errorLogText, reportError, withReportDetail, monitorCronJob, warnIfMonitoringNotStarted, flushReports };

@@ -11,7 +11,7 @@ const express = require("express");
 const router = express.Router();
 const cellarClubService = require("../services/cellarClubService");
 const { requireAuth, requireAgeVerified } = require("../middleware/auth");
-const { validate, createClubRules, joinClubRules, startSeasonRules } = require("../validators/cellarClub");
+const { validate, createClubRules, updateClubRules, joinClubRules, startSeasonRules } = require("../validators/cellarClub");
 
 // All club routes require auth + age verification
 router.use(requireAuth, requireAgeVerified);
@@ -45,7 +45,7 @@ router.get("/:clubId", async (req, res, next) => {
 });
 
 // PATCH /api/clubs/:clubId — update club settings (admin)
-router.patch("/:clubId", async (req, res, next) => {
+router.patch("/:clubId", updateClubRules, validate, async (req, res, next) => {
   try {
     const club = await cellarClubService.updateClub(req.params.clubId, req.user.id, req.body);
     res.json(club);

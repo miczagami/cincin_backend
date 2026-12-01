@@ -113,8 +113,7 @@ module.exports = {
     maxScansPerMonth: 5,
     monthlyScans: 5, // read by scanService / helpers
     maxCellarClubs: 1,
-    roundTimerSecs: 60, // free users get the default game config
-    maxRounds: 20,
+    roundTimerSecs: 60, // free users get the default guess timer
   },
 
   // Scan settings
@@ -134,6 +133,10 @@ module.exports = {
     offlineSyncMaxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
     defaultTimerSecs: 60,
     defaultMaxRounds: 20,
+    // What a host may set up (frontend#34, J1): a game is a few tasting guesses, not a drinking game
+    maxRounds: 20,
+    minTimerSecs: 45,
+    maxTimerSecs: 300,
     // A flat bonus, once per player per sponsored bottle, on their first completed game with it.
     // Never a multiplier or a time-limited offer (frontend#34, J2).
     sponsoredBonusPoints: 10,

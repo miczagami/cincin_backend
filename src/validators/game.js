@@ -1,5 +1,19 @@
 const { body, query, validationResult } = require("express-validator");
 const { GameStatus } = require("@prisma/client");
+const config = require("../config");
+
+// The rounds and guess timer a game may be set up with, on every path that sets one up
+const { maxRounds: MAX_ROUNDS, minTimerSecs: MIN_TIMER, maxTimerSecs: MAX_TIMER } = config.game;
+const gameSetupRules = () => [
+  body("roundTimerSecs")
+    .optional()
+    .isInt({ min: MIN_TIMER, max: MAX_TIMER })
+    .withMessage(`Guess timer must be ${MIN_TIMER}–${MAX_TIMER} seconds`),
+  body("maxRounds")
+    .optional()
+    .isInt({ min: 1, max: MAX_ROUNDS })
+    .withMessage(`Max rounds must be 1–${MAX_ROUNDS}`),
+];
 
 function validate(req, res, next) {
   const errors = validationResult(req);
@@ -23,14 +37,7 @@ const createGameRules = [
     .optional()
     .isIn(["COMPETITIVE", "PARALLEL"])
     .withMessage("Mode must be COMPETITIVE or PARALLEL"),
-  body("roundTimerSecs")
-    .optional()
-    .isInt({ min: 10, max: 300 })
-    .withMessage("Timer must be 10–300 seconds"),
-  body("maxRounds")
-    .optional()
-    .isInt({ min: 1, max: 100 })
-    .withMessage("Max rounds must be 1–100"),
+  ...gameSetupRules(),
   body("optOutTiming")
     .optional()
     .isIn(["ANY_MOMENT", "START_OF_ROUND", "AFTER_RESULTS"])
@@ -91,6 +98,7 @@ const offlineSyncRules = [
   body("mode")
     .optional()
     .isIn(["COMPETITIVE", "PARALLEL"]),
+  ...gameSetupRules(),
   body("guestPlayerNames")
     .optional()
     .isArray(),

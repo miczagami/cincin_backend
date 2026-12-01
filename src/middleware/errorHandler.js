@@ -1,5 +1,6 @@
 const { errorResponse } = require("../utils/errorStatus");
-const { reportError } = require("../monitoring");
+const { inspect } = require("util");
+const { reportError, scrubText } = require("../monitoring");
 
 /**
  * Central error handler. Catches all thrown/next(err) errors.
@@ -17,7 +18,9 @@ function errorHandler(err, req, res, _next) {
   if (err.statusCode < 500 && status < 500) {
     console.warn(`[WARN] ${req.method} ${req.path}: ${status} ${err.message}`);
   } else {
-    console.error(`[ERROR] ${req.method} ${req.path}:`, err);
+    // As console.error would print it (message, stack, and fields such as Prisma's meta), scrubbed:
+    // Prisma's errors quote the query they failed on, and so the player's input
+    console.error(`[ERROR] ${req.method} ${req.path}: ${scrubText(inspect(err))}`);
   }
 
   res.status(status).json(body);

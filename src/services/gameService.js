@@ -40,10 +40,10 @@ async function createGame(hostId, {
     select: { subscriptionTier: true },
   });
 
+  // A free player keeps their choice of rounds, within the limits every game has
   if (user.subscriptionTier === "FREE") {
     mode = "PARALLEL";
     roundTimerSecs = config.freeTier.roundTimerSecs;
-    maxRounds = config.freeTier.maxRounds;
     optOutTiming = "START_OF_ROUND";
     scoreboardVisible = true;
   }

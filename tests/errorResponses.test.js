@@ -114,3 +114,30 @@ test("an application error with a 4xx status of its own is logged as one line", 
 
   expect(consoleOut.output()).toBe("[WARN] POST /api/auth/login: 401 Invalid email or password");
 });
+
+// Prisma's errors quote the query they failed on, and so the player's own input. What the log
+// prints of an error is scrubbed, as an error report is.
+const PLANTED_EMAIL = "planted.taster@example.com";
+const PLANTED_PASSWORD = "Planted-Hunter2-pw";
+const { Prisma } = require("@prisma/client");
+
+test.each([
+  ["a validation error quoting the query", () => new Prisma.PrismaClientValidationError(
+    `Invalid \`prisma.user.findUnique()\` invocation:\n\n{\n  where: {\n    email: "${PLANTED_EMAIL}",\n    password: "${PLANTED_PASSWORD}"\n  }\n}\n\nUnknown argument \`password\`.`,
+    { clientVersion: "5.22.0" },
+  )],
+  ["a known request error carrying the value in its meta", () => new Prisma.PrismaClientKnownRequestError(
+    `Unique constraint failed on the fields: (\`email\`) for ${PLANTED_EMAIL}`,
+    { code: "P2002", clientVersion: "5.22.0", meta: { target: ["email"], value: PLANTED_EMAIL, password: PLANTED_PASSWORD } },
+  )],
+])("%s is logged with no planted value in it", async (_case, prismaError) => {
+  prisma.user.findUnique.mockRejectedValue(prismaError());
+
+  await login();
+
+  const out = consoleOut.output();
+  expect(out).toContain("[ERROR] POST /api/auth/login:");
+  expect(out).toMatch(STACK_FRAME);
+  expect(out).not.toContain(PLANTED_EMAIL);
+  expect(out).not.toContain(PLANTED_PASSWORD);
+});

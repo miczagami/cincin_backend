@@ -1172,4 +1172,4 @@ function warnIfMonitoringNotStarted(env = process.env) {
 /** Send what is still queued before the process exits. Resolves within `timeoutMs`. */
 const flushReports = (timeoutMs = 2000) => Sentry.close(timeoutMs);
 
-module.exports = { sentryOptions, scrubEvent, reportError, withReportDetail, monitorCronJob, warnIfMonitoringNotStarted, flushReports };
+module.exports = { sentryOptions, scrubEvent, scrubText, reportError, withReportDetail, monitorCronJob, warnIfMonitoringNotStarted, flushReports };

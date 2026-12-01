@@ -56,6 +56,26 @@ afterEach(() => {
   Object.assign(config.push, originalPush);
 });
 
+// notificationService as the API loads it with NODE_ENV set to `nodeEnv` (undefined: unset), no .env
+// file and no SendGrid key
+function loadedWith(nodeEnv) {
+  const saved = process.env.NODE_ENV;
+  let service;
+  try {
+    if (nodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = nodeEnv;
+    jest.isolateModules(() => {
+      jest.doMock("dotenv", () => ({ config: () => ({}) }));
+      require("../src/config").email.sendgridApiKey = undefined;
+      service = require("../src/services/notificationService");
+    });
+  } finally {
+    process.env.NODE_ENV = saved;
+    jest.dontMock("dotenv");
+  }
+  return service;
+}
+
 describe("account emails", () => {
   test("a sent account email logs the user ID, not the address", async () => {
     config.env = "production";
@@ -88,13 +108,17 @@ describe("account emails", () => {
     expect(captured.output()).not.toContain(USER.email);
   });
 
-  test("in development, the stand-in logs the link, so the flow can be finished locally", async () => {
-    config.env = "development";
-    config.email.sendgridApiKey = undefined;
+  // The link is printed where NODE_ENV says development, and never because NODE_ENV is unset
+  test.each([
+    ["development", true],
+    [undefined, false],
+  ])("with NODE_ENV %p, the stand-in logs the link: %p", async (nodeEnv, logsLink) => {
+    const service = loadedWith(nodeEnv);
 
-    await notificationService.sendAccountEmail(USER.email, { ...ACCOUNT_EMAIL, userId: USER.id });
+    await expect(service.sendAccountEmail(USER.email, { ...ACCOUNT_EMAIL, userId: USER.id })).resolves.toBe(true);
 
-    expect(captured.output()).toContain(ACCOUNT_EMAIL.actionUrl);
+    expect(captured.output()).toContain(`[Email Mock] → user ${USER.id}`);
+    expect(captured.output().includes(ACCOUNT_EMAIL.actionUrl)).toBe(logsLink);
   });
 
   test("in test, the stand-in stands in without logging the link or its token", async () => {
@@ -108,13 +132,16 @@ describe("account emails", () => {
     expect(require("@sendgrid/mail").send).not.toHaveBeenCalled();
   });
 
-  test("in production, an account email is never logged with its link", async () => {
+  test("in production, an account email is sent, never logged in its place, even without SendGrid", async () => {
     config.env = "production";
     config.email.sendgridApiKey = undefined;
+    const sendGrid = require("@sendgrid/mail");
+    sendGrid.send.mockClear();
 
     await notificationService.sendAccountEmail(USER.email, { ...ACCOUNT_EMAIL, userId: USER.id });
 
-    expect(captured.output()).not.toContain("token=abc");
+    expect(sendGrid.send).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining(ACCOUNT_EMAIL.actionUrl) }));
+    expect(captured.output()).toBe(`[Email] Sent to user ${USER.id} | ${ACCOUNT_EMAIL.type}`);
   });
 });
 

@@ -1,6 +1,5 @@
 const { errorResponse } = require("../utils/errorStatus");
-const { inspect } = require("util");
-const { reportError, scrubText } = require("../monitoring");
+const { reportError, scrubLogText, errorLogText } = require("../monitoring");
 
 /**
  * Central error handler. Catches all thrown/next(err) errors.
@@ -12,15 +11,16 @@ function errorHandler(err, req, res, _next) {
   const { status, body } = errorResponse(err);
 
   // An error that carries a 4xx status of its own (an AppError, an http error) is expected and
-  // gets one line. Everything else is logged in full: a fault, and also a validation failure or
-  // Prisma's duplicate and not found, answered 4xx but raised from deeper down. A Stripe fault
-  // carries Stripe's 4xx but is answered 502, so it is logged in full too.
+  // gets one line. Everything else is logged with its stack: a fault, and also a validation failure
+  // or Prisma's duplicate and not found, answered 4xx but raised from deeper down. A Stripe fault
+  // carries Stripe's 4xx but is answered 502, so it is logged with its stack too.
   if (err.statusCode < 500 && status < 500) {
-    console.warn(`[WARN] ${req.method} ${req.path}: ${status} ${err.message}`);
+    // Scrubbed: body-parser's error for a body that isn't JSON quotes the body
+    console.warn(`[WARN] ${req.method} ${req.path}: ${status} ${scrubLogText(err.message)}`);
   } else {
-    // As console.error would print it (message, stack, and fields such as Prisma's meta), scrubbed:
-    // Prisma's errors quote the query they failed on, and so the player's input
-    console.error(`[ERROR] ${req.method} ${req.path}: ${scrubText(inspect(err))}`);
+    // Its name, code, message and stack, scrubbed: Prisma's errors quote the query they failed on,
+    // and so the player's input. Never its meta, whose free text no scrubber can tell (errorLogText).
+    console.error(`[ERROR] ${req.method} ${req.path}: ${errorLogText(err, { frames: true })}`);
   }
 
   res.status(status).json(body);

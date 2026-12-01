@@ -138,6 +138,15 @@ describe("a club with no member cap (memberCap: null)", () => {
     expect(capped.body.memberCap).toBe(8);
   });
 
+  test("an update to a cap sent as a numeric string takes that number", async () => {
+    const { id: clubId } = (await api.post("/clubs", { name: `Cap Text ${Date.now()}` }, { token: hostToken })).body;
+
+    const res = await api.patch(`/clubs/${clubId}`, { memberCap: "7" }, { token: hostToken });
+
+    expect(res.status).toBe(200);
+    expect(res.body.memberCap).toBe(7);
+  });
+
   test.each([1, 1001, "lots"])("an update to a cap of %p is refused", async (memberCap) => {
     const { id: clubId } = (await api.post("/clubs", { name: `Cap Range ${Date.now()}` }, { token: hostToken })).body;
 
@@ -156,8 +165,16 @@ describe("a club with no member cap (memberCap: null)", () => {
     expect((await api.patch(`/clubs/${clubId}`, { memberCap: null }, { token: hostToken })).body.name).toBe(name);
   });
 
-  test("takes members without limit", async () => {
-    const { inviteCode } = (await api.post("/clubs", { name: `Open ${Date.now()}`, memberCap: null }, { token: hostToken })).body;
+  // Past a cap of 2, the smallest a club may have, and the one this club had before it was taken off
+  test.each([
+    ["created with no cap", async () => (await api.post("/clubs", { name: `Open ${Date.now()}`, memberCap: null }, { token: hostToken })).body],
+    ["with its cap taken off", async () => {
+      const club = (await api.post("/clubs", { name: `Opened ${Date.now()}`, memberCap: 2 }, { token: hostToken })).body;
+      expect((await api.patch(`/clubs/${club.id}`, { memberCap: null }, { token: hostToken })).status).toBe(200);
+      return club;
+    }],
+  ])("a club %s takes more members than a cap of 2 allows", async (_how, openClub) => {
+    const { inviteCode } = await openClub();
 
     for (let i = 0; i < 3; i += 1) {
       const joiner = await createUser();

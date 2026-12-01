@@ -621,14 +621,14 @@ async function sendEmailNotification(email, { userId, title, body, data, type })
  * Logs name the recipient by `userId`, never by address.
  * Unlike notification emails these bypass preferences, and click tracking is off
  * so the token link isn't rewritten. Without SendGrid outside production the email
- * is logged instead, with its link only in development, so the flow can be completed locally.
+ * is logged instead, with its link only where NODE_ENV is development, so the flow can be completed locally.
  * @returns {Promise<boolean>} whether the email was sent (or logged)
  */
 async function sendAccountEmail(email, { userId, type, subject, heading, body, actionUrl, actionLabel }) {
   if (!config.email.sendgridApiKey && config.env !== "production") {
     // The link carries a token that signs the player in or resets their password: only a
-    // developer's own machine prints it
-    const link = config.env === "development" ? ` | ${actionUrl}` : "";
+    // developer's own machine prints it (config.email.logsAccountLinks)
+    const link = config.email.logsAccountLinks ? ` | ${actionUrl}` : "";
     console.log(`[Email Mock] → user ${userId} | ${subject}${link}`);
     return true;
   }

@@ -4,7 +4,7 @@ const config = require("../config");
 const palateProfileService = require("./palateProfileService");
 const commerceService = require("./commerceService");
 const aiClient = require("./aiClient");
-const { reportError } = require("../monitoring");
+const { reportError, errorLogText } = require("../monitoring");
 const {
   generateCode, calculatePoints, getNoteCountRange, AppError,
 } = require("../utils/helpers");
@@ -1529,7 +1529,8 @@ async function queueOfflineGame(userId, gamePayload) {
   try {
     await processOfflineGame(queued.id);
   } catch (err) {
-    console.error("[Offline Sync] Error processing:", err.message);
+    // Prisma's errors quote the player's input, and carry it in their meta (errorLogText)
+    console.error(`[Offline Sync] Error processing: ${errorLogText(err)}`);
   }
 
   return { queueId: queued.id, status: "QUEUED" };

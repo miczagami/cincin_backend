@@ -21,11 +21,12 @@ function validate(req, res, next) {
   next();
 }
 
-// A club's member cap: null is no cap (frontend#50)
+// A club's member cap: null is no cap (frontend#50), and a numeric string ("7") is its number
 const memberCapRule = () => body("memberCap")
   .optional({ values: "null" })
   .isInt({ min: 2, max: 1000 })
-  .withMessage("Member cap must be between 2 and 1000");
+  .withMessage("Member cap must be between 2 and 1000")
+  .toInt();
 
 /**
  * Rules for creating a Cellar Club.

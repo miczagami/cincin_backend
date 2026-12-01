@@ -138,6 +138,15 @@ describe("a club with no member cap (memberCap: null)", () => {
     expect(capped.body.memberCap).toBe(8);
   });
 
+  test("an update to a cap sent as a numeric string takes that number", async () => {
+    const { id: clubId } = (await api.post("/clubs", { name: `Cap Text ${Date.now()}` }, { token: hostToken })).body;
+
+    const res = await api.patch(`/clubs/${clubId}`, { memberCap: "7" }, { token: hostToken });
+
+    expect(res.status).toBe(200);
+    expect(res.body.memberCap).toBe(7);
+  });
+
   test.each([1, 1001, "lots"])("an update to a cap of %p is refused", async (memberCap) => {
     const { id: clubId } = (await api.post("/clubs", { name: `Cap Range ${Date.now()}` }, { token: hostToken })).body;
 

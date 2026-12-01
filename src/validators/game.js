@@ -2,17 +2,20 @@ const { body, query, validationResult } = require("express-validator");
 const { GameStatus } = require("@prisma/client");
 const config = require("../config");
 
-// The rounds and guess timer a game may be set up with, on every path that sets one up
+// The rounds and guess timer a game may be set up with, on every path that sets one up. A numeric
+// string ("10") is taken as its number, as the database stores it.
 const { maxRounds: MAX_ROUNDS, minTimerSecs: MIN_TIMER, maxTimerSecs: MAX_TIMER } = config.game;
 const gameSetupRules = () => [
   body("roundTimerSecs")
     .optional()
     .isInt({ min: MIN_TIMER, max: MAX_TIMER })
-    .withMessage(`Guess timer must be ${MIN_TIMER}–${MAX_TIMER} seconds`),
+    .withMessage(`Guess timer must be ${MIN_TIMER}–${MAX_TIMER} seconds`)
+    .toInt(),
   body("maxRounds")
     .optional()
     .isInt({ min: 1, max: MAX_ROUNDS })
-    .withMessage(`Max rounds must be 1–${MAX_ROUNDS}`),
+    .withMessage(`Max rounds must be 1–${MAX_ROUNDS}`)
+    .toInt(),
 ];
 
 function validate(req, res, next) {

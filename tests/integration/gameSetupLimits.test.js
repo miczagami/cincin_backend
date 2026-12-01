@@ -3,18 +3,21 @@
  * 45 seconds, on every path that sets them up.
  */
 const { startServer, client, createUser } = require("./helpers");
+const prisma = require("../../src/config/database");
 
 const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz";
 
 let server;
 let api;
+let pro;
 let proToken;
 let freeToken;
 
 beforeAll(async () => {
   server = await startServer();
   api = client(server.url);
-  proToken = await api.login((await createUser({ tier: "PRO" })).email);
+  pro = await createUser({ tier: "PRO" });
+  proToken = await api.login(pro.email);
   freeToken = await api.login((await createUser({ tier: "FREE" })).email);
 });
 afterAll(() => server.close());
@@ -24,9 +27,17 @@ const createGame = (settings, token = proToken) =>
 
 const syncOfflineGame = (settings) => api.post("/games/offline-sync", {
   bottleId: BOTTLE_ID,
+  guestPlayerNames: ["Sam"],
   rounds: [{ guesses: [{ guessText: "vanilla" }] }],
   ...settings,
 }, { token: proToken });
+
+// What came of a sync: the queued game's status, and the game it made (the player's latest played offline)
+async function syncOutcome(res) {
+  const { status } = await prisma.offlineSyncQueue.findUnique({ where: { id: res.body.queueId } });
+  const game = await prisma.game.findFirst({ where: { hostId: pro.id, createdOffline: true }, orderBy: { createdAt: "desc" } });
+  return { status, game };
+}
 
 const messages = (res) => (res.body.details || []).map((d) => d.message);
 
@@ -66,6 +77,20 @@ describe("creating a game", () => {
     expect(res.body.maxRounds).toBe(10);
   });
 
+  test.each([["pro", () => proToken], ["free", () => freeToken]])("a %s player's rounds sent as a numeric string are taken as that number", async (_tier, token) => {
+    const res = await createGame({ maxRounds: "10" }, token());
+
+    expect(res.status).toBe(201);
+    expect(res.body.maxRounds).toBe(10);
+  });
+
+  test("a guess timer sent as a numeric string is taken as that number", async () => {
+    const res = await createGame({ roundTimerSecs: "90" });
+
+    expect(res.status).toBe(201);
+    expect(res.body.roundTimerSecs).toBe(90);
+  });
+
   test("a free player's game has 20 rounds when they choose none", async () => {
     const res = await createGame({}, freeToken);
 
@@ -84,6 +109,16 @@ describe("syncing a game played offline", () => {
     const res = await syncOfflineGame({ maxRounds: 20, roundTimerSecs: 45 });
 
     expect(res.status).toBe(202);
+    expect((await syncOutcome(res)).status).toBe("COMPLETED");
+  });
+
+  test("rounds and a guess timer sent as numeric strings are taken as those numbers, and the game syncs", async () => {
+    const res = await syncOfflineGame({ maxRounds: "5", roundTimerSecs: "90" });
+
+    expect(res.status).toBe(202);
+    const { status, game } = await syncOutcome(res);
+    expect(status).toBe("COMPLETED");
+    expect(game).toMatchObject({ maxRounds: 5, roundTimerSecs: 90 });
   });
 
   test("21 rounds is refused with what the range is", async () => {

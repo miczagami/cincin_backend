@@ -1,6 +1,6 @@
 /**
  * Game setup limits (frontend#34, J1): a game has at most 20 rounds and a guess timer of at least
- * 45 seconds, on every path that sets them up.
+ * 45 seconds. Creating a game outside them is refused; a game played offline is held to them.
  */
 const { startServer, client, createUser } = require("./helpers");
 const prisma = require("../../src/config/database");
@@ -121,17 +121,25 @@ describe("syncing a game played offline", () => {
     expect(game).toMatchObject({ maxRounds: 5, roundTimerSecs: 90 });
   });
 
-  test("21 rounds is refused with what the range is", async () => {
-    const res = await syncOfflineGame({ maxRounds: 21 });
+  // A game played offline was played with the settings the app had then (an older app's 30 s
+  // guess timer, 30 or 50 rounds): it syncs, held to the range, rather than being lost
+  test.each([
+    [{ maxRounds: 30, roundTimerSecs: 30 }, { maxRounds: 20, roundTimerSecs: 45 }],
+    [{ maxRounds: 50 }, { maxRounds: 20 }],
+    [{ maxRounds: 0 }, { maxRounds: 1 }],
+    [{ roundTimerSecs: 301 }, { roundTimerSecs: 300 }],
+  ])("a game set up with %p syncs, held to %p", async (played, held) => {
+    const res = await syncOfflineGame(played);
 
-    expect(res.status).toBe(400);
-    expect(messages(res)).toContain("Max rounds must be 1–20");
+    expect(res.status).toBe(202);
+    const { status, game } = await syncOutcome(res);
+    expect(status).toBe("COMPLETED");
+    expect(game).toMatchObject(held);
   });
 
-  test("a 44 s guess timer is refused with what the range is", async () => {
-    const res = await syncOfflineGame({ roundTimerSecs: 44 });
+  test.each([["rounds", { maxRounds: "lots" }], ["guess timer", { roundTimerSecs: "slow" }]])("a value for %s that isn't a number is refused", async (_what, settings) => {
+    const res = await syncOfflineGame(settings);
 
     expect(res.status).toBe(400);
-    expect(messages(res)).toContain("Guess timer must be 45–300 seconds");
   });
 });

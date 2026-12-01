@@ -2,8 +2,8 @@ const { body, query, validationResult } = require("express-validator");
 const { GameStatus } = require("@prisma/client");
 const config = require("../config");
 
-// The rounds and guess timer a game may be set up with, on every path that sets one up. A numeric
-// string ("10") is taken as its number, as the database stores it.
+// The rounds and guess timer a game may be set up with (frontend#34, J1). A numeric string ("10")
+// is taken as its number, as the database stores it.
 const { maxRounds: MAX_ROUNDS, minTimerSecs: MIN_TIMER, maxTimerSecs: MAX_TIMER } = config.game;
 const gameSetupRules = () => [
   body("roundTimerSecs")
@@ -16,6 +16,24 @@ const gameSetupRules = () => [
     .isInt({ min: 1, max: MAX_ROUNDS })
     .withMessage(`Max rounds must be 1–${MAX_ROUNDS}`)
     .toInt(),
+];
+
+// A game played offline was played with the settings the app had then (an older app's 30 s guess
+// timer, 30 or 50 rounds): it is held to the range when it syncs, not refused and lost
+const within = (min, max) => (value) => Math.min(max, Math.max(min, value));
+const playedGameSetupRules = () => [
+  body("roundTimerSecs")
+    .optional()
+    .isInt()
+    .withMessage("Guess timer must be a whole number of seconds")
+    .toInt()
+    .customSanitizer(within(MIN_TIMER, MAX_TIMER)),
+  body("maxRounds")
+    .optional()
+    .isInt()
+    .withMessage("Max rounds must be a whole number")
+    .toInt()
+    .customSanitizer(within(1, MAX_ROUNDS)),
 ];
 
 function validate(req, res, next) {
@@ -101,7 +119,7 @@ const offlineSyncRules = [
   body("mode")
     .optional()
     .isIn(["COMPETITIVE", "PARALLEL"]),
-  ...gameSetupRules(),
+  ...playedGameSetupRules(),
   body("guestPlayerNames")
     .optional()
     .isArray(),

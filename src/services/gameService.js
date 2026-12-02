@@ -15,7 +15,8 @@ const {
 
 /**
  * Create a new game. The host scans a bottle, configures settings, and creates the game.
- * Phase 2: Supports guest players for pass-the-phone mode.
+ * Phase 2: Supports guest players for pass-the-phone mode. `offline` ({ localId }) makes a game
+ * played offline, as its sync does.
  */
 async function createGame(hostId, {
   bottleId,
@@ -27,7 +28,7 @@ async function createGame(hostId, {
   scoreboardVisible = true,
   cellarClubId = null,
   guestPlayerNames = [], // Phase 2: names for non-account players in pass-the-phone
-}) {
+}, { offline = null } = {}) {
   const bottle = await prisma.bottle.findUnique({
     where: { id: bottleId },
     include: { tastingNotes: { select: { id: true } } },
@@ -75,6 +76,8 @@ async function createGame(hostId, {
       clubApprovalStatus: cellarClubId ? "PENDING" : null,
       shareToken,
       lobbyExpiresAt,
+      // A game played offline is made when it syncs, holding the ID the app gave it (its localId)
+      ...(offline && { createdOffline: true, syncedAt: new Date(), offlineLocalId: offline.localId }),
       players: {
         create: {
           userId: hostId,
@@ -1516,8 +1519,10 @@ async function updatePalateStats(game) {
  * Queue an offline game for processing (Section 9.2).
  * The client sends the full offline game state, and the server replays it. Resolves to the queued
  * sync's ID and how it went: { queueId, status: "SYNCED", gameId } when the game synced, and
- * { queueId, status: "FAILED", error, refused } when the replay failed,
- * `refused` when the game's rules refused it (an AppError's 4xx), which a retry meets again.
+ * { queueId, status: "FAILED", error, refused, stillSyncing } when the replay failed,
+ * `refused` when the game's rules refused it (an AppError's 4xx), which a retry meets again, and
+ * `stillSyncing` when another sync of the game is replaying it (makeOfflineGame), which a later try
+ * won't meet.
  */
 async function queueOfflineGame(userId, gamePayload) {
   const queued = await prisma.offlineSyncQueue.create({
@@ -1537,7 +1542,9 @@ async function queueOfflineGame(userId, gamePayload) {
     console.error(`[Offline Sync] Error processing: ${errorLogText(err)}`);
     // The game's rules write their own messages; a fault's can quote the player's input
     const refused = err instanceof AppError && err.statusCode < 500;
-    return { queueId: queued.id, status: "FAILED", error: refused ? err.message : "The game could not be synced", refused };
+    const stillSyncing = err instanceof AppError && err.statusCode === 503;
+    const error = refused || stillSyncing ? err.message : "The game could not be synced";
+    return { queueId: queued.id, status: "FAILED", error, refused, stillSyncing };
   }
 }
 
@@ -1556,35 +1563,11 @@ async function processOfflineGame(queueId) {
     // The ID the app gave the game (its localId); an older app's game has none
     const offlineLocalId = payload.localId ? String(payload.localId) : null;
 
+    const made = await makeOfflineGame(queued, payload, offlineLocalId);
     // A game the app sends again, not having heard how its sync went, is answered with the game its
-    // sync made. Only a completed one: a sync that failed removed its game (removeUnfinishedGame).
-    const synced = offlineLocalId && await prisma.game.findFirst({
-      where: { hostId: queued.userId, offlineLocalId, status: "COMPLETED" },
-      select: { id: true },
-    });
-    if (synced) {
-      await prisma.offlineSyncQueue.update({
-        where: { id: queueId },
-        data: { status: "COMPLETED", processedAt: new Date() },
-      });
-      return { gameId: synced.id, status: "SYNCED" };
-    }
-
-    // Create the game server-side
-    game = await createGame(queued.userId, {
-      bottleId: payload.bottleId,
-      multiplayerType: "PASS_THE_PHONE",
-      mode: payload.mode || "PARALLEL",
-      roundTimerSecs: payload.roundTimerSecs || 60,
-      maxRounds: payload.maxRounds || 20,
-      guestPlayerNames: payload.guestPlayerNames || [],
-    });
-
-    // Mark as offline-created
-    await prisma.game.update({
-      where: { id: game.id },
-      data: { createdOffline: true, syncedAt: new Date(), offlineLocalId },
-    });
+    // sync made
+    if (made.synced) return syncCompleted(queueId, made.synced.id);
+    game = made.game;
 
     // Start the game
     await startGame(game.id, queued.userId);
@@ -1604,12 +1587,7 @@ async function processOfflineGame(queueId) {
     // End the game
     await endGameOnce(game.id, payload.endReason || "HOST_ENDED");
 
-    await prisma.offlineSyncQueue.update({
-      where: { id: queueId },
-      data: { status: "COMPLETED", processedAt: new Date() },
-    });
-
-    return { gameId: game.id, status: "SYNCED" };
+    return syncCompleted(queueId, game.id);
   } catch (err) {
     if (game) await removeUnfinishedGame(game.id);
     // Stored as logged: Prisma's errors quote the player's input, and carry it in their meta (errorLogText)
@@ -1619,6 +1597,70 @@ async function processOfflineGame(queueId) {
     });
     throw err;
   }
+}
+
+/** Mark the queued sync completed, resolving to how it is answered: the game it synced. */
+async function syncCompleted(queueId, gameId) {
+  await prisma.offlineSyncQueue.update({
+    where: { id: queueId },
+    data: { status: "COMPLETED", processedAt: new Date() },
+  });
+  return { gameId, status: "SYNCED" };
+}
+
+// How long a sync may replay its game before one sent again takes it for cut off (the server
+// stopped mid-replay) and replays the game itself
+const OFFLINE_SYNC_CUT_OFF_MS = 30 * 60 * 1000;
+
+/**
+ * Make the game a queued offline sync replays. The host has one game per localId (a unique key),
+ * so two overlapping syncs of a game can't both make it. Resolves to { game } to replay, or to
+ * { synced } when a sync of the game made it already and completed it. Throws a 503 while another
+ * sync of it is replaying it: it may yet fail and remove the game, so its sender tries again later.
+ * An unfinished game no sync is replaying is one a failed sync couldn't remove: it is removed, and
+ * the game made again.
+ */
+async function makeOfflineGame(queued, payload, offlineLocalId) {
+  const settings = {
+    bottleId: payload.bottleId,
+    multiplayerType: "PASS_THE_PHONE",
+    mode: payload.mode || "PARALLEL",
+    roundTimerSecs: payload.roundTimerSecs || 60,
+    maxRounds: payload.maxRounds || 20,
+    guestPlayerNames: payload.guestPlayerNames || [],
+  };
+  for (let tries = 1; ; tries++) {
+    const made = offlineLocalId && await prisma.game.findFirst({
+      where: { hostId: queued.userId, offlineLocalId },
+      select: { id: true, status: true },
+    });
+    if (made?.status === "COMPLETED") return { synced: made };
+    if (made) {
+      if (await syncingElsewhere(queued, offlineLocalId)) throw new AppError("The game is still syncing", 503);
+      await prisma.game.deleteMany({ where: { id: made.id, status: { not: "COMPLETED" } } });
+    }
+    try {
+      return { game: await createGame(queued.userId, settings, { offline: { localId: offlineLocalId } }) };
+    } catch (err) {
+      // Another sync of the game made it meanwhile: look at it again, once
+      const madeMeanwhile = err.code === "P2002" && String(err.meta?.target).includes("offlineLocalId");
+      if (!madeMeanwhile || tries > 1) throw err;
+    }
+  }
+}
+
+/** Whether a sync other than `queued`, of the same host's game `offlineLocalId`, is replaying it. */
+async function syncingElsewhere(queued, offlineLocalId) {
+  const replaying = await prisma.offlineSyncQueue.count({
+    where: {
+      id: { not: queued.id },
+      userId: queued.userId,
+      status: { in: ["PENDING", "PROCESSING"] },
+      createdAt: { gt: new Date(Date.now() - OFFLINE_SYNC_CUT_OFF_MS) },
+      gamePayload: { path: ["localId"], equals: offlineLocalId },
+    },
+  });
+  return replaying > 0;
 }
 
 /**

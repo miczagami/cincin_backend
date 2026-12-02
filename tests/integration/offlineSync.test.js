@@ -180,6 +180,108 @@ describe("a game synced again", () => {
     expect(first.status).toBe(500);
     expect(again.status).toBe(202);
     const made = await prisma.game.findUnique({ where: { id: again.body.gameId } });
-    expect(made).toMatchObject({ status: "COMPLETED", offlineLocalId: "offline-3-abc" });
+    expect(made).toMatchObject({ status: "COMPLETED", offlineLocalId: "offline-3-abc", createdOffline: true, syncedAt: expect.any(Date) });
+  });
+});
+
+// Two syncs of one game can overlap: the app sends it again while the first is still replaying
+// (from another tab, say). The game is made once.
+describe("a game synced again while its first sync is replaying", () => {
+  test("makes one game, and the sync that didn't make it is answered to be tried again", async () => {
+    const player = await createUser({ tier: "PRO" });
+    const token = await api.login(player.email);
+    const game = {
+      bottleId: BOTTLE_ID,
+      localId: "offline-concurrent-1",
+      guestPlayerNames: ["Sam"],
+      rounds: [
+        { guesses: [{ guessText: "blackberry" }, { guessText: "cedar", guestIndex: 0 }] },
+        { guesses: [{ guessText: "plum" }, { guessText: "oak", guestIndex: 0 }] },
+      ],
+    };
+
+    const answers = await Promise.all([1, 2].map(() => api.post("/games/offline-sync", game, { token })));
+
+    const games = await prisma.game.findMany({ where: { hostId: player.id }, select: { id: true } });
+    expect(games).toHaveLength(1);
+    // Each is answered with that game, or (when the other was still replaying it) to try again later
+    for (const { status, body } of answers) {
+      if (status === 202) expect(body).toMatchObject({ status: "SYNCED", gameId: games[0].id });
+      else expect([status, body.status]).toEqual([503, "FAILED"]);
+    }
+  });
+
+  // What a sync that is replaying the game leaves: its queued sync, and the game it made, unfinished
+  async function syncReplaying(player, localId, { startedAt = new Date() } = {}) {
+    await prisma.offlineSyncQueue.create({
+      data: { userId: player.id, gamePayload: { localId }, status: "PROCESSING", createdAt: startedAt },
+    });
+    return prisma.game.create({
+      data: { hostId: player.id, bottleId: BOTTLE_ID, gameCode: localId.slice(-6), status: "IN_PROGRESS", createdOffline: true, offlineLocalId: localId },
+    });
+  }
+
+  test("is answered 503 to be tried again, and leaves the game the other is replaying", async () => {
+    const player = await createUser({ tier: "PRO" });
+    const token = await api.login(player.email);
+    const replaying = await syncReplaying(player, "offline-4-RPLY01");
+
+    const res = await api.post("/games/offline-sync", {
+      bottleId: BOTTLE_ID, localId: "offline-4-RPLY01", guestPlayerNames: ["Sam"], rounds: [{ guesses: [{ guessText: "blackberry" }] }],
+    }, { token });
+
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ queueId: expect.any(String), status: "FAILED", error: "The game is still syncing" });
+    expect(await prisma.game.findMany({ where: { hostId: player.id }, select: { id: true } })).toEqual([{ id: replaying.id }]);
+  });
+
+  test("whose other sync was cut off long ago (the server stopped) replays the game itself", async () => {
+    const player = await createUser({ tier: "PRO" });
+    const token = await api.login(player.email);
+    const cutOff = await syncReplaying(player, "offline-5-CUT001", { startedAt: new Date(Date.now() - 2 * 60 * 60 * 1000) });
+
+    const res = await api.post("/games/offline-sync", {
+      bottleId: BOTTLE_ID, localId: "offline-5-CUT001", guestPlayerNames: ["Sam"], rounds: [{ guesses: [{ guessText: "blackberry" }] }],
+    }, { token });
+
+    expect(res.status).toBe(202);
+    expect(await prisma.game.findMany({ where: { hostId: player.id }, select: { id: true, status: true } }))
+      .toEqual([{ id: res.body.gameId, status: "COMPLETED" }]);
+    expect(res.body.gameId).not.toBe(cutOff.id);
+  });
+
+  test("left unfinished by a failed sync is replayed, while another of the host's games syncs", async () => {
+    const player = await createUser({ tier: "PRO" });
+    const token = await api.login(player.email);
+    await syncReplaying(player, "offline-6-OTHER1");
+    const left = await prisma.game.create({
+      data: { hostId: player.id, bottleId: BOTTLE_ID, gameCode: "LEFT01", status: "IN_PROGRESS", createdOffline: true, offlineLocalId: "offline-6-LEFT01" },
+    });
+
+    const res = await api.post("/games/offline-sync", {
+      bottleId: BOTTLE_ID, localId: "offline-6-LEFT01", guestPlayerNames: ["Sam"], rounds: [{ guesses: [{ guessText: "blackberry" }] }],
+    }, { token });
+
+    expect(res.status).toBe(202);
+    expect(await prisma.game.findUnique({ where: { id: left.id } })).toBeNull();
+  });
+
+  test("that looked for the game just before the other made it is answered 503 too", async () => {
+    const player = await createUser({ tier: "PRO" });
+    const token = await api.login(player.email);
+    await syncReplaying(player, "offline-7-RACE01");
+    // The other sync makes the game between this one looking for it and making it
+    const looking = jest.spyOn(prisma.game, "findFirst").mockResolvedValueOnce(null);
+    let res;
+    try {
+      res = await api.post("/games/offline-sync", {
+        bottleId: BOTTLE_ID, localId: "offline-7-RACE01", guestPlayerNames: ["Sam"], rounds: [{ guesses: [{ guessText: "blackberry" }] }],
+      }, { token });
+    } finally {
+      looking.mockRestore();
+    }
+
+    expect(res.status).toBe(503);
+    expect(await prisma.game.count({ where: { hostId: player.id } })).toBe(1);
   });
 });

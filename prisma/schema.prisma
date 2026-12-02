@@ -322,7 +322,7 @@ model Game {
   createdOffline   Boolean      @default(false)
   syncedAt         DateTime?
   // The ID the app gave a game played offline (its localId), so a sync sent again finds the game
-  // the first made (#32)
+  // the first made (#32). One game per host and localId: two overlapping syncs can't both make it.
   offlineLocalId   String?
 
   // Phase 2: Sharing
@@ -347,6 +347,7 @@ model Game {
   @@index([status])
   @@index([shareToken])
   @@index([cellarClubId])
+  @@unique([hostId, offlineLocalId])
   @@map("games")
 }
 

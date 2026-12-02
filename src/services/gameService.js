@@ -1570,10 +1570,7 @@ async function processOfflineGame(queueId) {
     // Replay all rounds and guesses
     for (const round of payload.rounds || []) {
       for (const guess of round.guesses || []) {
-        await submitGuess(game.id, queued.userId, guess.guessText, {
-          isGuest: guess.isGuest,
-          guestPlayerId: guess.guestPlayerId || null,
-        });
+        await submitGuess(game.id, queued.userId, guess.guessText, offlineGuesser(game, guess));
 
         // Advance turn between each guess in pass-the-phone
         if (game.multiplayerType === "PASS_THE_PHONE") {
@@ -1598,6 +1595,21 @@ async function processOfflineGame(queueId) {
     });
     throw err;
   }
+}
+
+/**
+ * Who made a guess in a game played offline, as submitGuess takes it. The app played the game
+ * without the server, so it can't know the IDs the server gives the guests it makes at sync: it names
+ * a guest by their place in guestPlayerNames (guestIndex), and the host by no guestIndex.
+ */
+function offlineGuesser(game, guess) {
+  if (guess.guestIndex === undefined) {
+    // An app from before guestIndex: replayed as it sent it, which is the host's guess
+    return { isGuest: guess.isGuest, guestPlayerId: guess.guestPlayerId || null };
+  }
+  // Guests are made in the order of guestPlayerNames, after the host (createGame)
+  const guest = game.guestPlayers.find((g) => g.playerOrder === guess.guestIndex + 1);
+  return { isGuest: true, guestPlayerId: guest.id };
 }
 
 // ═══════════════════════════════════════════

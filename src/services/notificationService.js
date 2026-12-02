@@ -203,6 +203,12 @@ async function createNotification(
     return createInAppOnly(userId, { type, title, body, data });
   }
 
+  // The app path the notification opens, worked out once: the in-app copy stores it, and push and
+  // email link to it (buildDeepLink). The app routes taps by data.type, but callers pass the type
+  // beside the data, so it goes into what push and email send.
+  const appPath = notificationAppPath({ ...(data || {}), type });
+  const deliveryData = { ...(data || {}), type, appPath };
+
   // 1. Always create in-app notification
   const notification = await prisma.notification.create({
     data: {
@@ -210,14 +216,10 @@ async function createNotification(
       type,
       title,
       body,
-      data: withAppPath(type, data),
+      data: { ...(data || {}), appPath },
       channel: "in_app",
     },
   });
-
-  // Push and email build their link from the type (buildDeepLink) and the app routes taps by
-  // data.type, but callers pass the type beside the data, so it goes into what they send
-  const deliveryData = { ...(data || {}), type };
 
   // 2. Push notification (if user opted in and type not excluded)
   let pushSent = false;
@@ -460,10 +462,11 @@ function isTokenExpired(err) {
 // ═══════════════════════════════════════════
 
 /**
- * Build a deep link URL for the notification tap action.
+ * Build a deep link URL for the notification tap action: to the app path `data` carries
+ * (sendNotification's), else the one its type opens.
  */
 function buildDeepLink(data) {
-  return `${config.appUrl}${notificationAppPath(data)}`;
+  return `${config.appUrl}${data?.appPath ?? notificationAppPath(data)}`;
 }
 
 /**

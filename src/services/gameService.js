@@ -1550,11 +1550,12 @@ async function processOfflineGame(queueId) {
     data: { status: "PROCESSING" },
   });
 
+  let game;
   try {
     const payload = queued.gamePayload;
 
     // Create the game server-side
-    const game = await createGame(queued.userId, {
+    game = await createGame(queued.userId, {
       bottleId: payload.bottleId,
       multiplayerType: "PASS_THE_PHONE",
       mode: payload.mode || "PARALLEL",
@@ -1594,6 +1595,7 @@ async function processOfflineGame(queueId) {
 
     return { gameId: game.id, status: "SYNCED" };
   } catch (err) {
+    if (game) await removeUnfinishedGame(game.id);
     // Stored as logged: Prisma's errors quote the player's input, and carry it in their meta (errorLogText)
     await prisma.offlineSyncQueue.update({
       where: { id: queueId },
@@ -1601,6 +1603,19 @@ async function processOfflineGame(queueId) {
     });
     throw err;
   }
+}
+
+/**
+ * Remove a game a failed sync left part built, with its players, rounds and guesses (they cascade),
+ * so a sync tried again doesn't leave a second game. Until a game is completed, its replay has
+ * written nothing outside it: its sponsored bonuses are written with its end, and its players'
+ * palate stats after. A completed game is kept, as removing it wouldn't undo those. A failure to
+ * remove it is logged, not passed on: the sync's own failure is what its caller hears.
+ */
+async function removeUnfinishedGame(gameId) {
+  await prisma.game.deleteMany({ where: { id: gameId, status: { not: "COMPLETED" } } }).catch((err) => {
+    console.error(`[Offline Sync] Unfinished game ${gameId} not removed: ${errorLogText(err)}`);
+  });
 }
 
 /**

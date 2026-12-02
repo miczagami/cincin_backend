@@ -82,3 +82,52 @@ describe("what a sync is answered", () => {
     expect(res.body).toEqual({ queueId: expect.any(String), status: "FAILED", error: "Guest player not found" });
   });
 });
+
+describe("a sync that fails partway", () => {
+  test("leaves no game behind, nor any of its players", async () => {
+    const player = await createUser({ tier: "PRO" });
+    const token = await api.login(player.email);
+
+    const res = await api.post("/games/offline-sync", {
+      bottleId: BOTTLE_ID,
+      guestPlayerNames: ["Sam"],
+      rounds: [{ guesses: [{ guessText: "blackberry" }, { guessText: "cedar", guestIndex: 0 }, { guessText: "vanilla", guestIndex: 3 }] }],
+    }, { token });
+
+    expect(res.status).toBe(422);
+    expect(await prisma.game.count({ where: { hostId: player.id } })).toBe(0);
+    expect(await prisma.gamePlayer.count({ where: { userId: player.id } })).toBe(0);
+  });
+
+  test("after its game was completed keeps the game, as the palate stats it recorded stay", async () => {
+    const player = await createUser({ tier: "PRO" });
+    const token = await api.login(player.email);
+
+    // One round, which ends the game: the guess after it is refused
+    const res = await api.post("/games/offline-sync", {
+      bottleId: BOTTLE_ID,
+      maxRounds: 1,
+      guestPlayerNames: ["Sam"],
+      rounds: [{ guesses: [{ guessText: "blackberry" }, { guessText: "cedar", guestIndex: 0 }] }, { guesses: [{ guessText: "vanilla" }] }],
+    }, { token });
+
+    expect(res.status).toBe(422);
+    const games = await prisma.game.findMany({ where: { hostId: player.id }, include: { palateSnapshots: true } });
+    expect(games).toEqual([expect.objectContaining({ status: "COMPLETED", palateSnapshots: [expect.anything()] })]);
+  });
+
+  test("whose unfinished game can't be removed is still answered with why it failed", async () => {
+    const removing = jest.spyOn(prisma.game, "deleteMany").mockRejectedValueOnce(new Error("connection lost"));
+    try {
+      const res = await sync({
+        guestPlayerNames: ["Sam"],
+        rounds: [{ guesses: [{ guessText: "blackberry" }, { guessText: "cedar", guestIndex: 3 }] }],
+      });
+
+      expect(res.status).toBe(422);
+      expect(res.body.error).toBe("Guest player not found");
+    } finally {
+      removing.mockRestore();
+    }
+  });
+});

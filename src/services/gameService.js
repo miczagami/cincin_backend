@@ -1514,7 +1514,10 @@ async function updatePalateStats(game) {
 
 /**
  * Queue an offline game for processing (Section 9.2).
- * The client sends the full offline game state, and the server replays it.
+ * The client sends the full offline game state, and the server replays it. Resolves to the queued
+ * sync's ID and how it went: { queueId, status: "SYNCED", gameId } when the game synced, and
+ * { queueId, status: "FAILED", error, refused } when the replay failed,
+ * `refused` when the game's rules refused it (an AppError's 4xx), which a retry meets again.
  */
 async function queueOfflineGame(userId, gamePayload) {
   const queued = await prisma.offlineSyncQueue.create({
@@ -1525,15 +1528,17 @@ async function queueOfflineGame(userId, gamePayload) {
     },
   });
 
-  // Process immediately (could be deferred to a job queue in production)
+  // Processed now, so the app is told how it went: a game that failed to sync stays on the app
   try {
-    await processOfflineGame(queued.id);
+    const { gameId, status } = await processOfflineGame(queued.id);
+    return { queueId: queued.id, status, gameId };
   } catch (err) {
     // Prisma's errors quote the player's input, and carry it in their meta (errorLogText)
     console.error(`[Offline Sync] Error processing: ${errorLogText(err)}`);
+    // The game's rules write their own messages; a fault's can quote the player's input
+    const refused = err instanceof AppError && err.statusCode < 500;
+    return { queueId: queued.id, status: "FAILED", error: refused ? err.message : "The game could not be synced", refused };
   }
-
-  return { queueId: queued.id, status: "QUEUED" };
 }
 
 /**
@@ -1610,6 +1615,7 @@ function offlineGuesser(game, guess) {
   }
   // Guests are made in the order of guestPlayerNames, after the host (createGame)
   const guest = game.guestPlayers.find((g) => g.playerOrder === guess.guestIndex + 1);
+  if (!guest) throw new AppError("Guest player not found", 404);
   return { isGuest: true, guestPlayerId: guest.id };
 }
 

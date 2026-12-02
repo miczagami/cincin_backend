@@ -49,6 +49,7 @@ describe("syncing a pass-the-phone game played offline", () => {
     expect(res.status).toBe(202);
     const { status, results } = await syncOutcome(res);
     expect(status).toBe("COMPLETED");
+    expect(res.body).toEqual({ queueId: expect.any(String), status: "SYNCED", gameId: results.game.id });
     expect(guessesByPlayer(results)).toEqual({
       Hostess: ["1: blackberry (2)", "2: tarmac (-1)"],
       Sam: ["1: cedar (2)", "2: chalk (-1)"],
@@ -57,5 +58,27 @@ describe("syncing a pass-the-phone game played offline", () => {
     expect(results.leaderboard.map((p) => [p.displayName, p.totalScore])).toEqual(expect.arrayContaining([
       ["Hostess", 1], ["Sam", 1], ["Alex", 1],
     ]));
+  });
+});
+
+// The sync is answered with how it went, so the app keeps a game that didn't sync to try again,
+// unless it never can
+describe("what a sync is answered", () => {
+  test("a game the server refuses to replay (a bottle it doesn't have) is answered 422, failed, with why", async () => {
+    const res = await sync({ bottleId: "no-such-bottle", rounds: [{ guesses: [{ guessText: "blackberry" }] }] });
+
+    expect(res.status).toBe(422);
+    expect(res.body).toEqual({ queueId: expect.any(String), status: "FAILED", error: "Bottle not found" });
+    expect((await prisma.offlineSyncQueue.findUnique({ where: { id: res.body.queueId } })).status).toBe("FAILED");
+  });
+
+  test("a guess naming a guest past the end of the guests is answered 422, failed, with why", async () => {
+    const res = await sync({
+      guestPlayerNames: ["Sam"],
+      rounds: [{ guesses: [{ guessText: "blackberry" }, { guessText: "cedar", guestIndex: 1 }] }],
+    });
+
+    expect(res.status).toBe(422);
+    expect(res.body).toEqual({ queueId: expect.any(String), status: "FAILED", error: "Guest player not found" });
   });
 });

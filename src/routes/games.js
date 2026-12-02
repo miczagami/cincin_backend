@@ -222,7 +222,10 @@ router.get("/:gameId/cache", async (req, res, next) => {
 // POST /api/games/offline-sync — sync an offline game
 router.post("/offline-sync", offlineSyncRules, validate, async (req, res, next) => {
   try {
-    const result = await gameService.queueOfflineGame(req.user.id, req.body);
+    const { refused, ...result } = await gameService.queueOfflineGame(req.user.id, req.body);
+    // A game the rules refused (422) is refused again on every try; a fault (500) may not be, so
+    // the app tries that game again
+    if (result.status === "FAILED") return res.status(refused ? 422 : 500).json(result);
     res.status(202).json(result);
   } catch (err) { next(err); }
 });

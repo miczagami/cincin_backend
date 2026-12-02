@@ -11,16 +11,30 @@ const { initSocketServer } = require("../../src/config/socketServer");
 
 const PASSWORD = "TestPass1";
 
-async function startServer() {
+// `options` go to the socket server (initSocketServer), e.g. a shorter reconnect window.
+// comeBack(token, gameId): a player opens the game again on a new socket (a reload, or the app
+// reopened) and joins its room. Resolves to the game:end-failed events it is told on joining. Its
+// sockets stay open until closeComeBacks().
+async function startServer(options) {
   const httpServer = http.createServer(app);
-  const io = initSocketServer(httpServer);
+  const io = initSocketServer(httpServer, options);
   app.set("io", io);
   await new Promise((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${httpServer.address().port}`;
+  const cameBack = [];
 
   return {
     url,
+    async comeBack(token, gameId) {
+      const socket = await connectSocket(url, token);
+      cameBack.push(socket);
+      const told = record(socket, "game:end-failed");
+      await socket.timeout(10000).emitWithAck("game:join", { gameId });
+      return told;
+    },
+    closeComeBacks: () => cameBack.splice(0).forEach((socket) => socket.close()),
     close: () => new Promise((resolve) => {
+      cameBack.splice(0).forEach((socket) => socket.close());
       io.close();
       httpServer.closeAllConnections();
       httpServer.close(() => resolve());
@@ -82,6 +96,11 @@ async function createUser({ emailVerified = true, ageVerified = true, tier = "FR
   return { ...user, password: PASSWORD };
 }
 
+/** A game code for a game a test creates directly in the database. */
+function newGameCode() {
+  return Math.random().toString(36).slice(2, 8).toUpperCase();
+}
+
 /** Connect an authenticated socket and wait for the handshake. */
 function connectSocket(url, token) {
   return new Promise((resolve, reject) => {
@@ -119,4 +138,69 @@ function nextEvent(socket, event, predicate = () => true, timeoutMs = 10000) {
   });
 }
 
-module.exports = { startServer, client, createUser, connectSocket, emitAck, nextEvent, prisma, PASSWORD };
+/** Every `event` the socket receives from now on, in the order it gets them. */
+function record(socket, event) {
+  const received = [];
+  socket.on(event, (data) => received.push(data));
+  return received;
+}
+
+/**
+ * Make the database slow to write, or refuse writes, as a slow or dropped connection would, until
+ * clearWriteFault(). Each write of `op` ("INSERT" or "UPDATE") to `table` (e.g. "sponsored_bonuses") of
+ * a row that matches `where` (SQL on NEW) is refused after `afterSeconds`: the first `times` of them
+ * (every one, without `times`). With `refuse: false`, each takes `afterSeconds` and goes through.
+ * faultedWriteStarted() waits until such a write has started. One fault at a time.
+ */
+let faultedTable = null;
+async function faultWrites({ op, table, where, times, afterSeconds = 0, refuse = true }) {
+  await prisma.$executeRawUnsafe("CREATE SEQUENCE IF NOT EXISTS test_write_fault_refusals");
+  // A sequence counts outside the writing transaction, so the test sees a write start at once
+  await prisma.$executeRawUnsafe("CREATE SEQUENCE IF NOT EXISTS test_write_fault_started");
+  const refused = !refuse ? "FALSE"
+    : times === undefined ? "TRUE" : `nextval('test_write_fault_refusals') <= ${Number(times)}`;
+  await prisma.$executeRawUnsafe(`
+    CREATE OR REPLACE FUNCTION test_write_fault() RETURNS trigger AS $$
+    BEGIN
+      IF ${where} THEN
+        PERFORM nextval('test_write_fault_started');
+        IF ${refused} THEN
+          PERFORM pg_sleep(${Number(afterSeconds)});
+          RAISE EXCEPTION 'write refused';
+        END IF;
+        PERFORM pg_sleep(${refuse ? 0 : Number(afterSeconds)});
+      END IF;
+      RETURN NEW;
+    END $$ LANGUAGE plpgsql`);
+  await prisma.$executeRawUnsafe(`CREATE TRIGGER test_write_fault BEFORE ${op} ON ${table}
+    FOR EACH ROW EXECUTE FUNCTION test_write_fault()`);
+  faultedTable = table;
+}
+
+/**
+ * Resolves once a write faultWrites slows or refuses has started, so an action sent next comes
+ * while that write is still running (for its `afterSeconds`).
+ */
+async function faultedWriteStarted(timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const [{ started }] = await prisma.$queryRawUnsafe("SELECT is_called AS started FROM test_write_fault_started");
+    if (started) return;
+    if (Date.now() > deadline) throw new Error("timed out waiting for a faulted write to start");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+/** Undo faultWrites: the database writes as it should again. */
+async function clearWriteFault() {
+  if (faultedTable) await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS test_write_fault ON ${faultedTable}`);
+  faultedTable = null;
+  await prisma.$executeRawUnsafe("DROP FUNCTION IF EXISTS test_write_fault");
+  await prisma.$executeRawUnsafe("DROP SEQUENCE IF EXISTS test_write_fault_refusals");
+  await prisma.$executeRawUnsafe("DROP SEQUENCE IF EXISTS test_write_fault_started");
+}
+
+module.exports = {
+  startServer, client, createUser, newGameCode, connectSocket, emitAck, nextEvent, record, faultWrites, faultedWriteStarted,
+  clearWriteFault, prisma, PASSWORD,
+};

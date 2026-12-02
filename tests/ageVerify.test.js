@@ -11,6 +11,14 @@ jest.mock("../src/config/database", () => ({
 const prisma = require("../src/config/database");
 const config = require("../src/config");
 const ageVerifyService = require("../src/services/ageVerifyService");
+const { startRecordingSentry } = require("./recordingSentry");
+const { captureConsole } = require("./captureConsole");
+const { reportError } = require("../src/monitoring");
+const { errorResponse } = require("../src/utils/errorStatus");
+const { errorHandler } = require("../src/middleware/errorHandler");
+
+const sentry = startRecordingSentry();
+afterAll(() => sentry.stop());
 
 const SECRET = "whsec_test";
 const sign = (body) => crypto.createHmac("sha256", SECRET).update(body).digest("hex");
@@ -93,6 +101,57 @@ describe("Onfido webhook", () => {
     const res = await ageVerifyService.processWebhook(completedEvent, { "x-sha2-signature": sign(completedEvent) });
     expect(res).toEqual({ ignored: true });
     expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+});
+
+// A refused Onfido request is reported with what Onfido answered, scrubbed: which request it was
+// and how Onfido answered stay, so it can be diagnosed, and the personal fields Onfido echoes go.
+// The player, and the server's log, are told only that age verification is unavailable.
+describe("a refused Onfido request", () => {
+  const ECHO = '{"error":{"type":"validation_error","fields":{"first_name":"Jane","email":"jane@ex.com","dob":"1990-05-14"}}}';
+  const FIELDS = ["Jane", "jane@ex.com", "1990"];
+  const refuse = (refused) => {
+    global.fetch = jest.fn(async (url) => {
+      if (url.includes(refused)) return { ok: false, status: 422, statusText: "Unprocessable Entity", text: async () => ECHO };
+      if (url.endsWith("/checks/check-1")) return { ok: true, json: async () => ({ id: "check-1", applicant_id: "applicant-1", result: "clear" }) };
+      throw new Error(`unexpected fetch ${url}`);
+    });
+  };
+  const REQUESTS = [
+    ["creating the applicant", "/applicants", "POST /applicants", () => {
+      prisma.user.findUnique.mockResolvedValue({ id: "user-7f3a", email: "jane@ex.com", displayName: "Jane Citizen", ageVerified: false });
+      return ageVerifyService.initiateVerification("user-7f3a");
+    }],
+    ["reading the check's reports", "/reports", "GET /reports", () => ageVerifyService.processWebhook(completedEvent, { "x-sha2-signature": sign(completedEvent) })],
+  ];
+  beforeEach(() => sentry.clear());
+
+  test.each(REQUESTS)("when %s is reported with its status and request, and none of the fields Onfido echoes", async (_request, path, request, act) => {
+    refuse(path);
+    const err = await act().catch((e) => e);
+
+    reportError(err);
+
+    const [event] = await sentry.events();
+    const report = JSON.stringify(event);
+    expect(report).toContain("Onfido 422");
+    expect(report).toContain(request);
+    expect(report).toContain("validation_error");
+    for (const field of FIELDS) expect(report).not.toContain(field);
+  });
+
+  test.each(REQUESTS)("when %s, the player and the server's log are told only that age verification is unavailable", async (_request, path, _r, act) => {
+    refuse(path);
+    const err = await act().catch((e) => e);
+    const logged = captureConsole();
+    const res = { status: jest.fn(() => res), json: jest.fn() };
+
+    errorHandler(err, { method: "POST", path: "/api/auth/age-verify/initiate" }, res, () => {});
+    logged.restore();
+
+    expect(errorResponse(err, { production: false })).toEqual({ status: 502, body: { error: "Age verification is unavailable right now" } });
+    expect(res.json).toHaveBeenCalledWith({ error: "Age verification is unavailable right now" });
+    for (const echoed of [...FIELDS, "validation_error", "Onfido 422"]) expect(logged.output()).not.toContain(echoed);
   });
 });
 

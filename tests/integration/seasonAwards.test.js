@@ -3,7 +3,7 @@
  */
 const fs = require("fs");
 const path = require("path");
-const { startServer, client, createUser, prisma } = require("./helpers");
+const { startServer, client, createUser, newGameCode, prisma } = require("./helpers");
 
 const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz";
 
@@ -47,7 +47,7 @@ async function playGames({ clubId }, player, scores, game = {}) {
       data: {
         hostId: host.id,
         bottleId: BOTTLE_ID,
-        gameCode: Math.random().toString(36).slice(2, 8).toUpperCase(),
+        gameCode: newGameCode(),
         status: "COMPLETED",
         endedAt: new Date(),
         cellarClubId: clubId,
@@ -179,6 +179,57 @@ test("only the season's approved, finished games count towards Steady Palate", a
   const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
 
   expect(ended.body.awards.steadyPalate).toMatchObject({ userId: steady.id });
+});
+
+test("a tie on average for Sharpest Palate goes by name, not by who played more", async () => {
+  const club = await clubWithSeason();
+  await memberWithGames(club, "Zed Taster", [40, 60, 40, 60]); // the same average of 50, from more games and points
+  const anna = await memberWithGames(club, "Anna Taster", [50, 50]);
+
+  const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.body.awards.sharpestPalate).toEqual({ userId: anna.id, displayName: "Anna Taster", value: 50 });
+});
+
+test("a tie on average for Sharpest Palate doesn't go to whoever played fewer games either", async () => {
+  const club = await clubWithSeason();
+  await memberWithGames(club, "Zed Taster", [50, 50]);
+  const anna = await memberWithGames(club, "Anna Taster", [40, 60, 40, 60]);
+
+  const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.body.awards.sharpestPalate).toMatchObject({ userId: anna.id });
+});
+
+test("Sharpest Palate tells averages apart exactly, not by their rounded value", async () => {
+  const club = await clubWithSeason();
+  // 1051 pts over 21 games is an average of 50.05 to two places, which rounds to the same 50.0 as Anna's
+  const zed = await memberWithGames(club, "Zed Taster", [...Array(20).fill(50), 51]);
+  await memberWithGames(club, "Anna Taster", Array(30).fill(50)); // and Anna has more games and points
+
+  const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.body.awards.sharpestPalate).toEqual({ userId: zed.id, displayName: "Zed Taster", value: 50 });
+});
+
+test("a Sharpest Palate tie between two players of the same name has the same winner whichever of them played more", async () => {
+  const first = await clubWithSeason();
+  const second = await clubWithSeason();
+  const sam = await memberWithGames(first, "Sam Taster", [50, 50]);
+  const otherSam = await memberWithGames(first, "Sam Taster", [50, 50, 50, 50]);
+  for (const member of [sam, otherSam]) {
+    await api.post("/clubs/join", { inviteCode: second.inviteCode }, { token: await api.login(member.email) });
+  }
+  await playGames(second, sam, [50, 50, 50, 50]);
+  await playGames(second, otherSam, [50, 50]);
+
+  const winners = [];
+  for (const club of [first, second]) {
+    const ended = await api.post(`/clubs/${club.clubId}/seasons/${club.seasonId}/end`, undefined, { token: hostToken });
+    winners.push(ended.body.awards.sharpestPalate.userId);
+  }
+
+  expect(winners[1]).toBe(winners[0]);
 });
 
 test("the rename migration stores an earlier season's Iron Stomach award as Steady Palate", async () => {

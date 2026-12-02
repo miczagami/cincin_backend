@@ -2,7 +2,9 @@ const crypto = require("crypto");
 const prisma = require("../config/database");
 const config = require("../config");
 const palateProfileService = require("./palateProfileService");
+const commerceService = require("./commerceService");
 const aiClient = require("./aiClient");
+const { reportError, errorLogText } = require("../monitoring");
 const {
   generateCode, calculatePoints, getNoteCountRange, AppError,
 } = require("../utils/helpers");
@@ -38,10 +40,10 @@ async function createGame(hostId, {
     select: { subscriptionTier: true },
   });
 
+  // A free player keeps their choice of rounds, within the limits every game has
   if (user.subscriptionTier === "FREE") {
     mode = "PARALLEL";
     roundTimerSecs = config.freeTier.roundTimerSecs;
-    maxRounds = config.freeTier.maxRounds;
     optOutTiming = "START_OF_ROUND";
     scoreboardVisible = true;
   }
@@ -779,6 +781,12 @@ Does the guess match any note? Consider:
 //  OPT OUT (Section 4.5)
 // ═══════════════════════════════════════════
 
+/**
+ * Lock a player's score (registered, or a guest with `guestPlayerId`). Resolves to their final
+ * score and `allOut`: whether every player, registered or guest, has now opted out, which ends the
+ * game (Section 4.8). The caller ends it, so a REST caller and the socket server can each end it
+ * their own way, and answers the player without allOut.
+ */
 async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null } = {}) {
   let player;
 
@@ -804,19 +812,21 @@ async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null } 
     });
   }
 
-  // Check if ALL players have opted out → end game (Section 4.8)
+  return { message: "Score locked", finalScore: player.totalScore, allOut: await everyoneOut(gameId) };
+}
+
+/**
+ * Whether no player of the game, registered or guest, is still active: everyone has opted out
+ * (or dropped out), which ends the game (Section 4.8).
+ */
+async function everyoneOut(gameId) {
   const activeRegistered = await prisma.gamePlayer.count({
     where: { gameId, status: "ACTIVE" },
   });
   const activeGuests = await prisma.guestPlayer.count({
     where: { gameId, status: "ACTIVE" },
   });
-
-  if (activeRegistered + activeGuests === 0) {
-    await endGame(gameId, "ALL_OPTED_OUT");
-  }
-
-  return { message: "Score locked", finalScore: player.totalScore };
+  return activeRegistered + activeGuests === 0;
 }
 
 // ═══════════════════════════════════════════
@@ -827,8 +837,19 @@ async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null } 
  * Advance the game — either to next turn (pass-the-phone) or next round.
  * Pass-the-phone: each player in order takes one turn per round.
  * When all players have had a turn, the round ends and a new round starts.
+ * Resolves to { result, endedNow, reason }: the answer (the next turn or round, or the game when
+ * advancing ended it), and whether this advance ended the game, and by what reason, so its caller
+ * can tell the room. A fault ending it is reported naming the host.
  */
 async function advanceRound(gameId, hostId) {
+  const advanced = await advanceGame(gameId, hostId);
+  if (!advanced.endBy) return { result: advanced, endedNow: false };
+  const { game, endedNow, unread } = await endGameOnce(gameId, advanced.endBy, { userId: hostId });
+  return { result: game, endedNow, reason: advanced.endBy, unread };
+}
+
+/** Advance the game, as advanceRound does, resolving to its answer, or to { endBy } to end it. */
+async function advanceGame(gameId, hostId) {
   const game = await prisma.game.findUnique({
     where: { id: gameId },
     include: {
@@ -851,11 +872,10 @@ async function advanceRound(gameId, hostId) {
     ...game.guestPlayers.map(g => ({ ...g, type: "guest" })),
   ].sort((a, b) => a.playerOrder - b.playerOrder);
 
+  if (await everyoneOut(gameId)) return { endBy: "ALL_OPTED_OUT" };
+
   // Filter to active players only
   const activePlayers = allPlayers.filter(p => p.status === "ACTIVE");
-  if (activePlayers.length === 0) {
-    return endGame(gameId, "ALL_OPTED_OUT");
-  }
 
   if (game.multiplayerType === "PASS_THE_PHONE") {
     // Find next active player after current turn
@@ -890,15 +910,14 @@ async function advanceRound(gameId, hostId) {
 }
 
 /**
- * Internal: advance to next round, checking end conditions.
+ * Internal: advance to next round, checking end conditions. Resolves to the next round, or to
+ * { endBy } to end the game.
  */
 async function advanceToNextRound(game, activePlayers) {
   const nextRound = game.currentRound + 1;
 
   // Check max rounds (Section 4.8)
-  if (nextRound > game.maxRounds) {
-    return endGame(game.id, "MAX_ROUNDS_REACHED");
-  }
+  if (nextRound > game.maxRounds) return { endBy: "MAX_ROUNDS_REACHED" };
 
   // Check all notes claimed in competitive mode (Section 4.8)
   if (game.mode === "COMPETITIVE") {
@@ -909,9 +928,7 @@ async function advanceToNextRound(game, activePlayers) {
     const claimedGuest = await prisma.guestGuess.count({
       where: { isCorrect: true, round: { gameId: game.id } },
     });
-    if (claimedRegular + claimedGuest >= totalNotes) {
-      return endGame(game.id, "ALL_NOTES_CLAIMED");
-    }
+    if (claimedRegular + claimedGuest >= totalNotes) return { endBy: "ALL_NOTES_CLAIMED" };
   }
 
   // Reset to first active player for pass-the-phone
@@ -995,18 +1012,70 @@ async function autoSkipTurn(gameId, hostId, { isGuest = false, guestPlayerId = n
 //  END GAME & RESULTS (Section 4.8, 4.10)
 // ═══════════════════════════════════════════
 
-async function endGame(gameId, reason) {
-  // Only the call that actually completes the game records palate stats
-  // (REST and socket paths can both try to end the same game)
-  const { count: transitioned } = await prisma.game.updateMany({
-    where: { id: gameId, status: { not: "COMPLETED" } },
-    data: {
-      status: "COMPLETED",
-      endedAt: new Date(),
-      endReason: reason,
-    },
-  });
+// The end running for each game, by game ID. The API runs as one instance (see "Why one instance"
+// in documentation/DEPLOYMENT-SEVALLA.md), so every end of a game (the host's, over REST or a
+// socket, and the ends the server starts itself) runs in this process, and an end that comes while
+// another end of the same game is running waits for that one instead of running alongside it.
+// With more than one instance, ends would need a lock in the database instead.
+const endsRunning = new Map();
 
+/**
+ * An end that waited on another end of the same game, which failed. That end's caller reports the
+ * fault, and tells the room if anyone is to be told, so this one is not reported again.
+ */
+class OverlappingEndFailed extends AppError {
+  constructor() {
+    super("The game could not be ended. Please try again.", 409);
+    this.waitedOnAnotherEnd = true;
+  }
+}
+
+/**
+ * End the game with `reason`. Resolves to { game, endedNow, waited, unread }: the game, with its
+ * players and guesses, whether this call ended it, whether it waited on another end, and whether
+ * the game this call ended could not be read after (then `game` is only its ID and how it ended). Ends of one game
+ * run one at a time: an end that comes while another is running waits for it and is answered by
+ * how it went: never endedNow, unread as that end was (then with the game it answered with, not read
+ * again), and if the game did not end, an OverlappingEndFailed (with waitedOnAnotherEnd set). So of
+ * several ends, only the one that ended the game says so.
+ * `userId`, the player whose action ended it, if any, names them on a fault that is reported. A
+ * failure is tagged for its report (reportTags) with game_end, the end's `reason`, so every caller
+ * reports it alike.
+ */
+async function endGameOnce(gameId, reason, { userId } = {}) {
+  try {
+    return await endOrWaitOnEnd(gameId, reason, { userId });
+  } catch (err) {
+    throw taggedWithEnd(err, reason);
+  }
+}
+
+/** `err`, tagged for its report with the end it came from: game_end, the end's reason. */
+const taggedWithEnd = (err, reason) => Object.assign(err, { reportTags: { ...err.reportTags, game_end: reason } });
+
+/** endGameOnce, but a failure is not tagged with the end. */
+async function endOrWaitOnEnd(gameId, reason, { userId }) {
+  const running = endsRunning.get(gameId);
+  if (running) {
+    const ran = await running.catch(() => null); // its own caller hears why it failed
+    // It ended the game and couldn't read it (and reported that): this end is answered as it was
+    if (ran?.unread) return { game: ran.game, endedNow: false, waited: true, unread: true };
+    const game = await findEndedGame(gameId);
+    if (game.status !== "COMPLETED") throw new OverlappingEndFailed();
+    return { game, endedNow: false, waited: true };
+  }
+
+  const end = runEnd(gameId, reason, { userId });
+  endsRunning.set(gameId, end);
+  try {
+    return await end;
+  } finally {
+    endsRunning.delete(gameId);
+  }
+}
+
+/** The game, as an end answers with it: its bottle, players and guesses. */
+async function findEndedGame(gameId) {
   const game = await prisma.game.findUnique({
     where: { id: gameId },
     include: {
@@ -1034,29 +1103,160 @@ async function endGame(gameId, reason) {
       },
     },
   });
-
   if (!game) throw new AppError("Game not found", 404);
-
-  // Update palate profile stats + trend snapshots for registered players
-  if (transitioned) await updatePalateStats(game);
-
   return game;
 }
 
+// How many times an end's transaction is tried before its failure is passed on (runEnd)
+const END_TRIES = 3;
+
+/** End the game, as endGameOnce does, with no other end of it running. */
+async function runEnd(gameId, reason, { userId }) {
+  // Only the call that actually completes the game records palate stats
+  // (REST and socket paths can both try to end the same game). A game that was played is
+  // completed first, so it's known whether this end finished a started game.
+  // The flat sponsored bonus is part of the final scores read below. It is for a game that was
+  // played, so a game ended from the lobby earns none. It is written in the same transaction as
+  // the end, so a failed bonus write leaves the game unended, to be ended again in full.
+  // A failed transaction leaves the game as it was, so it is tried again at once, as a dropped
+  // connection usually clears, up to END_TRIES in all: a try's commit can land only after its answer
+  // was lost and the next try was cut, when a read still finds the game in progress, but a try that
+  // writes the game waits for that commit. A last failure is passed on, unless the game has
+  // completed after all (a try committed, but its answer was lost).
+  // Every try ends the game at the same time, so when a try committed but its answer was lost (a
+  // later try, or the check after the last failure, then finds the game completed), the game's end
+  // time shows this end did it (endedHere). A later try reads it as it finds nothing to end, in the
+  // same transaction. A first try that finds the game completed didn't: another end, as quick, may
+  // share the millisecond.
+  const completed = { status: "COMPLETED", endedAt: new Date(), endReason: reason };
+  const endedHere = (game) => game?.endedAt?.getTime() === completed.endedAt.getTime();
+  const endInOneTransaction = ({ again }) => prisma.$transaction(async (tx) => {
+    const { count: played } = await tx.game.updateMany({
+      where: { id: gameId, status: "IN_PROGRESS" },
+      data: completed,
+    });
+    if (played) {
+      await addBonusPoints(tx, await commerceService.recordSponsoredBonuses(tx, gameId));
+      return played;
+    }
+    const { count } = await tx.game.updateMany({
+      where: { id: gameId, status: { not: "COMPLETED" } },
+      data: completed,
+    });
+    if (count || !again) return count;
+    return endedHere(await tx.game.findUnique({ where: { id: gameId }, select: { endedAt: true } })) ? 1 : 0;
+  });
+  let triedAgain = false;
+  // How the game ended, as the check after the last failure read it
+  let checked = null;
+  let transitioned;
+  for (let tries = 1; transitioned === undefined; tries += 1) {
+    try {
+      transitioned = await endInOneTransaction({ again: triedAgain });
+    } catch (err) {
+      if (tries < END_TRIES) {
+        triedAgain = true;
+        console.warn(`[Game] ending game ${gameId} failed, trying again: ${err.message}`);
+        continue;
+      }
+      checked = await prisma.game.findUnique({
+        where: { id: gameId }, select: { status: true, endedAt: true, endReason: true },
+      }).catch(() => null);
+      if (checked?.status !== "COMPLETED") throw err;
+      transitioned = endedHere(checked) ? 1 : 0;
+    }
+  }
+  const endedNow = transitioned > 0;
+
+  // Once this end has committed (a try ended the game), or may have (it was tried again), the game
+  // has ended whatever goes wrong after. A read that fails is tried once more, as a dropped
+  // connection usually clears, so the ended game's palate stats are recorded; a second fault is
+  // reported, not passed on, and the end is answered with the game as it ended, unread (`unread`),
+  // so its room is told with no results, and no palate stats recorded: by this end, or, when another
+  // end completed it, as the check read it
+  let unread = false;
+  const committed = endedNow || triedAgain;
+  const game = await findEndedGame(gameId).catch((err) => {
+    console.warn(`[Game] reading ended game ${gameId} failed, trying again: ${err.message}`);
+    return findEndedGame(gameId);
+  }).catch((err) => {
+    if (!committed) throw err;
+    console.error(`[Game] ended game ${gameId} not read, palate stats not recorded: ${err.message}`);
+    reportError(taggedWithEnd(err, reason), { userId });
+    unread = true;
+    return { id: gameId, ...(endedNow ? completed : { status: "COMPLETED", ...checked }) };
+  });
+
+  // Update palate profile stats + trend snapshots for registered players. The game has ended by
+  // now, and ending it again would find nothing to end, so a fault here is reported, not passed on.
+  if (endedNow && !unread) {
+    await updatePalateStats(game).catch((err) => {
+      console.error(`[Game] palate stats for ended game ${gameId} not recorded: ${err.message}`);
+      reportError(taggedWithEnd(err, reason), { userId });
+    });
+  }
+
+  return { game, endedNow, waited: false, unread };
+}
+
+/** Add bonus points, [{ gamePlayerId, points }], to the players' scores. */
+async function addBonusPoints(tx, bonuses) {
+  for (const { gamePlayerId, points } of bonuses) {
+    await tx.gamePlayer.update({ where: { id: gamePlayerId }, data: { totalScore: { increment: points } } });
+  }
+}
+
+/**
+ * The host's End over the API. Resolves to { game, endedNow, unread } as endGameOnce does. A game that has
+ * ended is refused, also when another end completed it after the check here, unless this End
+ * waited on that end: then it is answered with the game it ended.
+ */
 async function hostEndGame(gameId, hostId) {
   const game = await prisma.game.findUnique({ where: { id: gameId } });
   if (!game) throw new AppError("Game not found", 404);
   if (game.hostId !== hostId) throw new AppError("Only the host can end the game", 403);
   if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
 
-  return endGame(gameId, "HOST_ENDED");
+  // A failed end reaches the error handler, which reports it tagged as endGameOnce tags it
+  const { game: ended, endedNow, waited, unread } = await endGameOnce(gameId, "HOST_ENDED", { userId: hostId });
+  if (!endedNow && !waited) throw new AppError("Game is not in progress", 400);
+  return { game: ended, endedNow, unread };
 }
 
 /**
- * Get full game results (Section 4.10).
+ * Get full game results (Section 4.10), for `userId`, a player or the host.
  * Includes tasting note reveal, per-player breakdown, and comparison overlay.
  */
 async function getResults(gameId, userId) {
+  const game = await findResultsGame(gameId);
+
+  // Allow access for players, guests (via host), and via share token
+  if (!isInGame(game, userId)) throw new AppError("You are not in this game", 403);
+
+  return resultsOf(game);
+}
+
+/** Whether `userId` is in `game` (a row with its hostId and players): its host or a registered player. */
+function isInGame(game, userId) {
+  return game.hostId === userId || game.players.some((p) => p.userId === userId);
+}
+
+/** A game's results, as everyone in it is shown them, with no viewer to check: for its share link. */
+async function getGameResults(gameId) {
+  return resultsOf(await findResultsGame(gameId));
+}
+
+/**
+ * A game's results for its room: { results, isInGame(userId) }, who in the room may be told them,
+ * from the one read of the game.
+ */
+async function getRoomResults(gameId) {
+  const game = await findResultsGame(gameId);
+  return { results: resultsOf(game), isInGame: (userId) => isInGame(game, userId) };
+}
+
+/** The game, as its results are built from: its bottle, and its players and guests with their guesses. */
+async function findResultsGame(gameId) {
   const game = await prisma.game.findUnique({
     where: { id: gameId },
     include: {
@@ -1092,12 +1292,11 @@ async function getResults(gameId, userId) {
   });
 
   if (!game) throw new AppError("Game not found", 404);
+  return game;
+}
 
-  // Allow access for players, guests (via host), and via share token
-  const isPlayer = game.players.some(p => p.userId === userId);
-  const isHost = game.hostId === userId;
-  if (!isPlayer && !isHost) throw new AppError("You are not in this game", 403);
-
+/** A game's results, from findResultsGame's game. The same for everyone shown them. */
+function resultsOf(game) {
   // Build note reveal
   const allGuesses = [
     ...game.players.flatMap(p => p.guesses),
@@ -1195,9 +1394,8 @@ async function getResultsByShareToken(shareToken) {
   if (!game) throw new AppError("Shared results not found", 404);
   if (game.status !== "COMPLETED") throw new AppError("Game is not yet completed", 400);
 
-  // Use a simplified version of getResults that doesn't require auth
-  // Fetch same data but return it without userId for privacy
-  return getResults(game.id, game.hostId);
+  // A shared link shows the results to anyone who has it, so there is no viewer to check
+  return getGameResults(game.id);
 }
 
 // ═══════════════════════════════════════════
@@ -1206,8 +1404,9 @@ async function getResultsByShareToken(shareToken) {
 
 /**
  * Get game history for a user (Section 4.10, Appendix C — Pro only).
+ * With a `status`, only games in that status count towards `limit` and `offset`.
  */
-async function getGameHistory(userId, { limit = 20, offset = 0 } = {}) {
+async function getGameHistory(userId, { limit = 20, offset = 0, status } = {}) {
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: { subscriptionTier: true },
@@ -1218,7 +1417,7 @@ async function getGameHistory(userId, { limit = 20, offset = 0 } = {}) {
   }
 
   const games = await prisma.gamePlayer.findMany({
-    where: { userId },
+    where: { userId, ...(status && { game: { status } }) },
     include: {
       game: {
         include: {
@@ -1330,7 +1529,8 @@ async function queueOfflineGame(userId, gamePayload) {
   try {
     await processOfflineGame(queued.id);
   } catch (err) {
-    console.error("[Offline Sync] Error processing:", err.message);
+    // Prisma's errors quote the player's input, and carry it in their meta (errorLogText)
+    console.error(`[Offline Sync] Error processing: ${errorLogText(err)}`);
   }
 
   return { queueId: queued.id, status: "QUEUED" };
@@ -1383,7 +1583,7 @@ async function processOfflineGame(queueId) {
     }
 
     // End the game
-    await endGame(game.id, payload.endReason || "HOST_ENDED");
+    await endGameOnce(game.id, payload.endReason || "HOST_ENDED");
 
     await prisma.offlineSyncQueue.update({
       where: { id: queueId },
@@ -1459,8 +1659,11 @@ module.exports = {
   advanceRound,
   autoSkipTurn,
   hostEndGame,
-  endGame,
+  endGameOnce,
   getResults,
+  getGameResults,
+  getRoomResults,
+  isInGame,
   getResultsByShareToken,
   getGameHistory,
   queueOfflineGame,

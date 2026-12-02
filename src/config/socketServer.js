@@ -13,6 +13,9 @@ const config = require("./index");
 const prisma = require("./database");
 const { getRedisClient, isRedisConnected } = require("./redis");
 const { authenticateAccessToken } = require("../middleware/auth");
+const { AppError } = require("../utils/helpers");
+const { reportError } = require("../monitoring");
+const { errorResponse } = require("../utils/errorStatus");
 
 let io = null;
 
@@ -24,13 +27,22 @@ const gameRooms = new Map();
 // Key: `${gameId}:${userId}` → { timeout, disconnectedAt }
 const disconnectTimers = new Map();
 
+// ─── Games whose room was told their end failed ───
+// By game ID: game:end-failed went to the room, so a player who comes back is told too, until the
+// game is told it ended or is seen not in progress. Held in this process, as the ends running are
+// (gameService.endGameOnce).
+const gamesToldEndFailed = new Set();
+
 const RECONNECT_WINDOW_MS = 2 * 60 * 1000; // 2 minutes per Section 4.9
+let reconnectWindowMs = RECONNECT_WINDOW_MS;
 
 /**
  * Initialise Socket.io on the HTTP server.
- * Called from server.js after Express is listening.
+ * Called from server.js after Express is listening. `reconnectWindowMs` is how long a player who
+ * disconnects has to come back (2 minutes; tests shorten it).
  */
-function initSocketServer(httpServer) {
+function initSocketServer(httpServer, { reconnectWindowMs: windowMs = RECONNECT_WINDOW_MS } = {}) {
+  reconnectWindowMs = windowMs;
   io = new Server(httpServer, {
     cors: {
       origin: config.corsOrigin,
@@ -60,6 +72,7 @@ function initSocketServer(httpServer) {
       }
 
       socket.userId = user.id;
+      socket.data.userId = user.id; // as the room's sockets are read (fetchSockets)
       socket.displayName = user.displayName;
       socket.subscriptionTier = user.subscriptionTier;
       next();
@@ -71,92 +84,66 @@ function initSocketServer(httpServer) {
   io.on("connection", (socket) => {
     console.log(`[WS] Connected: ${socket.userId} (${socket.id})`);
 
-    // ── Join game room (lobby or in-progress) ──
-    socket.on("game:join", async (data, ack) => {
+    // Each handler acks { success: true, ...result } or { success: false, error }.
+    // Faults (anything but an expected 4xx rejection) go to error monitoring. A handler that has
+    // reported a fault itself answers { success: false, error } as its result.
+    // Every event names its game. A client can send anything, or nothing (then the ack comes
+    // first), so a payload without a string gameId that holds more than whitespace is refused
+    // before a handler sees it.
+    const on = (event, handler) => socket.on(event, async (...args) => {
+      const [data] = args;
+      const ack = typeof args.at(-1) === "function" ? args.at(-1) : null;
       try {
-        const { gameId } = data;
-        const result = await handleJoinRoom(socket, gameId);
+        if (typeof data?.gameId !== "string" || data.gameId.trim() === "") {
+          throw new AppError("A game ID is required", 400);
+        }
+        const result = await handler(data);
         if (ack) ack({ success: true, ...result });
       } catch (err) {
-        console.error("[WS] game:join error:", err.message);
-        if (ack) ack({ success: false, error: err.message });
+        console.error(`[WS] ${event} error:`, err.message);
+        reportError(err, { userId: socket.userId, tags: { ws_event: event } });
+        // The same answer the REST API gives: in production a fault's own message (Prisma's text,
+        // with ids in it) stays on the server
+        if (ack) ack({ success: false, error: errorResponse(err).body.error });
       }
     });
+
+    // ── Join game room (lobby or in-progress) ──
+    on("game:join", ({ gameId }) => handleJoinRoom(socket, gameId));
 
     // ── Leave game room ──
-    socket.on("game:leave", async (data) => {
-      try {
-        const { gameId } = data;
-        await handleLeaveRoom(socket, gameId);
-      } catch (err) {
-        console.error("[WS] game:leave error:", err.message);
-      }
-    });
+    on("game:leave", ({ gameId }) => handleLeaveRoom(socket, gameId));
 
     // ── Host starts game ──
-    socket.on("game:start", async (data, ack) => {
-      try {
-        const { gameId } = data;
-        const result = await handleStartGame(socket, gameId);
-        if (ack) ack({ success: true, ...result });
-      } catch (err) {
-        console.error("[WS] game:start error:", err.message);
-        if (ack) ack({ success: false, error: err.message });
-      }
-    });
+    on("game:start", ({ gameId }) => handleStartGame(socket, gameId));
 
     // ── Submit guess (multi-device simultaneous) ──
-    socket.on("game:guess", async (data, ack) => {
-      try {
-        const { gameId, guessText } = data;
-        const result = await handleGuess(socket, gameId, guessText);
-        if (ack) ack({ success: true, ...result });
-      } catch (err) {
-        console.error("[WS] game:guess error:", err.message);
-        if (ack) ack({ success: false, error: err.message });
-      }
-    });
+    on("game:guess", ({ gameId, guessText }) => handleGuess(socket, gameId, guessText));
 
     // ── Opt out (multi-device) ──
-    socket.on("game:opt-out", async (data, ack) => {
-      try {
-        const { gameId } = data;
-        const result = await handleOptOut(socket, gameId);
-        if (ack) ack({ success: true, ...result });
-      } catch (err) {
-        console.error("[WS] game:opt-out error:", err.message);
-        if (ack) ack({ success: false, error: err.message });
-      }
-    });
+    on("game:opt-out", ({ gameId }) => handleOptOut(socket, gameId));
 
     // ── Host ends game ──
-    socket.on("game:end", async (data, ack) => {
-      try {
-        const { gameId } = data;
-        const result = await handleHostEnd(socket, gameId);
-        if (ack) ack({ success: true, ...result });
-      } catch (err) {
-        console.error("[WS] game:end error:", err.message);
-        if (ack) ack({ success: false, error: err.message });
-      }
-    });
+    on("game:end", ({ gameId }) => handleHostEnd(socket, gameId));
 
     // ── Heartbeat / ping ──
-    socket.on("game:ping", async (data) => {
-      const { gameId } = data;
+    on("game:ping", async ({ gameId }) => {
       // Update lastPingAt for disconnect detection
-      if (gameId && socket.userId) {
-        await prisma.gamePlayer.updateMany({
-          where: { gameId, userId: socket.userId },
-          data: { lastPingAt: new Date() },
-        }).catch(() => {}); // non-critical
-      }
+      await prisma.gamePlayer.updateMany({
+        where: { gameId, userId: socket.userId },
+        data: { lastPingAt: new Date() },
+      }).catch(() => {}); // non-critical
     });
 
     // ── Disconnect handling ──
     socket.on("disconnect", async (reason) => {
       console.log(`[WS] Disconnected: ${socket.userId} (${reason})`);
-      await handleDisconnect(socket, reason);
+      try {
+        await handleDisconnect(socket, reason);
+      } catch (err) {
+        console.error("[WS] disconnect error:", err.message);
+        reportError(err, { userId: socket.userId, tags: { ws_event: "disconnect" } });
+      }
     });
   });
 
@@ -181,7 +168,18 @@ async function handleJoinRoom(socket, gameId) {
     },
   });
 
-  if (!game) throw new Error("Game not found");
+  if (!game) throw new AppError("Game not found", 404);
+
+  // A player coming back to a game whose end failed (the host gone too long, the last opt-out) has
+  // missed the room's game:end-failed, so they are told now, even if the game takes no new joins:
+  // the app offers the host End Game, and shows the others a message to wait. Only the game's own
+  // players are told, and only while it is in progress: a game seen ended (by an end whose answer
+  // was lost) is forgotten.
+  if (game.status !== "IN_PROGRESS") {
+    gamesToldEndFailed.delete(gameId);
+  } else if (gamesToldEndFailed.has(gameId) && game.players.some((p) => p.userId === socket.userId)) {
+    socket.emit("game:end-failed", { gameId, error: END_FAILED });
+  }
 
   // Check if reconnecting to an in-progress game
   const reconnectKey = `${gameId}:${socket.userId}`;
@@ -211,6 +209,9 @@ async function handleJoinRoom(socket, gameId) {
 
   // New join — check lobby status
   if (game.status === "LOBBY") {
+    // If not yet a player, they need to join via REST first, then connect WS: the room is told
+    // the game's results when it ends
+    if (!require("../services/gameService").isInGame(game, socket.userId)) throw new AppError("Join the game first", 403);
     // Check if already joined via REST API (player record exists)
     const existingPlayer = game.players.find((p) => p.userId === socket.userId);
     if (existingPlayer) {
@@ -220,7 +221,6 @@ async function handleJoinRoom(socket, gameId) {
         data: { socketId: socket.id },
       });
     }
-    // If not yet a player, they need to join via REST first, then connect WS
 
     socket.join(`game:${gameId}`);
     io.to(`game:${gameId}`).emit("game:player-joined", {
@@ -234,10 +234,10 @@ async function handleJoinRoom(socket, gameId) {
 
   if (game.status === "IN_PROGRESS") {
     // Late join not allowed for in-progress games (except reconnection above)
-    throw new Error("Game already in progress");
+    throw new AppError("Game already in progress", 409);
   }
 
-  throw new Error("Game is not joinable");
+  throw new AppError("Game is not joinable", 409);
 }
 
 /**
@@ -385,7 +385,9 @@ async function handleGuess(socket, gameId, guessText) {
  */
 async function handleOptOut(socket, gameId) {
   const gameService = require("../services/gameService");
-  const result = await gameService.optOut(gameId, socket.userId, {
+  // The game is ended here, once everyone is out, so a failed end is tried again
+  // allOut is for ending the game here, and is not part of the answer
+  const { allOut, ...result } = await gameService.optOut(gameId, socket.userId, {
     isGuest: false,
     guestPlayerId: null,
   });
@@ -404,8 +406,8 @@ async function handleOptOut(socket, gameId) {
 
   // Check if all active players submitted or opted out
   const activePlayers = game.players.filter((p) => p.status === "ACTIVE");
-  if (activePlayers.length === 0) {
-    await endGame(gameId, "ALL_OPTED_OUT");
+  if (allOut) {
+    await endGame(gameId, "ALL_OPTED_OUT", { userId: socket.userId });
   } else if (game.roundSubmissions >= activePlayers.length + 1) {
     // +1 because the opt-out player was active when we queried but just opted out
     await revealRoundResults(gameId, game.currentRound);
@@ -420,10 +422,17 @@ async function handleOptOut(socket, gameId) {
 async function handleHostEnd(socket, gameId) {
   const game = await prisma.game.findUnique({ where: { id: gameId } });
   if (!game || game.hostId !== socket.userId) {
-    throw new Error("Only the host can end the game");
+    throw new AppError("Only the host can end the game", 403);
+  }
+  // As over REST, a game that has ended (or expired, or was cancelled) can't be ended again. Over
+  // sockets the host can also end a game still in its lobby.
+  if (game.status !== "IN_PROGRESS" && game.status !== "LOBBY") {
+    throw new AppError("Game is not in progress", 400);
   }
 
-  await endGame(gameId, "HOST_ENDED");
+  if (!(await endGame(gameId, "HOST_ENDED", { userId: socket.userId, answered: true }))) {
+    return { success: false, error: END_FAILED };
+  }
   return { ended: true };
 }
 
@@ -566,28 +575,65 @@ async function revealRoundResults(gameId, roundNumber) {
   setTimeout(() => startNewRound(gameId), 3000);
 }
 
+const END_FAILED = "The game could not be ended. Please try again.";
+
 /**
- * End the game and broadcast results.
+ * End the game and broadcast results, for an end over a socket or the last opt-out over REST.
+ * Resolves to whether the game has ended. Only the end that ended it broadcasts, so the room is
+ * told once.
+ * gameService.endGameOnce tries a failed end again itself, and reports a fault after the end has
+ * committed (recording palate stats) without passing it on, as the game has ended. If the end
+ * still fails, the fault is reported (naming `userId`, the player whose event ended the game, if
+ * any), nobody is told the game ended, and its room stays, so a later end can complete it. Unless
+ * the end is `answered` (the host's own End, whose caller answers the failure), nobody is waiting
+ * on an answer (the last opt-out, the last round, every note claimed, the host gone), so the room
+ * gets game:end-failed { gameId, error }, and the app can then offer the host End Game. An end
+ * that waited on another end of the game, which failed, leaves the report and the room to that end.
  */
-async function endGame(gameId, reason) {
+async function endGame(gameId, reason, { userId, answered = false } = {}) {
   const gameService = require("../services/gameService");
 
+  let endedNow;
+  let unread;
   try {
-    await gameService.endGame(gameId, reason);
+    ({ endedNow, unread } = await gameService.endGameOnce(gameId, reason, { userId }));
   } catch (err) {
-    // Game may already be ended
-    console.warn(`[WS] endGame warning: ${err.message}`);
+    if (err.waitedOnAnotherEnd) return false;
+    console.error(`[WS] endGame failed, game ${gameId} left in progress: ${err.message}`);
+    reportError(err, { userId }); // tagged by endGameOnce with the end that failed
+    if (!answered) {
+      broadcastToGame(gameId, "game:end-failed", { gameId, error: END_FAILED });
+      gamesToldEndFailed.add(gameId);
+    }
+    return false;
   }
+  // Another end completed the game meanwhile, and told the room
+  if (endedNow) await announceEnded(gameId, reason, { userId, unread });
+  return true;
+}
 
-  const results = await gameService.getResults(gameId, null).catch(() => null);
-
-  io.to(`game:${gameId}`).emit("game:ended", {
-    gameId,
-    reason,
-    results,
+/**
+ * Tell the game's room it has ended, by `reason`: game:ended { gameId, reason, results }. Only the
+ * end that ended the game calls this, over REST or a socket, so the room is told once. The results
+ * go only to the game's players and host, as GET /results shows them only to those: a socket in the
+ * room whose user is neither (no longer in the game) is told with results null. `userId`: the user
+ * whose action ended the game, named in the report of a fault. `unread`: the end could not read the
+ * game it ended (and reported that), so the room is told with no results, and they are not read.
+ */
+async function announceEnded(gameId, reason, { userId, unread = false } = {}) {
+  gamesToldEndFailed.delete(gameId);
+  if (!io) return;
+  const gameService = require("../services/gameService");
+  // The results are part of the news, not the news: a fault reading them, or who is in the game,
+  // still tells the room, with no results to anyone, and is reported
+  const room = unread ? null : await gameService.getRoomResults(gameId).catch((err) => {
+    console.error(`[WS] results of ended game ${gameId} not read: ${err.message}`);
+    reportError(err, { userId, tags: { game_end: reason } });
+    return null;
   });
-
-  // Clean up room state
+  for (const socket of await io.in(`game:${gameId}`).fetchSockets()) {
+    socket.emit("game:ended", { gameId, reason, results: room?.isInGame(socket.data.userId) ? room.results : null });
+  }
   gameRooms.delete(gameId);
 }
 
@@ -628,13 +674,13 @@ async function handleDisconnect(socket, reason) {
     if (gp.game.hostId === socket.userId) {
       io.to(`game:${gameId}`).emit("game:host-disconnected", {
         message: "Host disconnected. Waiting 2 minutes for reconnection...",
-        reconnectDeadline: new Date(Date.now() + RECONNECT_WINDOW_MS).toISOString(),
+        reconnectDeadline: new Date(Date.now() + reconnectWindowMs).toISOString(),
       });
     } else {
       io.to(`game:${gameId}`).emit("game:player-disconnected", {
         userId: socket.userId,
         displayName: socket.displayName,
-        reconnectDeadline: new Date(Date.now() + RECONNECT_WINDOW_MS).toISOString(),
+        reconnectDeadline: new Date(Date.now() + reconnectWindowMs).toISOString(),
       });
     }
 
@@ -658,7 +704,7 @@ async function handleDisconnect(socket, reason) {
           message: "Player did not reconnect. Score frozen.",
         });
       }
-    }, RECONNECT_WINDOW_MS);
+    }, reconnectWindowMs);
 
     disconnectTimers.set(reconnectKey, {
       timeout,
@@ -754,6 +800,8 @@ function getIO() {
 
 module.exports = {
   initSocketServer,
+  endGame,
+  announceEnded,
   broadcastToGame,
   sendToSocket,
   getIO,

@@ -10,10 +10,11 @@
 const express = require("express");
 const router = express.Router();
 const gameService = require("../services/gameService");
+const { endGame, announceEnded, broadcastToGame } = require("../config/socketServer");
 const { requireAuth, requireAgeVerified } = require("../middleware/auth");
 const {
   validate, createGameRules, joinGameRules, submitGuessRules,
-  guestPlayerRules, offlineSyncRules,
+  guestPlayerRules, offlineSyncRules, gameHistoryRules,
 } = require("../validators/game");
 
 // ─── Public routes (no auth) ───
@@ -53,7 +54,6 @@ router.post("/join", joinGameRules, validate, async (req, res, next) => {
     // Phase 3: Broadcast new player to lobby via WebSocket
     const io = req.app.get("io");
     if (io) {
-      const { broadcastToGame } = require("../config/socketServer");
       broadcastToGame(game.id, "game:player-joined", {
         userId: req.user.id,
         displayName: req.user.displayName || "Player",
@@ -65,11 +65,11 @@ router.post("/join", joinGameRules, validate, async (req, res, next) => {
 });
 
 // GET /api/games/history — game history (Pro only, Phase 2)
-router.get("/history", async (req, res, next) => {
+router.get("/history", gameHistoryRules, validate, async (req, res, next) => {
   try {
     const limit = parseInt(req.query.limit) || 20;
     const offset = parseInt(req.query.offset) || 0;
-    const history = await gameService.getGameHistory(req.user.id, { limit, offset });
+    const history = await gameService.getGameHistory(req.user.id, { limit, offset, status: req.query.status });
     res.json(history);
   } catch (err) { next(err); }
 });
@@ -92,7 +92,6 @@ router.post("/:gameId/start", async (req, res, next) => {
     // Phase 3: Broadcast game start via WebSocket
     const io = req.app.get("io");
     if (io) {
-      const { broadcastToGame } = require("../config/socketServer");
       broadcastToGame(req.params.gameId, "game:started", {
         gameId: req.params.gameId,
         multiplayerType: game.multiplayerType,
@@ -141,10 +140,13 @@ router.post("/:gameId/guess", submitGuessRules, validate, async (req, res, next)
   } catch (err) { next(err); }
 });
 
-// POST /api/games/:gameId/opt-out — opt out (supports guest players)
+// POST /api/games/:gameId/opt-out — opt out (supports guest players). The last player out ends
+// the game, as over a socket: the opt-out is saved by then, so it is answered with the locked score
+// even if the end fails, and the room is told the end failed instead.
 router.post("/:gameId/opt-out", async (req, res, next) => {
   try {
-    const result = await gameService.optOut(
+    // allOut is for ending the game here, and is not part of the answer
+    const { allOut, ...result } = await gameService.optOut(
       req.params.gameId,
       req.user.id,
       {
@@ -152,14 +154,17 @@ router.post("/:gameId/opt-out", async (req, res, next) => {
         guestPlayerId: req.body.guestPlayerId || null,
       }
     );
+    if (allOut) await endGame(req.params.gameId, "ALL_OPTED_OUT", { userId: req.user.id });
     res.json(result);
   } catch (err) { next(err); }
 });
 
-// POST /api/games/:gameId/advance — advance to next turn/round (host only)
+// POST /api/games/:gameId/advance — advance to next turn/round (host only). An advance that ends
+// the game tells the room, as the host's End does.
 router.post("/:gameId/advance", async (req, res, next) => {
   try {
-    const result = await gameService.advanceRound(req.params.gameId, req.user.id);
+    const { result, endedNow, reason, unread } = await gameService.advanceRound(req.params.gameId, req.user.id);
+    if (endedNow) await announceEnded(req.params.gameId, reason, { userId: req.user.id, unread });
     res.json(result);
   } catch (err) { next(err); }
 });
@@ -183,19 +188,11 @@ router.post("/:gameId/auto-skip", async (req, res, next) => {
 // POST /api/games/:gameId/end — host manually ends the game
 router.post("/:gameId/end", async (req, res, next) => {
   try {
-    const result = await gameService.hostEndGame(req.params.gameId, req.user.id);
+    const { game, endedNow, unread } = await gameService.hostEndGame(req.params.gameId, req.user.id);
 
-    // Phase 3: Broadcast game end via WebSocket
-    const io = req.app.get("io");
-    if (io) {
-      const { broadcastToGame } = require("../config/socketServer");
-      broadcastToGame(req.params.gameId, "game:ended", {
-        gameId: req.params.gameId,
-        reason: "HOST_ENDED",
-      });
-    }
+    if (endedNow) await announceEnded(req.params.gameId, "HOST_ENDED", { userId: req.user.id, unread });
 
-    res.json(result);
+    res.json(game);
   } catch (err) { next(err); }
 });
 

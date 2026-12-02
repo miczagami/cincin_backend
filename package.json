@@ -4,8 +4,8 @@
   "description": "CinCin — AI Tasting Game Backend API (Phase 4: Profile & Monetisation)",
   "main": "src/server.js",
   "scripts": {
-    "start": "node src/server.js",
-    "dev": "nodemon src/server.js",
+    "start": "node --import ./src/instrument.js src/server.js",
+    "dev": "nodemon --exec \"node --import ./src/instrument.js\" src/server.js",
     "db:migrate": "npx prisma migrate deploy",
     "db:generate": "npx prisma generate",
     "db:seed": "node prisma/seed.js",
@@ -19,6 +19,7 @@
     "@parse/node-apn": "^6.5.0",
     "@prisma/client": "^5.22.0",
     "@sendgrid/mail": "^8.1.0",
+    "@sentry/node": "^11.20.0",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.0",

@@ -173,13 +173,14 @@ async function createBillingPortalSession(userId) {
     select: { stripeCustomerId: true },
   });
 
-  if (!user?.stripeCustomerId) {
-    throw new AppError("No active subscription to manage.", 400);
-  }
-
+  // Mock checkout records no Stripe customer, so mock mode answers before the customer check
   const stripe = getStripe();
   if (!stripe) {
     return { url: appLink("settings") }; // where the real portal returns the player
+  }
+
+  if (!user?.stripeCustomerId) {
+    throw new AppError("No active subscription to manage.", 400);
   }
 
   const session = await stripe.billingPortal.sessions.create({

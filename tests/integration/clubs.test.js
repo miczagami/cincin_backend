@@ -1,7 +1,7 @@
 /**
  * Smoke: Cellar Clubs — list/detail, create, join by invite code, game approval feeding the leaderboard.
  */
-const { startServer, client, createUser } = require("./helpers");
+const { startServer, client, createUser, prisma } = require("./helpers");
 
 const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz";
 
@@ -55,6 +55,10 @@ test("create → join by invite code → tag game → approve → leaderboard", 
   const joined = await api.post("/clubs/join", { inviteCode }, { token: memberToken });
   expect(joined.body).toMatchObject({ clubId });
   expect((await api.get(`/clubs/${clubId}`, { token: memberToken })).status).toBe(200);
+  // A member's club list carries each club's invite code, so the app can tell whether an invite link
+  // names a club the player is already in without loading every club's detail
+  const memberClubs = (await api.get("/clubs", { token: memberToken })).body;
+  expect(memberClubs.find((c) => c.id === clubId)).toMatchObject({ inviteCode });
 
   // A completed game tagged to the club waits for admin approval
   const gameId = await completedGame();
@@ -85,4 +89,105 @@ test("season history gives each season's length, so a new season can copy an end
 
   expect(history.status).toBe(200);
   expect(history.body[0]).toMatchObject({ seasonType: "FIXED_LENGTH", lengthDays: 30 });
+});
+
+// The app numbers seasons by creation order, as the backend does when it names one "Season N"
+test("season history gives when each season was created", async () => {
+  const created = await api.post("/clubs", { name: `Created Club ${Date.now()}`, seasonType: "ROLLING" }, { token: hostToken });
+  expect(created.status).toBe(201);
+  const stored = await prisma.season.findFirst({ where: { clubId: created.body.id } });
+
+  const history = await api.get(`/clubs/${created.body.id}/seasons`, { token: hostToken });
+
+  expect(history.status).toBe(200);
+  expect(history.body).toEqual([expect.objectContaining({ id: stored.id, createdAt: stored.createdAt.toISOString() })]);
+});
+
+test("a club admin can't end another club's season through their own club's path", async () => {
+  const own = await api.post("/clubs", { name: `Own Club ${Date.now()}`, seasonType: "ROLLING" }, { token: hostToken });
+  const otherAdmin = await createUser();
+  const otherToken = await api.login(otherAdmin.email);
+  const other = await api.post("/clubs", { name: `Other Club ${Date.now()}`, seasonType: "ROLLING" }, { token: otherToken });
+  const otherSeasonId = (await api.get(`/clubs/${other.body.id}`, { token: otherToken })).body.activeSeason.id;
+
+  const ended = await api.post(`/clubs/${own.body.id}/seasons/${otherSeasonId}/end`, undefined, { token: hostToken });
+
+  expect(ended.status).toBe(404);
+  const otherDetail = await api.get(`/clubs/${other.body.id}`, { token: otherToken });
+  expect(otherDetail.body.activeSeason).toMatchObject({ id: otherSeasonId, status: "ACTIVE" });
+  const history = await api.get(`/clubs/${other.body.id}/seasons`, { token: otherToken });
+  expect(history.body).toEqual([expect.objectContaining({ id: otherSeasonId, status: "ACTIVE" })]);
+});
+
+describe("a club with no member cap (memberCap: null)", () => {
+  test("can be created, and has no cap", async () => {
+    const created = await api.post("/clubs", { name: `No Cap ${Date.now()}`, memberCap: null }, { token: hostToken });
+
+    expect(created.status).toBe(201);
+    expect(created.body.memberCap).toBeNull();
+  });
+
+  test("can have its cap taken off, and gets one back within the range", async () => {
+    const { id: clubId } = (await api.post("/clubs", { name: `Capped ${Date.now()}`, memberCap: 5 }, { token: hostToken })).body;
+
+    const uncapped = await api.patch(`/clubs/${clubId}`, { memberCap: null }, { token: hostToken });
+    expect(uncapped.status).toBe(200);
+    expect(uncapped.body.memberCap).toBeNull();
+
+    const capped = await api.patch(`/clubs/${clubId}`, { memberCap: 8 }, { token: hostToken });
+    expect(capped.body.memberCap).toBe(8);
+  });
+
+  test("an update to a cap sent as a numeric string takes that number", async () => {
+    const { id: clubId } = (await api.post("/clubs", { name: `Cap Text ${Date.now()}` }, { token: hostToken })).body;
+
+    const res = await api.patch(`/clubs/${clubId}`, { memberCap: "7" }, { token: hostToken });
+
+    expect(res.status).toBe(200);
+    expect(res.body.memberCap).toBe(7);
+  });
+
+  test.each([1, 1001, "lots"])("an update to a cap of %p is refused", async (memberCap) => {
+    const { id: clubId } = (await api.post("/clubs", { name: `Cap Range ${Date.now()}` }, { token: hostToken })).body;
+
+    const res = await api.patch(`/clubs/${clubId}`, { memberCap }, { token: hostToken });
+
+    expect(res.status).toBe(400);
+    expect(res.body.details.map((d) => d.msg)).toContain("Member cap must be between 2 and 1000");
+  });
+
+  test("an update to a one-letter or null name is refused, and one with no name keeps the club's", async () => {
+    const name = `Named ${Date.now()}`;
+    const { id: clubId } = (await api.post("/clubs", { name }, { token: hostToken })).body;
+
+    expect((await api.patch(`/clubs/${clubId}`, { name: "x" }, { token: hostToken })).status).toBe(400);
+    expect((await api.patch(`/clubs/${clubId}`, { name: null }, { token: hostToken })).status).toBe(400);
+    expect((await api.patch(`/clubs/${clubId}`, { memberCap: null }, { token: hostToken })).body.name).toBe(name);
+  });
+
+  // Past a cap of 2, the smallest a club may have, and the one this club had before it was taken off
+  test.each([
+    ["created with no cap", async () => (await api.post("/clubs", { name: `Open ${Date.now()}`, memberCap: null }, { token: hostToken })).body],
+    ["with its cap taken off", async () => {
+      const club = (await api.post("/clubs", { name: `Opened ${Date.now()}`, memberCap: 2 }, { token: hostToken })).body;
+      expect((await api.patch(`/clubs/${club.id}`, { memberCap: null }, { token: hostToken })).status).toBe(200);
+      return club;
+    }],
+  ])("a club %s takes more members than a cap of 2 allows", async (_how, openClub) => {
+    const { inviteCode } = await openClub();
+
+    for (let i = 0; i < 3; i += 1) {
+      const joiner = await createUser();
+      const joined = await api.post("/clubs/join", { inviteCode }, { token: await api.login(joiner.email) });
+      expect(joined.status).toBe(200);
+    }
+  });
+
+  test("a club with a cap is full at its cap", async () => {
+    const { inviteCode } = (await api.post("/clubs", { name: `Pair ${Date.now()}`, memberCap: 2 }, { token: hostToken })).body;
+    const join = async () => api.post("/clubs/join", { inviteCode }, { token: await api.login((await createUser()).email) });
+
+    expect((await join()).status).toBe(200);
+    expect((await join()).status).toBe(409);
+  });
 });

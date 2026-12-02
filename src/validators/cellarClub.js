@@ -21,6 +21,13 @@ function validate(req, res, next) {
   next();
 }
 
+// A club's member cap: null is no cap (frontend#50), and a numeric string ("7") is its number
+const memberCapRule = () => body("memberCap")
+  .optional({ values: "null" })
+  .isInt({ min: 2, max: 1000 })
+  .withMessage("Member cap must be between 2 and 1000")
+  .toInt();
+
 /**
  * Rules for creating a Cellar Club.
  */
@@ -29,10 +36,7 @@ const createClubRules = [
     .trim()
     .isLength({ min: 2, max: 50 })
     .withMessage("Club name must be 2–50 characters"),
-  body("memberCap")
-    .optional()
-    .isInt({ min: 2, max: 1000 })
-    .withMessage("Member cap must be between 2 and 1000"),
+  memberCapRule(),
   body("seasonType")
     .optional()
     .isIn(["FIXED_DATE", "FIXED_LENGTH", "ROLLING"])
@@ -54,6 +58,18 @@ const createClubRules = [
     .trim()
     .isLength({ max: 50 })
     .withMessage("Season name must be 50 characters or less"),
+];
+
+/**
+ * Rules for updating a club's settings: only what is sent changes.
+ */
+const updateClubRules = [
+  body("name")
+    .optional()
+    .trim()
+    .isLength({ min: 2, max: 50 })
+    .withMessage("Club name must be 2–50 characters"),
+  memberCapRule(),
 ];
 
 /**
@@ -97,6 +113,7 @@ const startSeasonRules = [
 module.exports = {
   validate,
   createClubRules,
+  updateClubRules,
   joinClubRules,
   startSeasonRules,
 };

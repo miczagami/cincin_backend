@@ -1,49 +1,29 @@
-const config = require("../config");
+const { errorResponse } = require("../utils/errorStatus");
+const { reportError, scrubLogText, errorLogText } = require("../monitoring");
 
 /**
  * Central error handler. Catches all thrown/next(err) errors.
  */
 function errorHandler(err, req, res, _next) {
-  // Expected client errors (bad input, auth failures) get one line; everything else the full error
-  if (err.statusCode && err.statusCode < 500) {
-    console.warn(`[WARN] ${req.method} ${req.path}: ${err.statusCode} ${err.message}`);
+  // Faults (5xx) go to error monitoring; expected client errors (4xx) don't
+  reportError(err, { userId: req.user?.id });
+
+  const { status, body } = errorResponse(err);
+
+  // An error that carries a 4xx status of its own (an AppError, an http error) is expected and
+  // gets one line. Everything else is logged with its stack: a fault, and also a validation failure
+  // or Prisma's duplicate and not found, answered 4xx but raised from deeper down. A Stripe fault
+  // carries Stripe's 4xx but is answered 502, so it is logged with its stack too.
+  if (err.statusCode < 500 && status < 500) {
+    // Scrubbed: body-parser's error for a body that isn't JSON quotes the body
+    console.warn(`[WARN] ${req.method} ${req.path}: ${status} ${scrubLogText(err.message)}`);
   } else {
-    console.error(`[ERROR] ${req.method} ${req.path}:`, err);
+    // Its name, code, message and stack, scrubbed: Prisma's errors quote the query they failed on,
+    // and so the player's input. Never its meta, whose free text no scrubber can tell (errorLogText).
+    console.error(`[ERROR] ${req.method} ${req.path}: ${errorLogText(err, { frames: true })}`);
   }
 
-  // Prisma known errors
-  if (err.code === "P2002") {
-    return res.status(409).json({
-      error: "Duplicate entry",
-      field: err.meta?.target?.[0],
-    });
-  }
-  if (err.code === "P2025") {
-    return res.status(404).json({ error: "Record not found" });
-  }
-
-  // Validation errors (from express-validator)
-  if (err.type === "validation") {
-    return res.status(400).json({
-      error: "Validation failed",
-      details: err.errors,
-    });
-  }
-
-  // Application errors with status codes
-  if (err.statusCode) {
-    return res.status(err.statusCode).json({
-      error: err.message,
-      ...(err.details && { details: err.details }),
-    });
-  }
-
-  // Default 500
-  res.status(500).json({
-    error: config.env === "production"
-      ? "Internal server error"
-      : err.message,
-  });
+  res.status(status).json(body);
 }
 
 /**

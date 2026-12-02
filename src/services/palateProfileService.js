@@ -478,6 +478,8 @@ async function generateWrappedCard(userId, { month, year } = {}) {
     displayName: user.displayName,
     avatarUrl: user.avatarUrl,
     gamesPlayed: gamePlayers.length,
+    // The share card's count: guesses that found a tasting note, not games (frontend #34, J4)
+    notesFound: correctGuesses,
     overallAccuracy:
       totalGuesses > 0
         ? Math.round((correctGuesses / totalGuesses) * 1000) / 10
@@ -516,7 +518,7 @@ async function generateWrappedCard(userId, { month, year } = {}) {
  * Record a completed game in a player's palate profile:
  * per-category stats (aggregate row + per-drink-type row) and the
  * per-game accuracy snapshot used by the trend chart.
- * Called once per registered player from gameService.endGame().
+ * Called once per registered player from gameService.endGameOnce().
  *
  * @param {string} userId
  * @param {string} gameId

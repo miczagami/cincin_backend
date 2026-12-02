@@ -97,6 +97,17 @@ describe("the in-app notification stores the app path its push opens", () => {
   });
 });
 
+// The service worker opens a push's data.appPath when it is tapped, or tapped on one of its actions
+describe("the push carries the app path the in-app notification stores", () => {
+  test.each(SENT)("%s", async (type, data) => {
+    prisma.user.findUnique.mockResolvedValueOnce(OPTED_IN_TO_EVERYTHING);
+
+    await notificationService.createNotification("u1", { type, title: "Title", body: "Body", data });
+
+    expect(mockFcmSend.mock.calls.at(-1)[0].data.appPath).toBe(storedData().appPath);
+  });
+});
+
 test("a notification kept in the app, for a player who turned its pushes off, stores its app path too", async () => {
   prisma.user.findUnique.mockResolvedValueOnce({ ...OPTED_IN_TO_EVERYTHING, notifCellarClubActivity: false });
 

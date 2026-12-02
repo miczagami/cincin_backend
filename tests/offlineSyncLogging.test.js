@@ -1,10 +1,12 @@
 /**
- * What the log prints when a game played offline fails to sync: the error's name, code and
- * scrubbed message, never the player's input that Prisma's errors quote or carry in their meta.
+ * What the log prints, and the sync queue stores, when a game played offline fails to sync: the
+ * error's name, code and scrubbed message, never the player's input that Prisma's errors quote or
+ * carry in their meta.
  */
 jest.mock("../src/config/database", () => ({
   session: { findUnique: jest.fn() },
   offlineSyncQueue: { create: jest.fn(), update: jest.fn() },
+  bottle: { findUnique: jest.fn() },
 }));
 
 const { Prisma } = require("@prisma/client");
@@ -44,4 +46,24 @@ test("a sync that fails is logged by the error's name and code, without the play
   expect(out).not.toMatch(/\n\s+at /);
   expect(out).not.toContain(PLANTED_EMAIL);
   expect(out).not.toContain("hunter2xyz");
+});
+
+test("a sync that fails is stored as failed with the error's name, code and scrubbed message, never its meta", async () => {
+  const payload = { bottleId: "bottle-1", rounds: [{ guesses: [{ guessText: "Jane Citizen hunter2xyz" }] }] };
+  prisma.offlineSyncQueue.create.mockResolvedValue({ id: "queue-1" });
+  prisma.offlineSyncQueue.update.mockResolvedValue({ id: "queue-1", userId: USER.id, gamePayload: payload });
+  prisma.bottle.findUnique.mockRejectedValue(new Prisma.PrismaClientKnownRequestError(
+    `Raw query failed for ${PLANTED_EMAIL}`,
+    { code: "P2010", clientVersion: "5.22.0", meta: { guessText: "Jane Citizen hunter2xyz" } },
+  ));
+
+  await fetch(`${server.base}/api/games/offline-sync`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${signIn(prisma, USER)}` },
+    body: JSON.stringify(payload),
+  });
+
+  const failed = prisma.offlineSyncQueue.update.mock.calls.map(([args]) => args.data).find((data) => data.status === "FAILED");
+  expect(failed.error).toMatch(/^PrismaClientKnownRequestError \(P2010\): Raw query failed for \[email\]$/);
+  expect(failed.error).not.toContain(PLANTED_EMAIL);
 });

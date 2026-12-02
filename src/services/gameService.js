@@ -1589,9 +1589,10 @@ async function processOfflineGame(queueId) {
 
     return { gameId: game.id, status: "SYNCED" };
   } catch (err) {
+    // Stored as logged: Prisma's errors quote the player's input, and carry it in their meta (errorLogText)
     await prisma.offlineSyncQueue.update({
       where: { id: queueId },
-      data: { status: "FAILED", error: err.message },
+      data: { status: "FAILED", error: errorLogText(err) },
     });
     throw err;
   }

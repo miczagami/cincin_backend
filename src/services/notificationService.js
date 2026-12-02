@@ -206,8 +206,8 @@ async function createNotification(
   // The app path the notification opens, worked out once: the in-app copy stores it, and push and
   // email link to it (buildDeepLink). The app routes taps by data.type, but callers pass the type
   // beside the data, so it goes into what push and email send.
-  const appPath = notificationAppPath({ ...(data || {}), type });
-  const deliveryData = { ...(data || {}), type, appPath };
+  const stored = withAppPath(type, data);
+  const deliveryData = { ...stored, type };
 
   // 1. Always create in-app notification
   const notification = await prisma.notification.create({
@@ -216,7 +216,7 @@ async function createNotification(
       type,
       title,
       body,
-      data: { ...(data || {}), appPath },
+      data: stored,
       channel: "in_app",
     },
   });

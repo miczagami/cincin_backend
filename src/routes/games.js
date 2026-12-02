@@ -224,7 +224,8 @@ router.post("/offline-sync", offlineSyncRules, validate, async (req, res, next) 
   try {
     const { refused, stillSyncing, ...result } = await gameService.queueOfflineGame(req.user.id, req.body);
     // A game the rules refused (422) is refused again on every try; a fault (500) may not be, nor a
-    // game another sync is still replaying (503), so the app tries that game again
+    // game another sync is still replaying (503), so the app tries that game again. Every refusal is
+    // 422, even one whose own status was 404 (a guest not found): the app marks a game refused by it.
     if (result.status === "FAILED") return res.status(refused ? 422 : stillSyncing ? 503 : 500).json(result);
     res.status(202).json(result);
   } catch (err) { next(err); }

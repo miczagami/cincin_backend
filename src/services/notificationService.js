@@ -2,6 +2,7 @@ const prisma = require("../config/database");
 const config = require("../config");
 const { AppError } = require("../utils/helpers");
 const { appLink } = require("./appLinks");
+const { notificationAppPath, withAppPath } = require("./notificationLinks");
 
 // ═══════════════════════════════════════════════════════════════
 //  NOTIFICATION SERVICE — Priority 3 (Production)
@@ -209,7 +210,7 @@ async function createNotification(
       type,
       title,
       body,
-      data: data || {},
+      data: withAppPath(type, data),
       channel: "in_app",
     },
   });
@@ -265,7 +266,7 @@ async function createInAppOnly(userId, { type, title, body, data }) {
       type,
       title,
       body,
-      data: data || {},
+      data: withAppPath(type, data),
       channel: "in_app",
     },
   });
@@ -462,30 +463,7 @@ function isTokenExpired(err) {
  * Build a deep link URL for the notification tap action.
  */
 function buildDeepLink(data) {
-  if (!data) return appLink("home");
-
-  switch (data.type) {
-    case "game_invite":
-      return appLink("gameJoin", data);
-    case "club_game_submitted": // the admin approves or rejects it on the club screen
-    case "club_game_approved":
-    case "club_game_rejected":
-    case "club_member_joined":
-    case "club_approval":
-    case "weekly_standings":
-    case "season_ending": // the club screen shows the season that is ending, and its standings
-      return appLink("club", data);
-    case "season_ended":
-      return appLink("seasonResults", data);
-    case "palate_updated":
-      return appLink("palateProfile");
-    case "monthly_palate_wrapped":
-      return appLink("palateWrapped");
-    case "payment_failed":
-      return appLink("subscription");
-    default:
-      return appLink("notifications");
-  }
+  return `${config.appUrl}${notificationAppPath(data)}`;
 }
 
 /**

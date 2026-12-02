@@ -1519,10 +1519,10 @@ async function updatePalateStats(game) {
  * Queue an offline game for processing (Section 9.2).
  * The client sends the full offline game state, and the server replays it. Resolves to the queued
  * sync's ID and how it went: { queueId, status: "SYNCED", gameId } when the game synced, and
- * { queueId, status: "FAILED", error, refused, stillSyncing } when the replay failed,
- * `refused` when the game's rules refused it (an AppError's 4xx), which a retry meets again, and
- * `stillSyncing` when another sync of the game is replaying it (makeOfflineGame), which a later try
- * won't meet.
+ * { queueId, status: "FAILED", error, outcome } when the replay failed. Its outcome is "refused"
+ * when the game's rules refused it (an AppError's 4xx), which a retry meets again; "stillSyncing"
+ * when another sync of the game is replaying it (makeOfflineGame), which a later try won't meet;
+ * and "fault" for anything else.
  */
 async function queueOfflineGame(userId, gamePayload) {
   const queued = await prisma.offlineSyncQueue.create({
@@ -1541,10 +1541,11 @@ async function queueOfflineGame(userId, gamePayload) {
     // Prisma's errors quote the player's input, and carry it in their meta (errorLogText)
     console.error(`[Offline Sync] Error processing: ${errorLogText(err)}`);
     // The game's rules write their own messages; a fault's can quote the player's input
-    const refused = err instanceof AppError && err.statusCode < 500;
-    const stillSyncing = err instanceof AppError && err.statusCode === 503;
-    const error = refused || stillSyncing ? err.message : "The game could not be synced";
-    return { queueId: queued.id, status: "FAILED", error, refused, stillSyncing };
+    const outcome = err.stillSyncing ? "stillSyncing"
+      : err instanceof AppError && err.statusCode < 500 ? "refused"
+      : "fault";
+    const error = outcome === "fault" ? "The game could not be synced" : err.message;
+    return { queueId: queued.id, status: "FAILED", error, outcome };
   }
 }
 
@@ -1560,10 +1561,8 @@ async function processOfflineGame(queueId) {
   let game;
   try {
     const payload = queued.gamePayload;
-    // The ID the app gave the game (its localId: text, offlineSyncRules); an older app's game has none
-    const offlineLocalId = payload.localId ?? null;
 
-    const made = await makeOfflineGame(queued, payload, offlineLocalId);
+    const made = await makeOfflineGame(queued);
     // A game the app sends again, not having heard how its sync went, is answered with the game its
     // sync made
     if (made.synced) return syncCompleted(queueId, made.synced.id);
@@ -1621,7 +1620,9 @@ const OFFLINE_SYNC_CUT_OFF_MS = 30 * 60 * 1000;
  * An unfinished game no sync is replaying is one a failed sync couldn't remove: it is removed, and
  * the game made again.
  */
-async function makeOfflineGame(queued, payload, offlineLocalId) {
+async function makeOfflineGame(queued) {
+  const payload = queued.gamePayload;
+  const offlineLocalId = offlineLocalIdOf(queued);
   const settings = {
     bottleId: payload.bottleId,
     multiplayerType: "PASS_THE_PHONE",
@@ -1637,8 +1638,8 @@ async function makeOfflineGame(queued, payload, offlineLocalId) {
     });
     if (made?.status === "COMPLETED") return { synced: made };
     if (made) {
-      if (await syncingElsewhere(queued, offlineLocalId)) throw new AppError("The game is still syncing", 503);
-      await prisma.game.deleteMany({ where: { id: made.id, status: { not: "COMPLETED" } } });
+      if (await syncingElsewhere(queued)) throw stillSyncingError();
+      await removeUnfinishedGame(made.id);
     }
     try {
       return { game: await createGame(queued.userId, settings, { offline: { localId: offlineLocalId } }) };
@@ -1650,8 +1651,19 @@ async function makeOfflineGame(queued, payload, offlineLocalId) {
   }
 }
 
-/** Whether a sync other than `queued`, of the same host's game `offlineLocalId`, is replaying it. */
-async function syncingElsewhere(queued, offlineLocalId) {
+/** Thrown while another sync of a game is replaying it: only this, of all 503s, means that. */
+function stillSyncingError() {
+  return Object.assign(new AppError("The game is still syncing", 503), { stillSyncing: true });
+}
+
+/** The ID the app gave a queued sync's game (its localId: text, offlineSyncRules); an older app's game has none. */
+function offlineLocalIdOf(queued) {
+  return queued.gamePayload.localId ?? null;
+}
+
+/** Whether a sync other than `queued`, of the same host's game, is replaying it. */
+async function syncingElsewhere(queued) {
+  const offlineLocalId = offlineLocalIdOf(queued);
   const replaying = await prisma.offlineSyncQueue.count({
     where: {
       id: { not: queued.id },

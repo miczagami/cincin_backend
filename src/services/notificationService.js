@@ -1,7 +1,7 @@
 const prisma = require("../config/database");
 const config = require("../config");
 const { AppError } = require("../utils/helpers");
-const { appLink } = require("./appLinks");
+const { appPaths, appLink } = require("./appLinks");
 
 // ═══════════════════════════════════════════════════════════════
 //  NOTIFICATION SERVICE — Priority 3 (Production)
@@ -209,7 +209,7 @@ async function createNotification(
       type,
       title,
       body,
-      data: data || {},
+      data: withAppPath(type, data),
       channel: "in_app",
     },
   });
@@ -256,6 +256,14 @@ async function createNotification(
 }
 
 /**
+ * A notification's data with the app path its push and email open (`appPath`), which the
+ * app's notification list opens when it is tapped.
+ */
+function withAppPath(type, data) {
+  return { ...(data || {}), appPath: notificationAppPath({ ...(data || {}), type }) };
+}
+
+/**
  * Create only an in-app notification (when user opted out of category).
  */
 async function createInAppOnly(userId, { type, title, body, data }) {
@@ -265,7 +273,7 @@ async function createInAppOnly(userId, { type, title, body, data }) {
       type,
       title,
       body,
-      data: data || {},
+      data: withAppPath(type, data),
       channel: "in_app",
     },
   });
@@ -459,14 +467,16 @@ function isTokenExpired(err) {
 // ═══════════════════════════════════════════
 
 /**
- * Build a deep link URL for the notification tap action.
+ * The app path a notification of this type opens (`data` carries its type and the IDs its
+ * screen needs). Push and email link to it, and the in-app notification stores it, so all
+ * three open the same screen.
  */
-function buildDeepLink(data) {
-  if (!data) return appLink("home");
+function notificationAppPath(data) {
+  if (!data) return appPaths.home();
 
   switch (data.type) {
     case "game_invite":
-      return appLink("gameJoin", data);
+      return appPaths.gameJoin(data);
     case "club_game_submitted": // the admin approves or rejects it on the club screen
     case "club_game_approved":
     case "club_game_rejected":
@@ -474,18 +484,25 @@ function buildDeepLink(data) {
     case "club_approval":
     case "weekly_standings":
     case "season_ending": // the club screen shows the season that is ending, and its standings
-      return appLink("club", data);
+      return appPaths.club(data);
     case "season_ended":
-      return appLink("seasonResults", data);
+      return appPaths.seasonResults(data);
     case "palate_updated":
-      return appLink("palateProfile");
+      return appPaths.palateProfile();
     case "monthly_palate_wrapped":
-      return appLink("palateWrapped");
+      return appPaths.palateWrapped();
     case "payment_failed":
-      return appLink("subscription");
+      return appPaths.subscription();
     default:
-      return appLink("notifications");
+      return appPaths.notifications();
   }
+}
+
+/**
+ * Build a deep link URL for the notification tap action.
+ */
+function buildDeepLink(data) {
+  return `${config.appUrl}${notificationAppPath(data)}`;
 }
 
 /**

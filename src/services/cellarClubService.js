@@ -21,6 +21,7 @@
 const prisma = require("../config/database");
 const { generateCode } = require("../utils/helpers");
 const { appLink } = require("./appLinks");
+const { withAppPath } = require("./notificationLinks");
 
 // ═══════════════════════════════════════════
 //  CLUB CREATION & MANAGEMENT (Section 5.2)
@@ -1127,7 +1128,7 @@ async function createNotification(userId, { type, title, body, data }) {
     // Fallback: create in-app notification only (same as Phase 3 behavior)
     console.error("[CellarClub] NotificationService unavailable, falling back to in-app:", err.message);
     return prisma.notification.create({
-      data: { userId, type, title, body, data },
+      data: { userId, type, title, body, data: withAppPath(type, data) },
     }).catch((fallbackErr) => {
       console.error("[CellarClub] Notification fallback failed:", fallbackErr.message);
     });

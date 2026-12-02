@@ -1560,8 +1560,8 @@ async function processOfflineGame(queueId) {
   let game;
   try {
     const payload = queued.gamePayload;
-    // The ID the app gave the game (its localId); an older app's game has none
-    const offlineLocalId = payload.localId ? String(payload.localId) : null;
+    // The ID the app gave the game (its localId: text, offlineSyncRules); an older app's game has none
+    const offlineLocalId = payload.localId ?? null;
 
     const made = await makeOfflineGame(queued, payload, offlineLocalId);
     // A game the app sends again, not having heard how its sync went, is answered with the game its

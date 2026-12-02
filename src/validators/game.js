@@ -116,6 +116,14 @@ const guestPlayerRules = [
 const offlineSyncRules = [
   body("bottleId")
     .notEmpty().withMessage("Bottle ID required"),
+  // The ID the app gave the game, which finds it when it is sent again (#32): text, so no two
+  // games' IDs read the same
+  body("localId")
+    .optional()
+    .isString()
+    .withMessage("Local ID must be text of 1–100 characters")
+    .isLength({ min: 1, max: 100 })
+    .withMessage("Local ID must be text of 1–100 characters"),
   body("mode")
     .optional()
     .isIn(["COMPETITIVE", "PARALLEL"]),

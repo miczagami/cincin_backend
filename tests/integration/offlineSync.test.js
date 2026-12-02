@@ -83,6 +83,29 @@ describe("what a sync is answered", () => {
   });
 });
 
+describe("a game's localId", () => {
+  // Two games whose localIds read the same as text ("[object Object]") would be taken for one
+  test("that isn't text is refused as not valid", async () => {
+    const res = await sync({ localId: {}, rounds: [{ guesses: [{ guessText: "blackberry" }] }] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.details).toEqual([expect.objectContaining({ field: "localId" })]);
+  });
+
+  test.each([["empty", ""], ["over 100 characters", `offline-${"x".repeat(93)}`]])("that is %s is refused as not valid", async (_, localId) => {
+    const res = await sync({ localId, rounds: [{ guesses: [{ guessText: "blackberry" }] }] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.details).toEqual([expect.objectContaining({ field: "localId" })]);
+  });
+
+  test("of 100 characters syncs", async () => {
+    const res = await sync({ localId: `offline-${"x".repeat(92)}`, guestPlayerNames: ["Sam"], rounds: [{ guesses: [{ guessText: "blackberry" }] }] });
+
+    expect(res.status).toBe(202);
+  });
+});
+
 describe("a sync that fails partway", () => {
   test("leaves no game behind, nor any of its players", async () => {
     const player = await createUser({ tier: "PRO" });

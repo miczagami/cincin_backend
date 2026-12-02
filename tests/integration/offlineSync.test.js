@@ -131,3 +131,55 @@ describe("a sync that fails partway", () => {
     }
   });
 });
+
+// The app sends each game with the ID it gave it on the device (localId), and sends it again when
+// it didn't hear how its sync went
+describe("a game synced again", () => {
+  test("after it synced is answered with the game it made, and makes no second", async () => {
+    const player = await createUser({ tier: "PRO" });
+    const token = await api.login(player.email);
+    const game = { bottleId: BOTTLE_ID, localId: "offline-1-abc123", guestPlayerNames: ["Sam"], rounds: [{ guesses: [{ guessText: "blackberry" }] }] };
+
+    const first = await api.post("/games/offline-sync", game, { token });
+    const again = await api.post("/games/offline-sync", game, { token });
+
+    expect(first.body).toMatchObject({ status: "SYNCED", gameId: expect.any(String) });
+    expect(again.status).toBe(202);
+    expect(again.body).toEqual({ queueId: expect.any(String), status: "SYNCED", gameId: first.body.gameId });
+    expect(await prisma.game.count({ where: { hostId: player.id } })).toBe(1);
+    expect((await prisma.offlineSyncQueue.findUnique({ where: { id: again.body.queueId } })).status).toBe("COMPLETED");
+  });
+
+  test("by another player, with the same localId, makes their own game", async () => {
+    const game = { bottleId: BOTTLE_ID, localId: "offline-2-same", guestPlayerNames: ["Sam"], rounds: [{ guesses: [{ guessText: "blackberry" }] }] };
+    const mine = await sync(game);
+
+    const theirs = await api.post("/games/offline-sync", game, { token: await api.login((await createUser({ tier: "PRO" })).email) });
+
+    expect(theirs.status).toBe(202);
+    expect(theirs.body.gameId).not.toBe(mine.body.gameId);
+  });
+
+  test("after a try that failed is replayed, though that try's game could not be removed", async () => {
+    const player = await createUser({ tier: "PRO" });
+    const token = await api.login(player.email);
+    const game = { bottleId: BOTTLE_ID, localId: "offline-3-abc", guestPlayerNames: ["Sam"], rounds: [{ guesses: [{ guessText: "blackberry" }] }] };
+    // The first try fails on a fault after making its game, and can't remove it
+    const removing = jest.spyOn(prisma.game, "deleteMany").mockRejectedValueOnce(new Error("connection lost"));
+    const ending = jest.spyOn(prisma, "$transaction").mockRejectedValue(new Error("connection lost"));
+    let first;
+    try {
+      first = await api.post("/games/offline-sync", game, { token });
+    } finally {
+      removing.mockRestore();
+      ending.mockRestore();
+    }
+
+    const again = await api.post("/games/offline-sync", game, { token });
+
+    expect(first.status).toBe(500);
+    expect(again.status).toBe(202);
+    const made = await prisma.game.findUnique({ where: { id: again.body.gameId } });
+    expect(made).toMatchObject({ status: "COMPLETED", offlineLocalId: "offline-3-abc" });
+  });
+});

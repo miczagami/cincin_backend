@@ -1553,6 +1553,22 @@ async function processOfflineGame(queueId) {
   let game;
   try {
     const payload = queued.gamePayload;
+    // The ID the app gave the game (its localId); an older app's game has none
+    const offlineLocalId = payload.localId ? String(payload.localId) : null;
+
+    // A game the app sends again, not having heard how its sync went, is answered with the game its
+    // sync made. Only a completed one: a sync that failed removed its game (removeUnfinishedGame).
+    const synced = offlineLocalId && await prisma.game.findFirst({
+      where: { hostId: queued.userId, offlineLocalId, status: "COMPLETED" },
+      select: { id: true },
+    });
+    if (synced) {
+      await prisma.offlineSyncQueue.update({
+        where: { id: queueId },
+        data: { status: "COMPLETED", processedAt: new Date() },
+      });
+      return { gameId: synced.id, status: "SYNCED" };
+    }
 
     // Create the game server-side
     game = await createGame(queued.userId, {
@@ -1567,7 +1583,7 @@ async function processOfflineGame(queueId) {
     // Mark as offline-created
     await prisma.game.update({
       where: { id: game.id },
-      data: { createdOffline: true, syncedAt: new Date() },
+      data: { createdOffline: true, syncedAt: new Date(), offlineLocalId },
     });
 
     // Start the game

@@ -61,6 +61,61 @@ describe("syncing a pass-the-phone game played offline", () => {
   });
 });
 
+// A player who opted out (locked their score) did so on their turn: the app sends it in its place
+// among the round's guesses, as { optOut: true } and the guestIndex of a guest
+describe("syncing a game where players opted out", () => {
+  test("each opt-out is replayed where it was made, so the turns after it go on", async () => {
+    const res = await sync({
+      guestPlayerNames: ["Sam", "Alex"],
+      rounds: [
+        { guesses: [{ guessText: "blackberry" }, { guessText: "cedar", guestIndex: 0 }, { guessText: "plum", guestIndex: 1 }] },
+        { guesses: [{ optOut: true }, { guessText: "vanilla", guestIndex: 0 }, { guessText: "oak", guestIndex: 1 }] },
+      ],
+    });
+
+    expect(res.status).toBe(202);
+    const { results } = await syncOutcome(res);
+    expect(guessesByPlayer(results)).toEqual({
+      Hostess: ["1: blackberry (2)"],
+      Sam: ["1: cedar (2)", "2: vanilla (2)"],
+      Alex: ["1: plum (2)", "2: oak (2)"],
+    });
+  });
+
+  test("a guest's opt-out is theirs, by their place among the guests", async () => {
+    const res = await sync({
+      guestPlayerNames: ["Sam", "Alex"],
+      rounds: [
+        { guesses: [{ guessText: "blackberry" }, { optOut: true, guestIndex: 0 }, { guessText: "plum", guestIndex: 1 }] },
+        { guesses: [{ guessText: "vanilla" }, { guessText: "oak", guestIndex: 1 }] },
+      ],
+    });
+
+    expect(res.status).toBe(202);
+    const { results } = await syncOutcome(res);
+    expect(guessesByPlayer(results)).toEqual({
+      Hostess: ["1: blackberry (2)", "2: vanilla (2)"],
+      Sam: [],
+      Alex: ["1: plum (2)", "2: oak (2)"],
+    });
+  });
+
+  test("a game every player opted out of syncs, ended", async () => {
+    const res = await sync({
+      guestPlayerNames: ["Sam"],
+      rounds: [
+        { guesses: [{ guessText: "blackberry" }, { guessText: "cedar", guestIndex: 0 }] },
+        { guesses: [{ optOut: true }, { optOut: true, guestIndex: 0 }] },
+      ],
+    });
+
+    expect(res.status).toBe(202);
+    const { status, results } = await syncOutcome(res);
+    expect(status).toBe("COMPLETED");
+    expect(results.game).toMatchObject({ status: "COMPLETED", endReason: "ALL_OPTED_OUT" });
+  });
+});
+
 // The sync is answered with how it went, so the app keeps a game that didn't sync to try again,
 // unless it never can
 describe("what a sync is answered", () => {

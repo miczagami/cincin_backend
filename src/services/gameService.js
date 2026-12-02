@@ -1572,10 +1572,11 @@ async function processOfflineGame(queueId) {
     // Start the game
     await startGame(game.id, queued.userId);
 
-    // Replay all rounds and guesses
+    // Replay all rounds and turns: each a guess, or the player opting out ({ optOut: true })
     for (const round of payload.rounds || []) {
-      for (const guess of round.guesses || []) {
-        await submitGuess(game.id, queued.userId, guess.guessText, offlineGuesser(game, guess));
+      for (const turn of round.guesses || []) {
+        if (turn.optOut === true) await optOut(game.id, queued.userId, offlineGuesser(game, turn));
+        else await submitGuess(game.id, queued.userId, turn.guessText, offlineGuesser(game, turn));
 
         // Advance turn between each guess in pass-the-phone
         if (game.multiplayerType === "PASS_THE_PHONE") {

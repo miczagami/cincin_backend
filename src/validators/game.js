@@ -116,6 +116,14 @@ const guestPlayerRules = [
 const offlineSyncRules = [
   body("bottleId")
     .notEmpty().withMessage("Bottle ID required"),
+  // The ID the app gave the game, which finds it when it is sent again (#32): text, so no two
+  // games' IDs read the same
+  body("localId")
+    .optional()
+    .isString()
+    .withMessage("Local ID must be text of 1–100 characters")
+    .isLength({ min: 1, max: 100 })
+    .withMessage("Local ID must be text of 1–100 characters"),
   body("mode")
     .optional()
     .isIn(["COMPETITIVE", "PARALLEL"]),
@@ -129,10 +137,19 @@ const offlineSyncRules = [
   body("rounds.*.guesses")
     .isArray()
     .withMessage("Each round must have guesses"),
+  // A turn is a guess, or the player opting out in its place ({ optOut: true }), which has none
   body("rounds.*.guesses.*.guessText")
+    .if((_, { req, path }) => playedTurn(req, path)?.optOut !== true)
     .trim()
     .isLength({ min: 1, max: 200 }),
 ];
+
+// The turn of an offline game a field is in: "rounds[1].guesses[0].guessText" is in the second
+// round's first turn
+function playedTurn(req, path) {
+  const [, round, turn] = path.match(/^rounds\[(\d+)\]\.guesses\[(\d+)\]/) || [];
+  return req.body.rounds?.[round]?.guesses?.[turn];
+}
 
 // GET /games/history: optional filter to games in one status. An empty ?status= is no filter, as
 // before the filter existed; a repeated one is refused.

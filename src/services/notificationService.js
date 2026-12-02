@@ -2,6 +2,7 @@ const prisma = require("../config/database");
 const config = require("../config");
 const { AppError } = require("../utils/helpers");
 const { appLink } = require("./appLinks");
+const { notificationAppPath, withAppPath } = require("./notificationLinks");
 
 // ═══════════════════════════════════════════════════════════════
 //  NOTIFICATION SERVICE — Priority 3 (Production)
@@ -202,6 +203,12 @@ async function createNotification(
     return createInAppOnly(userId, { type, title, body, data });
   }
 
+  // The app path the notification opens, worked out once: the in-app copy stores it, and push and
+  // email link to it (buildDeepLink). The app routes taps by data.type, but callers pass the type
+  // beside the data, so it goes into what push and email send.
+  const stored = withAppPath(type, data);
+  const deliveryData = { ...stored, type };
+
   // 1. Always create in-app notification
   const notification = await prisma.notification.create({
     data: {
@@ -209,14 +216,10 @@ async function createNotification(
       type,
       title,
       body,
-      data: data || {},
+      data: stored,
       channel: "in_app",
     },
   });
-
-  // Push and email build their link from the type (buildDeepLink) and the app routes taps by
-  // data.type, but callers pass the type beside the data, so it goes into what they send
-  const deliveryData = { ...(data || {}), type };
 
   // 2. Push notification (if user opted in and type not excluded)
   let pushSent = false;
@@ -265,7 +268,7 @@ async function createInAppOnly(userId, { type, title, body, data }) {
       type,
       title,
       body,
-      data: data || {},
+      data: withAppPath(type, data),
       channel: "in_app",
     },
   });
@@ -459,33 +462,11 @@ function isTokenExpired(err) {
 // ═══════════════════════════════════════════
 
 /**
- * Build a deep link URL for the notification tap action.
+ * Build a deep link URL for the notification tap action: to the app path `data` carries
+ * (sendNotification's), else the one its type opens.
  */
 function buildDeepLink(data) {
-  if (!data) return appLink("home");
-
-  switch (data.type) {
-    case "game_invite":
-      return appLink("gameJoin", data);
-    case "club_game_submitted": // the admin approves or rejects it on the club screen
-    case "club_game_approved":
-    case "club_game_rejected":
-    case "club_member_joined":
-    case "club_approval":
-    case "weekly_standings":
-    case "season_ending": // the club screen shows the season that is ending, and its standings
-      return appLink("club", data);
-    case "season_ended":
-      return appLink("seasonResults", data);
-    case "palate_updated":
-      return appLink("palateProfile");
-    case "monthly_palate_wrapped":
-      return appLink("palateWrapped");
-    case "payment_failed":
-      return appLink("subscription");
-    default:
-      return appLink("notifications");
-  }
+  return `${config.appUrl}${data?.appPath ?? notificationAppPath(data)}`;
 }
 
 /**

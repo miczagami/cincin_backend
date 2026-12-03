@@ -59,8 +59,8 @@ async function recordConsents(db, userId, consents, { source, ip, userAgent }) {
   if (!Object.keys(update).length) return;
   const user = await db.user.update({ where: { id: userId }, data: update, select: { termsVersion: true, privacyVersion: true } });
 
-  if (config.consent.required && consents.some(({ type, granted }) => MARKETING_PREFERENCE[type] && granted)) {
-    const required = documentsToAccept(user);
+  if (consents.some(({ type, granted }) => MARKETING_PREFERENCE[type] && granted)) {
+    const required = documentsStillRequired(user);
     if (required.length) throw new AppError("consent_required", 409, { required });
   }
 }
@@ -130,10 +130,12 @@ function requireCurrentVersions(consents = []) {
 }
 
 /**
- * The documents `user` hasn't accepted at their current versions, as [{ type, version }]: what a
- * signed-in player must agree to before using the API, while consent is required.
+ * What a signed-in player (`user`: their termsVersion and privacyVersion) must still accept before
+ * going on, as [{ type, version }]: each document not held at its current version while consent is
+ * required, nothing while it isn't. The one check behind every consent_required a signed-in player gets.
  */
-function documentsToAccept(user) {
+function documentsStillRequired(user) {
+  if (!config.consent.required) return [];
   const { versions } = config.consent;
   return DOCUMENTS
     .filter((type) => user[ACCEPTED_VERSION_FIELD[type]] !== versions[type])
@@ -165,5 +167,5 @@ async function eraseConsentPersonalData(tx, userId) {
 
 module.exports = {
   DOCUMENTS, SOURCES, GIVEN_SOURCES, requestContext, recordConsents, giveConsents, createWithConsents,
-  requireDocumentsAgreed, requireCurrentVersions, documentsToAccept, marketingConsents, eraseConsentPersonalData,
+  requireDocumentsAgreed, requireCurrentVersions, documentsStillRequired, marketingConsents, eraseConsentPersonalData,
 };

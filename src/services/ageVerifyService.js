@@ -211,6 +211,14 @@ async function getVerificationStatus(userId) {
   };
 }
 
+/**
+ * Ask the provider to delete what it holds from a player's age check (their applicant, with its
+ * documents and reports), for a deleted account (#39). `ref` is the stored ageVerifyRef.
+ */
+async function deleteApplicant(ref) {
+  await getProvider().deleteApplicant(ref);
+}
+
 // ═══════════════════════════════════════════════════════════════
 //  PROVIDER IMPLEMENTATIONS
 //  Each provider implements: createCheck, submitCheck,
@@ -253,7 +261,8 @@ const onfidoProvider = {
     return process.env.AGE_VERIFY_API_BASE || "https://api.eu.onfido.com/v3.6";
   },
 
-  async request(path, { method = "GET", body } = {}) {
+  // `goneIsDone`: a 404 answers that what the request would delete is already gone
+  async request(path, { method = "GET", body, goneIsDone = false } = {}) {
     const apiKey = process.env.AGE_VERIFY_API_KEY;
     if (!apiKey) throw new AppError("Onfido API key not configured", 503);
 
@@ -271,12 +280,13 @@ const onfidoProvider = {
     // are on a line of their own, with no ":" or "=", so no word of the path ("applicants",
     // "reports") is read as a key whose value the scrubber filters: the body comes last, under a
     // key of its own
+    if (goneIsDone && res.status === 404) return null;
     if (!res.ok) {
       const responseText = await res.text();
       throw withReportDetail(new AppError("Age verification is unavailable right now", 502),
         `Onfido ${res.status} (${method} ${path}) ${res.statusText}\nresponse: ${responseText}`);
     }
-    return res.json();
+    return res.status === 204 ? null : res.json(); // a DELETE answers 204, with no body
   },
 
   async createCheck({ userId, email, displayName }) {
@@ -295,6 +305,10 @@ const onfidoProvider = {
     });
 
     return { sdkToken: tokenData.token, ref: applicant.id };
+  },
+
+  async deleteApplicant(applicantId) {
+    await this.request(`/applicants/${encodeURIComponent(applicantId)}`, { method: "DELETE", goneIsDone: true });
   },
 
   async submitCheck(applicantId) {
@@ -373,6 +387,8 @@ const mockProvider = {
 
   async submitCheck() {},
 
+  async deleteApplicant() {}, // a mock check leaves nothing anywhere to delete
+
   verifyWebhookSignature() {
     return true;
   },
@@ -407,5 +423,6 @@ module.exports = {
   processWebhook,
   manualVerify,
   getVerificationStatus,
+  deleteApplicant,
   DRINKING_AGE,
 };

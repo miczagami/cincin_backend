@@ -223,6 +223,44 @@ async function cancelSubscription(userId) {
 }
 
 /**
+ * End a player's subscription at once, for an account being deleted (#38). Unlike
+ * cancelSubscription it doesn't wait for the period end: the account is gone, so there is nothing
+ * left to use, and a deleted player must never be billed again.
+ */
+async function cancelSubscriptionNow(userId) {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { subscriptionId: true, subscriptionStatus: true },
+  });
+  if (!user?.subscriptionId || user.subscriptionStatus === "canceled") return;
+
+  // Mock mode's stand-in subscription lives only here, so recording it canceled ends it
+  const stripe = getStripe();
+  if (stripe) await stripe.subscriptions.cancel(user.subscriptionId);
+
+  // Recorded at once, apart from the deletion: if the deletion then fails, the player's retry
+  // finds it canceled and doesn't ask Stripe to cancel it a second time
+  await prisma.user.update({
+    where: { id: userId },
+    data: { subscriptionStatus: "canceled" },
+  });
+}
+
+/**
+ * Delete a deleted account's Stripe customer (#39), so Stripe holds no more of the player than the
+ * invoices and payments it keeps for tax. Stripe also cancels any subscription the customer still has.
+ */
+async function deleteStripeCustomer(customerId) {
+  const stripe = getStripe();
+  try {
+    await stripe.customers.del(customerId);
+  } catch (err) {
+    // Already gone (deleted by hand in Stripe's dashboard): what was asked for is done
+    if (err.code !== "resource_missing") throw err;
+  }
+}
+
+/**
  * Reactivate a subscription that was set to cancel at period end.
  */
 async function reactivateSubscription(userId) {
@@ -514,6 +552,8 @@ module.exports = {
   createCheckoutSession,
   createBillingPortalSession,
   cancelSubscription,
+  cancelSubscriptionNow,
+  deleteStripeCustomer,
   reactivateSubscription,
   handleWebhookEvent,
   checkTrialEligibility,

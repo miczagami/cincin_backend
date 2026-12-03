@@ -11,6 +11,7 @@ const { monitorCronJob, reportError } = require("../monitoring");
 //    4. Send weekly Cellar Club standings digest (Mondays)
 //    5. Send season-ending-soon reminders (daily)
 //    6. Expire multi-device games left idle in progress (hourly)
+//    7. Purge deleted accounts past the grace period (daily)
 //
 //  Uses node-cron for scheduling. Each run checks in to a Sentry
 //  cron monitor; a failure is logged and reported, and doesn't
@@ -85,6 +86,17 @@ const JOBS = [
     run: async () => {
       const count = await expireIdleGames();
       if (count > 0) console.log(`[Cron] Expired ${count} idle game(s)`);
+    },
+  },
+  {
+    // 7. Erase deleted accounts' personal data once the grace period is over (#39) — daily at 03:00
+    name: "purge-deleted-accounts",
+    schedule: "0 3 * * *",
+    starting: "Purging deleted accounts past the grace period...",
+    label: "Deleted account purge",
+    run: async () => {
+      const { purgeDeletedAccounts } = require("../services/accountPurgeService");
+      await purgeDeletedAccounts();
     },
   },
 ];

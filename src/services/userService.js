@@ -10,6 +10,8 @@
 
 const prisma = require("../config/database");
 const { AppError } = require("../utils/helpers");
+const subscriptionService = require("./subscriptionService");
+const { erasureDeadline } = require("./accountPurgeService");
 
 // ═══════════════════════════════════════════
 //  PROFILE (Section 3.3)
@@ -334,16 +336,26 @@ async function anonymiseData(userId) {
  * Permanently delete account and all associated data (Section 3.8).
  */
 async function deleteAccount(userId) {
-  // Soft delete — mark as deleted, then a background job handles hard deletion
+  // Stop the billing before the account goes: a deleted player can't sign in to cancel. If Stripe
+  // fails, this throws and the account stays, so the player can try again (no silent half-delete).
+  await subscriptionService.cancelSubscriptionNow(userId);
+
+  // Closed now; the purge job (accountPurgeService) erases its personal data after the grace period
+  const deletedAt = new Date();
   await prisma.user.update({
     where: { id: userId },
-    data: { deletedAt: new Date() },
+    data: { deletedAt },
   });
 
   // Immediately delete sessions
   await prisma.session.deleteMany({ where: { userId } });
 
-  return { message: "Account scheduled for deletion." };
+  // Said plainly, with the date: the account is gone now, its data only once the grace period is over
+  const { erasedBy, days } = erasureDeadline(deletedAt);
+  return {
+    message: `Your account has been deleted. Its personal data will be permanently erased within ${days} day${days === 1 ? "" : "s"}.`,
+    erasedBy,
+  };
 }
 
 // ═══════════════════════════════════════════

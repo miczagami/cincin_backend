@@ -60,7 +60,7 @@ DNS stays on Cloudflare. Nothing changes for players until the DNS records are s
    | `CLIENT_IP_HEADER` | `cf-connecting-ip` |
    | `SENTRY_DSN` | The `cincin-api` project's DSN (Sentry, EU region): **Settings → Projects → cincin-api → Client Keys (DSN)**. Until the Sentry organisation exists, leave it unset: the API then runs without error monitoring. |
    | `SENTRY_ENVIRONMENT` | `production`. Unset, it falls back to `NODE_ENV`, which the image also sets to `production`. |
-   | `CRON_ENABLED` | `false` **until the API cutover is done** (the end of step 7's api checks turns them on). Once the rehearsal (step 5) restores a copy of production, the scheduled jobs would send real players emails and pushes that Railway is already sending. |
+   | `CRON_ENABLED` | `false` **until the API cutover is done** (the end of step 7's api checks turns them on). Once the rehearsal (step 5) restores a copy of production, the scheduled jobs would send real players emails and pushes that Railway is already sending, and the deleted-account purge would ask the live Stripe and Onfido to delete players' data from the copy. |
 
    Leave these out:
    - `PORT`: Sevalla sets it.

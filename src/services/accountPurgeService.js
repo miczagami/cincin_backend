@@ -2,6 +2,7 @@ const prisma = require("../config/database");
 const config = require("../config");
 const subscriptionService = require("./subscriptionService");
 const ageVerifyService = require("./ageVerifyService");
+const { eraseConsentPersonalData } = require("./consentService");
 const { reportError } = require("../monitoring");
 
 // ═══════════════════════════════════════════════════════════════
@@ -102,6 +103,7 @@ async function eraseLocalData(userId) {
     await tx.offlineSyncQueue.deleteMany(mine);
     // The click still counts for the affiliate partner; it just isn't anyone's
     await tx.affiliateClick.updateMany({ ...mine, data: { userId: null } });
+    await eraseConsentPersonalData(tx, userId);
     await tx.user.update({
       where: { id: userId },
       data: {
@@ -126,6 +128,9 @@ async function eraseLocalData(userId) {
         subscriptionCurrentPeriodEnd: null,
         trialStartedAt: null,
         trialEndsAt: null,
+        // Nothing is sent to the placeholder address, but no opt-in should outlive the account
+        notifMarketingEmail: false,
+        notifMarketingPush: false,
         purgedAt: new Date(),
       },
     });

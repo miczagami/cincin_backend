@@ -1,6 +1,7 @@
 /**
  * Consent records (backend#40): the proof of what a player agreed to or declined, and when.
- * Records are append-only: a change of mind is a new record, never an edit.
+ * Records are append-only: a change of mind is a new record, never an edit. Only the account purge
+ * changes them, to erase what they hold about a deleted player (eraseConsentPersonalData).
  */
 const config = require("../config");
 const { AppError } = require("../utils/helpers");
@@ -77,4 +78,15 @@ function marketingConsents(prefs, current) {
     .map(([type, field]) => ({ type, version: config.consent.versions[type], granted: prefs[field] }));
 }
 
-module.exports = { requestContext, recordConsents, requireDocumentsAgreed, documentsToAccept, marketingConsents };
+/**
+ * Erase what a deleted account's consent records hold about the player (account purge, #39): where
+ * and on what device each consent was given, and the wording shown. What was agreed to, at which
+ * version, and when, stays as proof. The one change records ever get. `tx`: the purge's transaction.
+ */
+async function eraseConsentPersonalData(tx, userId) {
+  await tx.consentRecord.updateMany({ where: { userId }, data: { ip: null, userAgent: null, wording: null } });
+}
+
+module.exports = {
+  requestContext, recordConsents, requireDocumentsAgreed, documentsToAccept, marketingConsents, eraseConsentPersonalData,
+};

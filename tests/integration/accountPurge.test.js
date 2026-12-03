@@ -228,6 +228,36 @@ test("an account past the grace period has no age-check, taste or billing detail
   });
 });
 
+test("an account past the grace period keeps the proof of what it consented to, but not where from", async () => {
+  const player = await createUser();
+  const token = await api.login(player.email);
+  const { versions } = config.consent;
+  const wording = "Send me news and offers by email.";
+  expect((await api.post("/consents", { consents: [
+    { type: "terms", version: versions.terms, granted: true },
+    { type: "marketing_email", version: versions.marketing_email, granted: true, wording },
+  ] }, { token, headers: { "user-agent": "CinCinTest/1.0" } })).status).toBe(200);
+  await deleteAccountOf(player, { daysAgo: 31 });
+  const before = await prisma.consentRecord.findMany({ where: { userId: player.id }, orderBy: { type: "asc" } });
+
+  await purgeDeletedAccounts();
+
+  const after = await prisma.consentRecord.findMany({ where: { userId: player.id }, orderBy: { type: "asc" } });
+  expect(after).toEqual(before.map((record) => ({ ...record, ip: null, userAgent: null, wording: null })));
+  expect(before.map((r) => r.userAgent)).toEqual(["CinCinTest/1.0", "CinCinTest/1.0"]); // there was something to erase
+});
+
+test("an account past the grace period is sent no marketing, whatever it had opted in to", async () => {
+  const player = await createUser();
+  await prisma.user.update({ where: { id: player.id }, data: { notifMarketingEmail: true, notifMarketingPush: true } });
+  await deleteAccountOf(player, { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  expect(await prisma.user.findUnique({ where: { id: player.id }, select: { notifMarketingEmail: true, notifMarketingPush: true } }))
+    .toEqual({ notifMarketingEmail: false, notifMarketingPush: false });
+});
+
 test("a game the deleted player hosted still loads for the other player, showing a neutral placeholder", async () => {
   const deleted = await deletedPlayer({ daysAgo: 31 });
   const friend = await createUser({ name: "Sam Lee" });

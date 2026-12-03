@@ -8,7 +8,7 @@
 const express = require("express");
 const router = express.Router();
 const userService = require("../services/userService");
-const { requireAuth, requireAuthBeforeConsent } = require("../middleware/auth");
+const { requireAuth, requireAuthBeforeConsent, requireDocumentsAccepted } = require("../middleware/auth");
 const { validate, updateProfileRules } = require("../validators/auth");
 const { requestContext } = require("../services/consentService");
 
@@ -93,8 +93,10 @@ router.delete("/me", requireAuthBeforeConsent, async (req, res, next) => {
 // ═══════════════════════════════════════════
 
 // PATCH /api/users/me/b2b-consent — open to a player behind on the documents, so they can still
-// stop their data being shared
-router.patch("/me/b2b-consent", requireAuthBeforeConsent, async (req, res, next) => {
+// stop their data being shared. Opting in is a new use of their data: it needs the current documents.
+const optInNeedsDocuments = (req, res, next) =>
+  (req.body?.optIn === true ? requireDocumentsAccepted(req, res, next) : next());
+router.patch("/me/b2b-consent", requireAuthBeforeConsent, optInNeedsDocuments, async (req, res, next) => {
   try {
     const result = await userService.updateB2BConsent(req.user.id, req.body.optIn === true);
     res.json(result);

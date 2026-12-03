@@ -135,11 +135,8 @@ async function joinGame(userId, gameCode) {
   });
 
   if (!game) throw new AppError("Game not found. Check the code and try again.", 404);
-  // A lobby is cancelled only once it has expired (cronScheduler.cancelExpiredLobbies)
-  const lobbyExpired = new AppError("This game lobby has expired.", 400);
-  if (game.status === "CANCELLED") throw lobbyExpired;
-  if (game.status !== "LOBBY") throw new AppError("This game has already started.", 400);
-  if (game.lobbyExpiresAt && game.lobbyExpiresAt < new Date()) throw lobbyExpired;
+  if (game.status !== "LOBBY") throw notInLobby(game.status);
+  if (game.lobbyExpiresAt && game.lobbyExpiresAt < new Date()) throw lobbyExpired();
 
   const existing = game.players.find(p => p.userId === userId);
   if (existing) return game;
@@ -180,7 +177,7 @@ async function addGuestPlayer(gameId, hostId, displayName) {
   if (game.multiplayerType !== "PASS_THE_PHONE") {
     throw new AppError("Guest players are only for pass-the-phone mode", 400);
   }
-  if (game.status !== "LOBBY") throw new AppError("Cannot add players after game has started", 400);
+  if (game.status !== "LOBBY") throw notInLobby(game.status);
 
   const nextOrder = game.players.length + game.guestPlayers.length;
 
@@ -202,7 +199,7 @@ async function removeGuestPlayer(gameId, hostId, guestPlayerId) {
   const game = await prisma.game.findUnique({ where: { id: gameId } });
   if (!game) throw new AppError("Game not found", 404);
   if (game.hostId !== hostId) throw new AppError("Only the host can remove players", 403);
-  if (game.status !== "LOBBY") throw new AppError("Cannot remove players after game has started", 400);
+  if (game.status !== "LOBBY") throw notInLobby(game.status);
 
   await prisma.guestPlayer.delete({ where: { id: guestPlayerId } });
   return { message: "Guest player removed" };
@@ -220,7 +217,7 @@ async function startGame(gameId, hostId) {
 
   if (!game) throw new AppError("Game not found", 404);
   if (game.hostId !== hostId) throw new AppError("Only the host can start the game", 403);
-  if (game.status !== "LOBBY") throw notStartable(game.status);
+  if (game.status !== "LOBBY") throw notInLobby(game.status);
 
   const totalPlayers = game.players.length + game.guestPlayers.length;
   if (totalPlayers < 2) throw new AppError("Need at least 2 players to start", 400);
@@ -248,7 +245,7 @@ async function startGame(gameId, hostId) {
       },
     });
     if (!count) {
-      throw notStartable((await tx.game.findUnique({ where: { id: game.id }, select: { status: true } })).status);
+      throw notInLobby((await tx.game.findUnique({ where: { id: game.id }, select: { status: true } })).status);
     }
 
     return tx.game.findUnique({
@@ -273,11 +270,17 @@ async function startGame(gameId, hostId) {
   return updated;
 }
 
-/** Why a game in `status` can't be started: only a game in its lobby can. */
-function notStartable(status) {
-  if (status === "CANCELLED") return new AppError("This game lobby has expired.", 400);
-  return new AppError("Game already started", 400);
+/**
+ * Why a game in `status` can't be joined, started or have guests added or removed: only a game in
+ * its lobby can. A lobby is cancelled only once it has expired (cronScheduler.cancelExpiredLobbies);
+ * any other game has started, ended with it.
+ */
+function notInLobby(status) {
+  if (status === "CANCELLED") return lobbyExpired();
+  return new AppError("This game has already started.", 400);
 }
+
+const lobbyExpired = () => new AppError("This game lobby has expired.", 400);
 
 // ═══════════════════════════════════════════
 //  GAME STATE — GET CURRENT (Phase 2)

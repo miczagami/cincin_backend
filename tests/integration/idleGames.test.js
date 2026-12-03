@@ -453,4 +453,26 @@ describe("expired lobbies", () => {
     expect(ended.status).toBe(200);
     expect(ended.body.awards).toEqual({});
   });
+
+  // One answer for every lobby-only action: a cancelled lobby has expired, any other game has started
+  test("adding or removing a guest in a cancelled lobby is refused as an expired lobby", async () => {
+    const game = await lobby({ status: "CANCELLED", multiplayerType: "PASS_THE_PHONE", guestPlayers: { create: { displayName: "Ana", playerOrder: 2 } } });
+    const [guest] = await prisma.guestPlayer.findMany({ where: { gameId: game.gameId } });
+
+    const added = await api.post(`/games/${game.gameId}/guests`, { displayName: "Ben" }, { token: game.token });
+    const removed = await api.delete(`/games/${game.gameId}/guests/${guest.id}`, { token: game.token });
+
+    expect([added.status, added.body.error]).toEqual([400, "This game lobby has expired."]);
+    expect([removed.status, removed.body.error]).toEqual([400, "This game lobby has expired."]);
+  });
+
+  test("starting a game that has started is refused as started, in the words joining it uses", async () => {
+    const game = await lobby({ status: "IN_PROGRESS", lobbyExpiresAt: null });
+
+    const started = await hostStart(game);
+    const joined = await api.post("/games/join", { gameCode: game.gameCode }, { token: await api.login((await createUser()).email) });
+
+    expect([started.status, started.body.error]).toEqual([400, "This game has already started."]);
+    expect([joined.status, joined.body.error]).toEqual([400, "This game has already started."]);
+  });
 });

@@ -13,7 +13,9 @@ jest.mock("stripe", () => require("./helpers").stripeWithMockedCalls(mockStripeA
 
 const { errors: StripeErrors, webhooks } = jest.requireActual("stripe");
 const config = require("../../src/config");
-const { startServer, client, createUser, prisma, faultWrites, clearWriteFault } = require("./helpers");
+const {
+  startServer, client, createUser, prisma, faultWrites, clearWriteFault, holdWrites, faultedWriteStarted,
+} = require("./helpers");
 const { captureConsole } = require("../captureConsole");
 const cellarClubService = require("../../src/services/cellarClubService");
 
@@ -332,4 +334,21 @@ test("a club the deleted player runs doesn't stop the deletion: she leaves the o
     { clubId: hers.id, role: "ADMIN", leftAt: null },
   ]));
   expect((await prisma.cellarClub.findUnique({ where: { id: hers.id } })).adminId).toBe(player.id);
+});
+
+test("a club left some other way while the account is being deleted (a downgrade, say) doesn't fail the deletion", async () => {
+  const player = await subscriber();
+  await clubsJoinedBy(player, 2);
+  const token = await api.login(player.email);
+  mockStripeApi.subscriptions.cancel.mockResolvedValue({ id: player.subscriptionId, status: "canceled" });
+  // The deletion's first "left" entry waits, its membership already left, while the other club's
+  // membership ends meanwhile, as Stripe's subscription-ended webhook downgrading the player would
+  const release = await holdWrites({ op: "INSERT", table: "club_activities", where: `NEW.type = 'MEMBER_LEFT' AND NEW."actorId" = '${player.id}'` });
+  const deleting = api.delete("/users/me", { token });
+  await faultedWriteStarted();
+  await prisma.cellarMember.updateMany({ where: { userId: player.id, leftAt: null }, data: { leftAt: new Date() } });
+  await release();
+
+  expect((await deleting).status).toBe(200);
+  expect((await prisma.user.findUnique({ where: { id: player.id } })).deletedAt).toEqual(expect.any(Date));
 });

@@ -3,6 +3,8 @@
  * restart, no round timer is armed and players can't rejoin, so only the host could end the game
  * (miczagami/cincin_backend#36). The sweep runs at `now`, a time ahead of the clock, so a game made
  * now has been idle for as long as the test says. The same job cancels expired lobbies (below).
+ * A sweep also finds games other suites left in the shared database, so each test checks its own
+ * game, not how many games the sweep ended.
  */
 const {
   startServer, client, createUser, newGameCode, connectSocket, emitAck, holdWrites, faultedWriteStarted,
@@ -164,7 +166,7 @@ test("a game its host is ending when the sweep expires games keeps the host's en
     await clearWriteFault();
   }
 
-  expect(await sweep).toBe(0);
+  await sweep;
   expect((await ending).status).toBe(200);
   expect(await endOf(game)).toEqual({ status: "COMPLETED", endReason: "HOST_ENDED" });
 });
@@ -179,7 +181,7 @@ test("a game its host ends after the sweep found it idle keeps the host's end", 
     return updateMany(args);
   });
   try {
-    expect(await sweepAfter(31 * MINUTE)).toBe(0);
+    await sweepAfter(31 * MINUTE);
   } finally {
     expire.mockRestore();
   }

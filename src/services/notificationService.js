@@ -143,11 +143,18 @@ const CATEGORY_PREF_MAP = {
   season_end_report: "notifSeasonReminders",
 };
 
-// Events that should NOT trigger push notifications (Section 10.2)
+// Each notification type is either service (the player's own games, clubs, account, age check and
+// billing) or marketing (offers and news). Marketing goes only to a player who opted in to it on
+// that channel (notifMarketingEmail / notifMarketingPush): the Spam Act needs that opt-in, and
+// notifEmail / notifPush never stand in for it. Every type not listed here is service.
+const MARKETING_TYPES = ["marketing", "new_sponsored_tasting"];
+const isMarketing = (type) => MARKETING_TYPES.includes(type);
+
+// Events that should NOT trigger push notifications (Section 10.2). Marketing pushes only to a
+// player who opted in to marketing push (backend#40).
 const PUSH_EXCLUDED_TYPES = [
   "activity_feed_update",
   "new_sponsored_tasting",
-  "marketing",
 ];
 
 // Notification types that warrant an email (avoid inbox spam)
@@ -158,6 +165,7 @@ const EMAIL_TYPES = [
   "monthly_palate_wrapped",
   "quarterly_summary",
   "season_end_report",
+  "marketing", // only to players who opted in to marketing email
 ];
 
 // ═══════════════════════════════════════════
@@ -188,6 +196,8 @@ async function createNotification(
       notifWeeklyDigests: true,
       notifEmail: true,
       notifPush: true,
+      notifMarketingEmail: true,
+      notifMarketingPush: true,
       email: true,
     },
   });
@@ -223,8 +233,9 @@ async function createNotification(
 
   // 2. Push notification (if user opted in and type not excluded)
   let pushSent = false;
+  const pushWanted = isMarketing(type) ? user.notifMarketingPush : user.notifPush;
   if (
-    user.notifPush &&
+    pushWanted &&
     !PUSH_EXCLUDED_TYPES.includes(type) &&
     (options.forcePush || true)
   ) {
@@ -239,7 +250,8 @@ async function createNotification(
 
   // 3. Email notification (only for specific types or if forced)
   let emailSent = false;
-  if (user.notifEmail && (EMAIL_TYPES.includes(type) || options.forceEmail)) {
+  const emailWanted = isMarketing(type) ? user.notifMarketingEmail : user.notifEmail;
+  if (emailWanted && (EMAIL_TYPES.includes(type) || options.forceEmail)) {
     emailSent = await sendEmailNotification(user.email, {
       userId: user.id,
       title,

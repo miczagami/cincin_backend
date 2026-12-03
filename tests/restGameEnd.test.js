@@ -105,6 +105,7 @@ test.each([
 });
 
 test("an opt-out is answered with the player's final score, and nothing about the others", async () => {
+  prisma.game.findUnique.mockResolvedValueOnce(GAME); // the opt-out checks the game is in progress
   prisma.gamePlayer.findFirst.mockResolvedValue({ id: "player-1", status: "ACTIVE", totalScore: 4 });
   prisma.gamePlayer.count.mockResolvedValue(1); // someone is still playing
 

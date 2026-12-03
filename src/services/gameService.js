@@ -828,6 +828,12 @@ Does the guess match any note? Consider:
  * their own way, and answers the player without allOut.
  */
 async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null } = {}) {
+  // Only a game being played has a score to lock: opting everyone out of a lobby, or of a game that
+  // has ended (one cancelled or expired, #48), would complete it, and it would count as played
+  const game = await prisma.game.findUnique({ where: { id: gameId }, select: { status: true } });
+  if (!game) throw new AppError("Game not found", 404);
+  if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
+
   let player;
 
   if (isGuest && guestPlayerId) {

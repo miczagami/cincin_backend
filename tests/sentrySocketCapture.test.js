@@ -195,6 +195,7 @@ test("a fault that keeps the game from ending is reported once, tagged with why 
 });
 
 test("a fault that keeps the game from ending when the last player opts out is reported, naming that player", async () => {
+  prisma.game.findUnique.mockResolvedValueOnce({ id: "game-1", status: "IN_PROGRESS" }); // the opt-out's check
   prisma.gamePlayer.findFirst.mockResolvedValue({ id: "player-1", status: "ACTIVE", totalScore: 4 });
   prisma.gamePlayer.count.mockResolvedValue(0);
   prisma.guestPlayer.count.mockResolvedValue(0);

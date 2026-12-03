@@ -234,3 +234,30 @@ describe("racing", () => {
     await endOverSocket(game);
   });
 });
+
+// Opting out locks a player's score in a game being played: a lobby has none, and one cancelled
+// must stay cancelled, not be completed by everyone in it opting out (it would count as played)
+test("the players of a lobby its host ended can't opt out of it, so it stays cancelled and counts toward nothing", async () => {
+  const game = await lobby();
+  await endOverSocket(game);
+
+  for (const token of [game.token, game.friendToken]) {
+    const res = await api.post(`/games/${game.gameId}/opt-out`, {}, { token });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Game is not in progress");
+  }
+
+  expect(await prisma.game.findUnique({ where: { id: game.gameId }, select: { status: true, endReason: true } }))
+    .toEqual({ status: "CANCELLED", endReason: "HOST_ENDED" });
+  expect((await api.get("/palate/progress", { token: game.token })).body.gamesPlayed).toBe(0);
+});
+
+test("the players of a lobby not yet started can't opt out of it either", async () => {
+  const game = await lobby();
+
+  for (const token of [game.token, game.friendToken]) {
+    expect((await api.post(`/games/${game.gameId}/opt-out`, {}, { token })).status).toBe(400);
+  }
+
+  expect(await statusOf(game)).toBe("LOBBY");
+});

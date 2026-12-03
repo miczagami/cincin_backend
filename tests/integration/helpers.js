@@ -200,7 +200,21 @@ async function clearWriteFault() {
   await prisma.$executeRawUnsafe("DROP SEQUENCE IF EXISTS test_write_fault_started");
 }
 
+/**
+ * The Stripe SDK with the calls that would reach Stripe's servers replaced by `api`'s (e.g.
+ * { customers: { del: jest.fn() } }), the rest real: webhook signatures, errors. For a suite's
+ * jest.mock("stripe", () => require("./helpers").stripeWithMockedCalls(mockStripeApi)).
+ */
+function stripeWithMockedCalls(api) {
+  const Actual = jest.requireActual("stripe");
+  function Stripe(...args) {
+    return Object.assign(new Actual(...args), api);
+  }
+  Stripe.errors = Actual.errors;
+  return Stripe;
+}
+
 module.exports = {
   startServer, client, createUser, newGameCode, connectSocket, emitAck, nextEvent, record, faultWrites, faultedWriteStarted,
-  clearWriteFault, prisma, PASSWORD,
+  clearWriteFault, stripeWithMockedCalls, prisma, PASSWORD,
 };

@@ -8,15 +8,7 @@ process.env.STRIPE_SECRET_KEY = "sk_test_cincinAccountPurge";
 const mockStripeApi = {
   customers: { del: jest.fn() },
 };
-jest.mock("stripe", () => {
-  const Actual = jest.requireActual("stripe");
-  // The real SDK (errors), with the calls that reach Stripe's servers mocked
-  function Stripe(...args) {
-    return Object.assign(new Actual(...args), mockStripeApi);
-  }
-  Stripe.errors = Actual.errors;
-  return Stripe;
-});
+jest.mock("stripe", () => require("./helpers").stripeWithMockedCalls(mockStripeApi));
 
 const { errors: StripeErrors } = jest.requireActual("stripe");
 const config = require("../../src/config");

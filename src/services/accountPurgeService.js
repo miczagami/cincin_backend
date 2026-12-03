@@ -45,7 +45,7 @@ async function purgeDeletedAccounts() {
       await eraseLocalData(account.id); // again, harmlessly, for an account with a step to retry
     } catch (err) {
       // Left for the next run (purgedAt is still unset); the other accounts carry on
-      failed(account.id, "Personal data not erased", err);
+      reportPurgeFailure(account.id, "Personal data not erased", err);
     }
     await tellProcessors(account);
   }
@@ -76,11 +76,11 @@ async function processorStep(userId, what, step) {
     await step();
     console.log(`[AccountPurge] ${what} deleted for user ${userId}`);
   } catch (err) {
-    failed(userId, `${what} not deleted`, err);
+    reportPurgeFailure(userId, `${what} not deleted`, err);
   }
 }
 
-function failed(userId, what, err) {
+function reportPurgeFailure(userId, what, err) {
   console.error(`[AccountPurge] ${what} for user ${userId}, retrying next run: ${err.message}`);
   reportError(err, { userId, tags: { cron: "purge-deleted-accounts" } });
 }

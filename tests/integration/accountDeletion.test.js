@@ -9,15 +9,7 @@ process.env.STRIPE_WEBHOOK_SECRET = "whsec_cincinAccountDeletion";
 const mockStripeApi = {
   subscriptions: { cancel: jest.fn(), retrieve: jest.fn() },
 };
-jest.mock("stripe", () => {
-  const Actual = jest.requireActual("stripe");
-  // The real SDK (webhook signatures, errors), with the calls that reach Stripe's servers mocked
-  function Stripe(...args) {
-    return Object.assign(new Actual(...args), mockStripeApi);
-  }
-  Stripe.errors = Actual.errors;
-  return Stripe;
-});
+jest.mock("stripe", () => require("./helpers").stripeWithMockedCalls(mockStripeApi));
 
 const { errors: StripeErrors, webhooks } = jest.requireActual("stripe");
 const config = require("../../src/config");

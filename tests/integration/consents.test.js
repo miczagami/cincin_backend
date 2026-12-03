@@ -2,7 +2,7 @@
  * Consent records (backend#40): what a player agreed to at sign-up, the current Terms and Privacy
  * Policy versions they have accepted, and their marketing opt-ins.
  */
-const { startServer, client, createUser, faultWrites, clearWriteFault, prisma, PASSWORD } = require("./helpers");
+const { startServer, client, createUser, connectSocket, faultWrites, clearWriteFault, prisma, PASSWORD } = require("./helpers");
 const { generateKeyPair, exportJWK, SignJWT, createLocalJWKSet } = require("jose");
 const config = require("../../src/config");
 const { PROVIDERS } = require("../../src/services/socialAuthService");
@@ -215,6 +215,31 @@ describe("players behind on the documents", () => {
         { type: "privacy_policy", version: config.consent.versions.privacy_policy },
       ] },
     });
+  });
+
+  test("while consent is required, a player who hasn't accepted the current Terms can't open a live game connection", async () => {
+    config.consent.required = true;
+    const user = await createUser();
+    const token = await api.login(user.email);
+
+    const refused = await connectSocket(server.url, token).then((socket) => socket.close(), (err) => err);
+    expect(refused).toBeInstanceOf(Error);
+    expect(refused.message).toBe("consent_required");
+    expect(refused.data).toEqual({ required: [
+      { type: "terms", version: config.consent.versions.terms },
+      { type: "privacy_policy", version: config.consent.versions.privacy_policy },
+    ] });
+  });
+
+  test("a player who has accepted the current documents opens a live game connection while consent is required", async () => {
+    config.consent.required = true;
+    const signup = await api.post("/auth/signup", {
+      email: newEmail("socket"), password: PASSWORD, displayName: "Socket", consents: agreed(),
+    });
+    await prisma.user.update({ where: { id: signup.body.user.id }, data: { ageVerified: true } });
+
+    const socket = await connectSocket(server.url, signup.body.accessToken);
+    socket.close();
   });
 
   test("a player who signed up agreeing to the current documents is let through", async () => {

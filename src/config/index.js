@@ -204,4 +204,10 @@ module.exports = {
   cron: {
     enabled: process.env.CRON_ENABLED !== "false", // default enabled
   },
+
+  // A deleted account's personal data is erased by the daily purge job this many days after the
+  // player deletes it (#39)
+  accountDeletion: {
+    graceDays: 30,
+  },
 };

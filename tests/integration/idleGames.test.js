@@ -2,7 +2,7 @@
  * The hourly sweep that ends multi-device games left in progress with nothing running them: after a
  * restart, no round timer is armed and players can't rejoin, so only the host could end the game
  * (miczagami/cincin_backend#36). The sweep runs at `now`, a time ahead of the clock, so a game made
- * now has been idle for as long as the test says.
+ * now has been idle for as long as the test says. The same job cancels expired lobbies (below).
  */
 const {
   startServer, client, createUser, newGameCode, connectSocket, emitAck, holdWrites, faultedWriteStarted,

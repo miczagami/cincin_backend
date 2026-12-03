@@ -10,7 +10,8 @@ const { monitorCronJob, reportError } = require("../monitoring");
 //    3. Generate Quarterly Summaries (1st of Jan/Apr/Jul/Oct)
 //    4. Send weekly Cellar Club standings digest (Mondays)
 //    5. Send season-ending-soon reminders (daily)
-//    6. Expire multi-device games left idle in progress (hourly)
+//    6. Expire multi-device games left idle in progress, and cancel
+//       expired lobbies (hourly)
 //    7. Purge deleted accounts past the grace period (daily)
 //
 //  Uses node-cron for scheduling. Each run checks in to a Sentry
@@ -78,14 +79,17 @@ const JOBS = [
     },
   },
   {
-    // 6. Expire idle games — hourly, at half past, clear of the jobs that run on the hour
+    // 6. Expire idle games and cancel expired lobbies — hourly, at half past, clear of the jobs
+    // that run on the hour
     name: "expire-idle-games",
     schedule: "30 * * * *",
-    starting: "Checking for idle games...",
+    starting: "Checking for idle games and expired lobbies...",
     label: "Idle game check",
     run: async () => {
-      const count = await expireIdleGames();
-      if (count > 0) console.log(`[Cron] Expired ${count} idle game(s)`);
+      const expired = await expireIdleGames();
+      if (expired > 0) console.log(`[Cron] Expired ${expired} idle game(s)`);
+      const cancelled = await cancelExpiredLobbies();
+      if (cancelled > 0) console.log(`[Cron] Cancelled ${cancelled} expired lobby/lobbies`);
     },
   },
   {

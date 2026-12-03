@@ -247,6 +247,20 @@ async function cancelSubscriptionNow(userId) {
 }
 
 /**
+ * Delete a deleted account's Stripe customer (#39), so Stripe holds no more of the player than the
+ * invoices and payments it keeps for tax. Stripe also cancels any subscription the customer still has.
+ */
+async function deleteStripeCustomer(customerId) {
+  const stripe = getStripe();
+  try {
+    await stripe.customers.del(customerId);
+  } catch (err) {
+    // Already gone (deleted by hand in Stripe's dashboard): what was asked for is done
+    if (err.code !== "resource_missing") throw err;
+  }
+}
+
+/**
  * Reactivate a subscription that was set to cancel at period end.
  */
 async function reactivateSubscription(userId) {
@@ -539,6 +553,7 @@ module.exports = {
   createBillingPortalSession,
   cancelSubscription,
   cancelSubscriptionNow,
+  deleteStripeCustomer,
   reactivateSubscription,
   handleWebhookEvent,
   checkTrialEligibility,

@@ -3,7 +3,25 @@
  * 30 by default), its personal data is erased and the processors that hold some are told, as far as
  * their APIs allow. What other players' records need stays, under a neutral placeholder.
  */
+process.env.STRIPE_SECRET_KEY = "sk_test_cincinAccountPurge";
+
+const mockStripeApi = {
+  customers: { del: jest.fn() },
+};
+jest.mock("stripe", () => {
+  const Actual = jest.requireActual("stripe");
+  // The real SDK (errors), with the calls that reach Stripe's servers mocked
+  function Stripe(...args) {
+    return Object.assign(new Actual(...args), mockStripeApi);
+  }
+  Stripe.errors = Actual.errors;
+  return Stripe;
+});
+
+const { errors: StripeErrors } = jest.requireActual("stripe");
+const config = require("../../src/config");
 const { startServer, client, createUser, newGameCode, prisma } = require("./helpers");
+const { captureConsole } = require("../captureConsole");
 const { purgeDeletedAccounts } = require("../../src/services/accountPurgeService");
 
 const DAY = 24 * 3600 * 1000;
@@ -17,6 +35,10 @@ beforeAll(async () => {
   api = client(server.url);
 });
 afterAll(() => server.close());
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockStripeApi.customers.del.mockImplementation(async (id) => ({ id, object: "customer", deleted: true }));
+});
 
 /** A player with a full profile who deleted their account `daysAgo` days ago. */
 async function deletedPlayer({ daysAgo }) {
@@ -150,6 +172,7 @@ test("an account past the grace period has no age-check, taste or billing detail
   await prisma.user.update({
     where: { id: player.id },
     data: {
+      ageVerifyRef: `mock_${player.id}`, // the development provider's reference, which nothing holds behind
       ageVerifyRegion: "AU",
       drinkPreferences: ["WINE", "SPIRITS"],
       subscriptionId: "sub_old",
@@ -165,12 +188,13 @@ test("an account past the grace period has no age-check, taste or billing detail
   expect(await prisma.user.findUnique({
     where: { id: player.id },
     select: {
-      ageVerified: true, ageVerifiedAt: true, ageVerifyRegion: true, drinkPreferences: true, subscriptionId: true,
+      ageVerified: true, ageVerifiedAt: true, ageVerifyRef: true, ageVerifyRegion: true, drinkPreferences: true, subscriptionId: true,
       subscriptionPlan: true, subscriptionCurrentPeriodEnd: true, trialStartedAt: true, trialEndsAt: true,
     },
   })).toEqual({
     ageVerified: false,
     ageVerifiedAt: null,
+    ageVerifyRef: null,
     ageVerifyRegion: null,
     drinkPreferences: [],
     subscriptionId: null,
@@ -222,4 +246,142 @@ test("a club's ended season still shows its standings and awards, the deleted pl
     { displayName: "Sam Lee", totalScore: 9 },
   ]);
   expect(JSON.stringify(ended)).not.toMatch(/Jane Doe|jane\.png/);
+});
+
+/** A player who paid through Stripe once (their subscription long since ended). */
+async function formerSubscriber() {
+  const player = await createUser({ name: "Jane Doe" });
+  const stripeCustomerId = `cus_${player.id}`;
+  await prisma.user.update({ where: { id: player.id }, data: { stripeCustomerId, subscriptionStatus: "canceled" } });
+  return { ...player, stripeCustomerId };
+}
+
+test("the job deletes the player's Stripe customer", async () => {
+  const player = await deleteAccountOf(await formerSubscriber(), { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  expect(mockStripeApi.customers.del).toHaveBeenCalledWith(player.stripeCustomerId);
+});
+
+test("running the job again is harmless: nothing more is asked of Stripe, and the account stays erased", async () => {
+  const player = await deleteAccountOf(await formerSubscriber(), { daysAgo: 31 });
+  await purgeDeletedAccounts();
+  const erased = await profileOf(player.id);
+  jest.clearAllMocks();
+
+  await purgeDeletedAccounts();
+
+  expect(mockStripeApi.customers.del).not.toHaveBeenCalled();
+  expect(await profileOf(player.id)).toEqual(erased);
+});
+
+test("when Stripe fails, the account is still erased, and the next run deletes the customer", async () => {
+  const player = await deleteAccountOf(await formerSubscriber(), { daysAgo: 31 });
+  mockStripeApi.customers.del.mockRejectedValueOnce(
+    StripeErrors.StripeError.generate({ type: "api_error", message: "Stripe is having a moment" })
+  );
+  await purgeDeletedAccounts();
+  expect((await profileOf(player.id)).displayName).toBe("Deleted player");
+
+  await purgeDeletedAccounts();
+
+  expect(mockStripeApi.customers.del.mock.calls).toEqual([[player.stripeCustomerId], [player.stripeCustomerId]]);
+});
+
+test("each processor step's outcome is logged by the player's user ID, never their email", async () => {
+  const player = await deleteAccountOf(await formerSubscriber(), { daysAgo: 31 });
+  mockStripeApi.customers.del.mockRejectedValueOnce(
+    StripeErrors.StripeError.generate({ type: "api_error", message: "Stripe is having a moment" })
+  );
+  const failedRun = captureConsole();
+  await purgeDeletedAccounts().finally(failedRun.restore);
+  const retriedRun = captureConsole();
+  await purgeDeletedAccounts().finally(retriedRun.restore);
+
+  expect(failedRun.output()).toMatch(new RegExp(`Stripe customer not deleted for user ${player.id}, retrying next run`));
+  expect(retriedRun.output()).toMatch(new RegExp(`Stripe customer deleted for user ${player.id}`));
+  expect(failedRun.output() + retriedRun.output()).not.toContain(player.email);
+});
+
+test("an account that never paid through Stripe isn't sent to Stripe", async () => {
+  await deletedPlayer({ daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  expect(mockStripeApi.customers.del).not.toHaveBeenCalled();
+});
+
+test("a customer Stripe no longer has (deleted by hand in its dashboard) counts as deleted, and isn't asked for again", async () => {
+  await deleteAccountOf(await formerSubscriber(), { daysAgo: 31 });
+  mockStripeApi.customers.del.mockRejectedValue(StripeErrors.StripeError.generate({
+    type: "invalid_request_error", code: "resource_missing", message: "No such customer: 'cus_gone'",
+  }));
+  await purgeDeletedAccounts();
+
+  await purgeDeletedAccounts();
+
+  expect(mockStripeApi.customers.del).toHaveBeenCalledTimes(1);
+});
+
+describe("with Onfido checking ages", () => {
+  const ONFIDO = "https://onfido.test/v3.6";
+  const realFetch = global.fetch;
+  const saved = { provider: config.ageVerifyProvider, base: process.env.AGE_VERIFY_API_BASE, key: process.env.AGE_VERIFY_API_KEY };
+  // Onfido's API, mocked: answers what each test says. Every other request (to the API under test) is real.
+  const onfido = jest.fn();
+  const onfidoCalls = () => onfido.mock.calls.map(([url, { method }]) => `${method} ${url}`);
+
+  beforeAll(() => {
+    config.ageVerifyProvider = "onfido";
+    process.env.AGE_VERIFY_API_BASE = ONFIDO;
+    process.env.AGE_VERIFY_API_KEY = "onfido-test-key";
+    global.fetch = (url, options) => (String(url).startsWith(ONFIDO) ? onfido(String(url), options) : realFetch(url, options));
+  });
+  afterAll(() => {
+    config.ageVerifyProvider = saved.provider;
+    process.env.AGE_VERIFY_API_BASE = saved.base;
+    process.env.AGE_VERIFY_API_KEY = saved.key;
+    global.fetch = realFetch;
+  });
+  beforeEach(() => onfido.mockImplementation(async () => new Response(null, { status: 204 })));
+
+  /** A player whose age Onfido checked: the applicant Onfido keeps for them. */
+  async function ageChecked() {
+    const player = await createUser({ name: "Jane Doe" });
+    const ageVerifyRef = `applicant-${player.id}`;
+    await prisma.user.update({ where: { id: player.id }, data: { ageVerifyRef } });
+    return { ...player, ageVerifyRef };
+  }
+
+  test("the job deletes the player's Onfido applicant", async () => {
+    const player = await deleteAccountOf(await ageChecked(), { daysAgo: 31 });
+
+    await purgeDeletedAccounts();
+
+    expect(onfidoCalls()).toEqual([`DELETE ${ONFIDO}/applicants/${player.ageVerifyRef}`]);
+  });
+
+  test("when Onfido fails, the account is still erased, the next run deletes the applicant, and later runs leave it be", async () => {
+    const player = await deleteAccountOf(await ageChecked(), { daysAgo: 31 });
+    onfido.mockImplementationOnce(async () => new Response('{"error":{"type":"internal_server_error"}}', { status: 500 }));
+    await purgeDeletedAccounts();
+    expect((await profileOf(player.id)).displayName).toBe("Deleted player");
+
+    await purgeDeletedAccounts();
+    await purgeDeletedAccounts();
+
+    const deleteApplicant = `DELETE ${ONFIDO}/applicants/${player.ageVerifyRef}`;
+    expect(onfidoCalls()).toEqual([deleteApplicant, deleteApplicant]);
+  });
+
+  test("an applicant Onfido no longer has counts as deleted, and isn't asked for again", async () => {
+    await deleteAccountOf(await ageChecked(), { daysAgo: 31 });
+    onfido.mockImplementation(async () => new Response('{"error":{"type":"resource_not_found"}}', { status: 404 }));
+    await purgeDeletedAccounts();
+
+    await purgeDeletedAccounts();
+
+    expect(onfido).toHaveBeenCalledTimes(1);
+  });
 });

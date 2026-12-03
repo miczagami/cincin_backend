@@ -20,6 +20,12 @@ for (const name of ["AI_VISION_PROVIDER", "AI_LLM_PROVIDER"]) {
   }
 }
 
+// A typo here must never erase deleted accounts sooner than meant, so only whole days are read
+const graceDaysSetting = process.env.ACCOUNT_DELETION_GRACE_DAYS;
+if (graceDaysSetting !== undefined && !/^\d+$/.test(graceDaysSetting)) {
+  throw new Error(`ACCOUNT_DELETION_GRACE_DAYS=${JSON.stringify(graceDaysSetting)} is not a whole number of days. Unset it for the default (30).`);
+}
+
 module.exports = {
   env: process.env.NODE_ENV || "development",
   port: parseInt(process.env.PORT, 10) || 4000,
@@ -208,6 +214,6 @@ module.exports = {
   // A deleted account's personal data is erased by the daily purge job this many days after the
   // player deletes it (#39)
   accountDeletion: {
-    graceDays: 30,
+    graceDays: graceDaysSetting === undefined ? 30 : Number(graceDaysSetting),
   },
 };

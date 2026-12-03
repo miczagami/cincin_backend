@@ -1,5 +1,8 @@
 const prisma = require("../config/database");
 const config = require("../config");
+const subscriptionService = require("./subscriptionService");
+const ageVerifyService = require("./ageVerifyService");
+const { reportError } = require("../monitoring");
 
 // ═══════════════════════════════════════════════════════════════
 //  ACCOUNT PURGE (#39)
@@ -19,12 +22,49 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  */
 async function purgeDeletedAccounts() {
   const graceEnded = new Date(Date.now() - config.accountDeletion.graceDays * DAY_MS);
+  // Not yet erased, or erased with a processor step still to retry
   const accounts = await prisma.user.findMany({
-    where: { deletedAt: { lte: graceEnded } },
-    select: { id: true },
+    where: {
+      deletedAt: { lte: graceEnded },
+      OR: [{ purgedAt: null }, { stripeCustomerId: { not: null } }, { ageVerifyRef: { not: null } }],
+    },
+    select: { id: true, stripeCustomerId: true, ageVerifyRef: true },
   });
 
-  for (const { id } of accounts) await eraseLocalData(id);
+  for (const account of accounts) {
+    await eraseLocalData(account.id); // again, harmlessly, for an account with a step to retry
+    await tellProcessors(account);
+  }
+}
+
+/**
+ * Ask each processor holding some of the player's data to delete it. A step that fails keeps its
+ * reference on the user row, so the next run tries it again; it never holds up the erasure here.
+ * Logged by user ID only: the email is gone by now, and must never reach a log.
+ */
+async function tellProcessors({ id: userId, stripeCustomerId, ageVerifyRef }) {
+  if (stripeCustomerId) {
+    await processorStep(userId, "Stripe customer", async () => {
+      await subscriptionService.deleteStripeCustomer(stripeCustomerId);
+      await prisma.user.update({ where: { id: userId }, data: { stripeCustomerId: null } });
+    });
+  }
+  if (ageVerifyRef) {
+    await processorStep(userId, "Onfido applicant", async () => {
+      await ageVerifyService.deleteApplicant(ageVerifyRef);
+      await prisma.user.update({ where: { id: userId }, data: { ageVerifyRef: null } });
+    });
+  }
+}
+
+async function processorStep(userId, what, step) {
+  try {
+    await step();
+    console.log(`[AccountPurge] ${what} deleted for user ${userId}`);
+  } catch (err) {
+    console.error(`[AccountPurge] ${what} not deleted for user ${userId}, retrying next run: ${err.message}`);
+    reportError(err, { userId, tags: { cron: "purge-deleted-accounts" } });
+  }
 }
 
 /**
@@ -68,6 +108,7 @@ async function eraseLocalData(userId) {
         subscriptionCurrentPeriodEnd: null,
         trialStartedAt: null,
         trialEndsAt: null,
+        purgedAt: new Date(),
       },
     });
     await deidentifyEndedSeasons(tx, userId);

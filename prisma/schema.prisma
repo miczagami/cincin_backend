@@ -67,6 +67,10 @@ model User {
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
   deletedAt         DateTime? // soft delete
+  // When the purge job (after the grace period) erased this deleted account's personal data. The
+  // processor steps it couldn't finish keep their reference (stripeCustomerId, ageVerifyRef) so the
+  // next run retries them (#39).
+  purgedAt          DateTime?
 
   // Relations
   hostedGames           Game[]              @relation("GameHost")

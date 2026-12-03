@@ -10,6 +10,8 @@ const { clientIp } = require("../utils/clientIp");
 const DOCUMENTS = ["terms", "privacy_policy"];
 // Where User keeps the version of each document the player last accepted
 const ACCEPTED_VERSION_FIELD = { terms: "termsVersion", privacy_policy: "privacyVersion" };
+// The preference each marketing consent turns on or off
+const MARKETING_PREFERENCE = { marketing_email: "notifMarketingEmail", marketing_push: "notifMarketingPush" };
 
 /** Where a consent was given and from what device, stored with every record. */
 function requestContext(req) {
@@ -18,7 +20,7 @@ function requestContext(req) {
 
 /**
  * Store one record per consent the player was offered, granted or not, and note on the player the
- * version of each document they accepted. `db` is the Prisma client or the transaction the consents are part of.
+ * version of each document they accepted and the marketing they opted in to or out of. `db` is the Prisma client or the transaction the consents are part of.
  */
 async function recordConsents(db, userId, consents, { source, ip, userAgent }) {
   await db.consentRecord.createMany({
@@ -27,13 +29,12 @@ async function recordConsents(db, userId, consents, { source, ip, userAgent }) {
     })),
   });
 
-  const accepted = {};
+  const update = {};
   for (const { type, version, granted } of consents) {
-    if (DOCUMENTS.includes(type) && granted) {
-      accepted[ACCEPTED_VERSION_FIELD[type]] = version;
-    }
+    if (DOCUMENTS.includes(type) && granted) update[ACCEPTED_VERSION_FIELD[type]] = version;
+    if (MARKETING_PREFERENCE[type]) update[MARKETING_PREFERENCE[type]] = granted;
   }
-  if (Object.keys(accepted).length) await db.user.update({ where: { id: userId }, data: accepted });
+  if (Object.keys(update).length) await db.user.update({ where: { id: userId }, data: update });
 }
 
 /**
@@ -61,4 +62,14 @@ function documentsToAccept(user) {
     .map((type) => ({ type, version: versions[type] }));
 }
 
-module.exports = { requestContext, recordConsents, requireDocumentsAgreed, documentsToAccept };
+/**
+ * The marketing consents a change of notification preferences gives or withdraws, at the current
+ * wording's version: { notifMarketingEmail: true } is a granted marketing_email consent.
+ */
+function marketingConsents(prefs) {
+  return Object.entries(MARKETING_PREFERENCE)
+    .filter(([, field]) => typeof prefs[field] === "boolean")
+    .map(([type, field]) => ({ type, version: config.consent.versions[type], granted: prefs[field] }));
+}
+
+module.exports = { requestContext, recordConsents, requireDocumentsAgreed, documentsToAccept, marketingConsents };

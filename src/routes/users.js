@@ -10,6 +10,7 @@ const router = express.Router();
 const userService = require("../services/userService");
 const { requireAuth, requireAuthBeforeConsent } = require("../middleware/auth");
 const { validate, updateProfileRules } = require("../validators/auth");
+const { requestContext } = require("../services/consentService");
 
 // ═══════════════════════════════════════════
 //  PROFILE
@@ -38,7 +39,7 @@ router.patch("/me", requireAuth, updateProfileRules, validate, async (req, res, 
 // PATCH /api/users/me/notifications
 router.patch("/me/notifications", requireAuth, async (req, res, next) => {
   try {
-    const updated = await userService.updateNotificationPrefs(req.user.id, req.body);
+    const updated = await userService.updateNotificationPrefs(req.user.id, req.body, requestContext(req));
     res.json(updated);
   } catch (err) { next(err); }
 });

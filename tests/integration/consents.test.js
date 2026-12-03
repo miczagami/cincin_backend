@@ -127,6 +127,54 @@ describe("email sign-up", () => {
   });
 });
 
+describe("marketing preferences", () => {
+  test("ticking marketing email at sign-up turns marketing email on, and leaving it unticked leaves it off", async () => {
+    const ticked = await api.post("/auth/signup", {
+      email: newEmail("ticked"), password: PASSWORD, displayName: "Ticked", consents: agreed({ marketingEmail: true }),
+    });
+    const unticked = await api.post("/auth/signup", {
+      email: newEmail("unticked"), password: PASSWORD, displayName: "Unticked", consents: agreed(),
+    });
+
+    expect((await api.get("/users/me", { token: ticked.body.accessToken })).body.notifMarketingEmail).toBe(true);
+    expect((await api.get("/users/me", { token: unticked.body.accessToken })).body.notifMarketingEmail).toBe(false);
+  });
+});
+
+describe("marketing preferences in Settings", () => {
+  test("turning marketing email on and then off writes a record each time", async () => {
+    const user = await createUser();
+    const token = await api.login(user.email);
+
+    const on = await api.patch("/users/me/notifications", { notifMarketingEmail: true }, { token });
+    expect(on.body.notifMarketingEmail).toBe(true);
+    const off = await api.patch("/users/me/notifications", { notifMarketingEmail: false }, { token });
+    expect(off.body.notifMarketingEmail).toBe(false);
+
+    const records = await recordsOf(user.id);
+    expect(records.map(({ type, version, granted, source }) => ({ type, version, granted, source }))).toEqual([
+      { type: "marketing_email", version: config.consent.versions.marketing_email, granted: true, source: "settings" },
+      { type: "marketing_email", version: config.consent.versions.marketing_email, granted: false, source: "settings" },
+    ]);
+  });
+});
+
+describe("marketing preferences in onboarding", () => {
+  test("the records say they came from onboarding", async () => {
+    const user = await createUser();
+    const token = await api.login(user.email);
+
+    await api.patch("/users/me/notifications", { notifMarketingPush: true, notifMarketingEmail: false, source: "onboarding" }, { token });
+
+    const records = await recordsOf(user.id);
+    expect(records.map(({ type, granted, source }) => ({ type, granted, source }))).toEqual(expect.arrayContaining([
+      { type: "marketing_email", granted: false, source: "onboarding" },
+      { type: "marketing_push", granted: true, source: "onboarding" },
+    ]));
+    expect(records).toHaveLength(2);
+  });
+});
+
 describe("players behind on the documents", () => {
   test("while consent is required, a player who hasn't accepted the current Terms is answered 409 consent_required", async () => {
     config.consent.required = true;
@@ -237,6 +285,16 @@ describe("giving consents when signed in", () => {
     const user = await createUser();
     const token = await api.login(user.email);
     expect((await api.post("/consents", {}, { token })).status).toBe(400);
+  });
+
+  test("opting in to marketing push turns it on", async () => {
+    const user = await createUser();
+    const token = await api.login(user.email);
+    const res = await api.post("/consents", {
+      consents: [{ type: "marketing_push", version: config.consent.versions.marketing_push, granted: true }],
+    }, { token });
+    expect(res.status).toBe(200);
+    expect((await api.get("/users/me", { token })).body).toMatchObject({ notifMarketingPush: true, notifMarketingEmail: false });
   });
 });
 

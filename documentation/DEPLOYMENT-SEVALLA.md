@@ -4,8 +4,8 @@ How the three repos map onto Sevalla, and how to move from the current Vercel + 
 
 | Domain | Repo | Sevalla service | Hosted on today |
 |---|---|---|---|
-| `playcincin.com`, `www.playcincin.com` | `cincin_www` | Static site (no build) | Vercel |
-| `app.playcincin.com` | `cincin_frontend` | Static site (Vite build) | Vercel |
+| `playcincin.com`, `www.playcincin.com` | `cincin_www` | Static site (no build) | Sevalla (apex switched; see "Where the move stands") |
+| `app.playcincin.com` | `cincin_frontend` | Static site (Vite build) | Vercel (Sevalla site ready, domain not added yet) |
 | `api.playcincin.com` | `cincin_backend` | Application (Dockerfile) | Railway |
 | — | — | PostgreSQL database | Railway |
 | — | — | Redis (optional) | Railway, if `REDIS_URL` is set there |
@@ -13,6 +13,19 @@ How the three repos map onto Sevalla, and how to move from the current Vercel + 
 DNS stays on Cloudflare. Nothing changes for players until the DNS records are switched (step 7), so steps 1–5 can be done at any time, except step 2.7, which must be within 7 days of the cutover. Step 6 is the cutover window.
 
 **Where configuration lives:** this runbook covers how to host on Sevalla. The [production configuration checklist](https://github.com/miczagami/cincin_frontend/blob/claude/sharp-gauss-5tdzpq/research/production-config-checklist.md) covers what each feature needs in production: every variable, provider dashboard, webhook and non-Sevalla DNS record, and how to check each one. Update that link when the checklist moves out of `research/`. Where the two disagree about hosting on Sevalla (commas in values, `/health`, the Node version, Stripe's test event, step numbers), this runbook is the newer one.
+
+## Where the move stands (3 December 2026)
+
+Check against Sevalla before relying on this; update it as steps are done.
+
+| Service | Sevalla name | State |
+|---|---|---|
+| Marketing site | `cincin_www` (`cincinwww-mp12w.kinsta.page`) | **Live.** Matches step 4: no build, publish directory `public`, Error file empty, auto-deploy on. `playcincin.com` is added and points to Sevalla (verification and SSL active), and real traffic reaches the site. Until 3 December it published the repo root (blank publish directory), so the live apex answered 404 to everything; now fixed. |
+| App | `cincin_frontend` (`cincinfrontend-fg3fi.kinsta.page`) | **Built, not live.** Matches step 3.2 (Node 22, `npm run build`, `dist`, Error file empty, auto-deploy on). Build variables: only `VITE_API_URL` and `VITE_WS_URL` are set. Before row a, set the checklist's other [Build var] values (`VITE_FIREBASE_*`, `VITE_SENTRY_*`, `SENTRY_AUTH_TOKEN`/`SENTRY_ORG`/`SENTRY_PROJECT`), or the live app ships without push and error monitoring. `app.playcincin.com` isn't added yet. |
+| API | `cincin_backend` (`cincinbackend-kxv3o.sevalla.app`) | **Not set up to the runbook.** It exists, deployed from an old commit, with auto-deploy off. Still to do from step 2: build strategy is Nixpacks (step 2.2 wants Dockerfile), size is H1 (no custom domain possible), no environment variables, no database connected, no probes and no pre-deploy migrate job. |
+| Database | none named `cincin-db` | Step 1 not done. |
+
+**`playcincin.com` was added as a wildcard domain** (Sevalla shows records for both `playcincin.com` and `*.playcincin.com`). Step 7 row b only needs the apex and `www`. Before adding `app.playcincin.com` (row a) or `api.playcincin.com` (step 2.7), check that Sevalla accepts them on their own services. If it refuses because the wildcard on `cincin_www` covers them, add `www.playcincin.com` to `cincin_www` explicitly, check `www` still redirects (step 7, apex/www checks), and then replace the wildcard domain with a plain `playcincin.com`. In Cloudflare, `app` and `api` have their own records, which take precedence over a `*` record, so DNS isn't the problem.
 
 ---
 

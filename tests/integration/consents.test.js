@@ -322,6 +322,23 @@ describe("players behind on the documents", () => {
     expect(res.body.details.required).toEqual([{ type: "terms", version: config.consent.versions.terms }]);
   });
 
+  test("withdrawing agreement to the Terms they accepted stops the player again", async () => {
+    config.consent.required = true;
+    const signup = await api.post("/auth/signup", {
+      email: newEmail("withdrawn"), password: PASSWORD, displayName: "Withdrawn", consents: agreed(),
+    });
+    const token = signup.body.accessToken;
+
+    const withdraw = await api.post("/consents", {
+      consents: [{ type: "terms", version: config.consent.versions.terms, granted: false }],
+    }, { token });
+    expect(withdraw.status).toBe(200);
+
+    const res = await api.get("/users/me", { token });
+    expect(res.status).toBe(409);
+    expect(res.body.details.required).toEqual([{ type: "terms", version: config.consent.versions.terms }]);
+  });
+
   test("bumping the Terms version stops the player with 409 until they accept the new one", async () => {
     config.consent.required = true;
     const signup = await api.post("/auth/signup", {

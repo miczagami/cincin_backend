@@ -34,7 +34,9 @@ async function recordConsents(db, userId, consents, { source, ip, userAgent }) {
 
   const update = {};
   for (const { type, version, granted } of consents) {
-    if (DOCUMENTS.includes(type) && granted) update[ACCEPTED_VERSION_FIELD[type]] = version;
+    // Declining a document (only ever its current version) leaves the player holding none: having
+    // withdrawn agreement, they are asked again while consent is required
+    if (DOCUMENTS.includes(type)) update[ACCEPTED_VERSION_FIELD[type]] = granted ? version : null;
     if (MARKETING_PREFERENCE[type]) update[MARKETING_PREFERENCE[type]] = granted;
   }
   if (Object.keys(update).length) await db.user.update({ where: { id: userId }, data: update });

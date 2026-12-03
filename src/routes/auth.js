@@ -4,7 +4,7 @@ const authService = require("../services/authService");
 const { requireAuth, requireAuthBeforeConsent } = require("../middleware/auth");
 const { requestContext } = require("../services/consentService");
 const {
-  validate, signUpChecks, loginRules, socialLoginChecks,
+  validate, signUpChecks, loginRules, socialLoginChecks, socialSignUpCompleteChecks,
   passwordResetRequestRules, passwordResetRules, changePasswordRules,
 } = require("../validators/auth");
 
@@ -28,6 +28,15 @@ router.post("/login", loginRules, validate, async (req, res, next) => {
 router.post("/social", socialLoginChecks, async (req, res, next) => {
   try {
     const result = await authService.socialLogin(req.body, requestContext(req));
+    res.json(result);
+  } catch (err) { next(err); }
+});
+
+// POST /api/auth/social/complete — finish an Apple sign-up from the agreement step:
+// { signupToken, consents[], displayName? } (backend#46)
+router.post("/social/complete", socialSignUpCompleteChecks, async (req, res, next) => {
+  try {
+    const result = await authService.completeSocialSignUp(req.body, requestContext(req));
     res.json(result);
   } catch (err) { next(err); }
 });

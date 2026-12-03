@@ -8,6 +8,7 @@ const { appLink } = require("./appLinks");
 const { verifyIdToken } = require("./socialAuthService");
 const notificationService = require("./notificationService");
 const { createWithConsents, requireDocumentsAgreed } = require("./consentService");
+const { verifyToken } = require("../utils/tokens");
 
 const SALT_ROUNDS = 12;
 
@@ -168,41 +169,92 @@ async function login({ email, password }) {
  * Social login / registration (Google or Apple) — Section 7.1.
  * Identity comes only from the verified provider ID token.
  * Creates an account if none exists, logs in if it does.
+ *
+ * A new Apple identity that sends no consents gets a sign-up token instead of an account (backend#46):
+ * Apple's identity token expires quickly and is meant to be verified once, so the app can't hold it
+ * while the player is on the agreement step. The app finishes with completeSocialSignUp.
  */
 async function socialLogin({ provider, token, displayName, consents }, context = {}) {
   const identity = await verifyIdToken(provider, token);
 
-  // 1. Returning social user
-  let user = await prisma.user.findFirst({
-    where: { authProvider: provider, socialProviderId: identity.providerUserId },
-  });
-
-  // 2. Existing account with the same email — only trust a provider-verified email
-  if (!user && identity.email && identity.emailVerified) {
-    user = await prisma.user.findUnique({ where: { email: identity.email } });
-  }
+  let user = await findSocialAccount(provider, identity);
 
   if (!user) {
     if (!identity.email || !identity.emailVerified) {
       throw new AppError("A verified email is required to create an account", 400);
     }
-    // Apple and Google answer before the app's agreement step: a new account is refused with
+    if (provider === "APPLE" && consents === undefined) {
+      return { needsConsent: true, signupToken: signSignUpToken(provider, identity, displayName) };
+    }
+    // Google answers before the app's agreement step: a new account is refused with
     // consent_required, and the app sends the same sign-in again with the consents (decision 1, B)
     requireDocumentsAgreed(consents);
-    user = await createWithConsents({
-      data: {
-        email: identity.email,
-        displayName: (displayName || identity.name || identity.email.split("@")[0]).slice(0, 50),
-        authProvider: provider,
-        socialProviderId: identity.providerUserId,
-        emailVerified: true, // verified by the provider
-        emailVerifiedAt: new Date(),
-      },
-    }, consents, context);
+    user = await createSocialAccount(provider, identity, displayName, consents, context);
   } else if (user.deletedAt) {
     throw new AppError("This account has been deleted", 401);
   }
 
+  return signInSocialAccount(user);
+}
+
+/**
+ * Finish an Apple sign-up from the agreement step: the sign-up token a first sign-in got
+ * (socialLogin) and the consents the player gave. Creates the account with its consents.
+ */
+async function completeSocialSignUp({ signupToken, displayName, consents }, context = {}) {
+  const claims = verifyToken(signupToken, "social_signup");
+  const identity = { providerUserId: claims.sub, email: claims.email, emailVerified: true, name: claims.displayName ?? null };
+
+  requireDocumentsAgreed(consents ?? []);
+  const user = await createSocialAccount(claims.provider, identity, displayName, consents, context);
+
+  return signInSocialAccount(user);
+}
+
+const SIGNUP_TOKEN_EXPIRY = "10m";
+
+/**
+ * A sign-up token for a new social identity the provider has just verified: it names the provider's
+ * subject and the verified email (and the name the app sent, if any), for the agreement step to finish.
+ */
+function signSignUpToken(provider, identity, displayName) {
+  return jwt.sign(
+    { type: "social_signup", provider, email: identity.email, ...(displayName && { displayName }) },
+    config.jwt.secret,
+    { subject: identity.providerUserId, expiresIn: SIGNUP_TOKEN_EXPIRY, jwtid: crypto.randomUUID() }
+  );
+}
+
+/** The account a verified social identity signs in to, if any. */
+async function findSocialAccount(provider, identity) {
+  // 1. Returning social user
+  const user = await prisma.user.findFirst({
+    where: { authProvider: provider, socialProviderId: identity.providerUserId },
+  });
+  if (user) return user;
+
+  // 2. Existing account with the same email — only trust a provider-verified email
+  if (identity.email && identity.emailVerified) {
+    return prisma.user.findUnique({ where: { email: identity.email } });
+  }
+  return null;
+}
+
+/** Create the account of a new social identity (with a verified email), with its consents. */
+function createSocialAccount(provider, identity, displayName, consents, context) {
+  return createWithConsents({
+    data: {
+      email: identity.email,
+      displayName: (displayName || identity.name || identity.email.split("@")[0]).slice(0, 50),
+      authProvider: provider,
+      socialProviderId: identity.providerUserId,
+      emailVerified: true, // verified by the provider
+      emailVerifiedAt: new Date(),
+    },
+  }, consents, context);
+}
+
+async function signInSocialAccount(user) {
   const tokens = await startSession(user.id);
 
   return {
@@ -427,6 +479,7 @@ module.exports = {
   signUp,
   login,
   socialLogin,
+  completeSocialSignUp,
   requestPasswordReset,
   resetPassword,
   changePassword,

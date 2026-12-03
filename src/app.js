@@ -18,13 +18,16 @@ app.use(cors({
 // ─── Rate limiting ───
 // Provider webhooks are signature-checked and must not be throttled by per-IP limits
 const WEBHOOK_PATHS = ["/api/subscription/webhook", "/api/auth/age-verify/webhook"];
-const isWebhook = (req) => WEBHOOK_PATHS.includes(req.originalUrl.split("?")[0]);
+const requestPath = (req) => req.originalUrl.split("?")[0];
+const isWebhook = (req) => WEBHOOK_PATHS.includes(requestPath(req));
 
 // Behind a proxy every request arrives from the proxy's address, so key on the
 // client IP header it sets — otherwise all users would share one limit
 const clientIp = (req) =>
   (config.clientIpHeader && req.get(config.clientIpHeader)?.split(",")[0].trim()) || req.ip;
 const limitOptions = {
+  windowMs: 15 * 60 * 1000, // every limit counts requests over 15 minutes
+  message: { error: "Too many requests. Please try again later." },
   keyGenerator: (req) => ipKeyGenerator(clientIp(req)),
   validate: { xForwardedForHeader: !config.clientIpHeader },
   skip: isWebhook,
@@ -33,16 +36,14 @@ const limitOptions = {
 // Every /api request counts against its IP too, loosely, so requests spread over many accounts
 // from one client are still limited
 const ipLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
   max: config.rateLimit.ipMax,
   legacyHeaders: false, // the player limit's headers are the ones a client paces itself by
-  message: { error: "Too many requests. Please try again later." },
   ...limitOptions,
 });
 app.use("/api/", ipLimiter);
 
 // A token refresh carries no access token (it is how the app gets a new one), only a refresh token
-const isRefresh = (req) => req.originalUrl.split("?")[0] === "/api/auth/refresh";
+const isRefresh = (req) => requestPath(req) === "/api/auth/refresh";
 
 /**
  * The player a token we signed for `type` names, or null. Only its signature and use are checked,
@@ -71,11 +72,9 @@ function playerOf(req) {
 // A signed-in player's requests count against them, wherever they come from: a group on one
 // venue network, or a pass-the-phone game on one phone, would otherwise share one IP's limit.
 const playerLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
   max: config.rateLimit.playerMax,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: "Too many requests. Please try again later." },
   ...limitOptions,
   keyGenerator: (req) => {
     const player = playerOf(req);
@@ -100,10 +99,9 @@ const CREDENTIAL_PATHS = [
   "/api/auth/age-verify/manual", // as before this limit was narrowed; it is dev-only anyway
 ];
 const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
   max: config.rateLimit.authMax,
-  message: { error: "Too many authentication attempts. Please try again later." },
   ...limitOptions,
+  message: { error: "Too many authentication attempts. Please try again later." },
 });
 app.use(CREDENTIAL_PATHS, authLimiter);
 

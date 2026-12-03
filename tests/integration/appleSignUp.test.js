@@ -4,7 +4,9 @@
  * quickly and is meant to be verified once, so the app can't hold it while the player reads the
  * agreement step. The app then finishes the sign-up with the sign-up token and the consents.
  */
-const { startServer, client, prisma } = require("./helpers");
+const {
+  startServer, client, createUser, faultWrites, clearWriteFault, holdWrites, faultedWriteStarted, prisma,
+} = require("./helpers");
 const { generateKeyPair, exportJWK, SignJWT, createLocalJWKSet } = require("jose");
 const config = require("../../src/config");
 const { PROVIDERS } = require("../../src/services/socialAuthService");
@@ -65,6 +67,18 @@ async function startAppleSignUp(email) {
   const res = await api.post("/auth/social", { provider: "APPLE", token: await appleToken(email) });
   expect(res.status).toBe(200);
   return res.body.signupToken;
+}
+
+/** Resolves once `count` writes are waiting on a lock: a held write, or one waiting for a row it holds. */
+async function writesWaiting(count, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const [{ waiting }] = await prisma.$queryRawUnsafe(`SELECT count(*)::int AS waiting FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+    if (waiting >= count) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${count} writes to wait`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 /** Move the server's clock (it runs in this process) `minutes` ahead. */
@@ -158,5 +172,132 @@ describe("Apple sign-in in one step", () => {
     expect(res.body.accessToken).toBeDefined();
     const user = await prisma.user.findUnique({ where: { email } });
     expect(await prisma.consentRecord.count({ where: { userId: user.id } })).toBe(3);
+  });
+});
+
+describe("the sign-up token", () => {
+  test("once used gets 401, and no second account is created", async () => {
+    const email = newEmail("appleused");
+    const signupToken = await startAppleSignUp(email);
+    expect((await api.post("/auth/social/complete", { signupToken, consents: agreed() })).status).toBe(200);
+
+    const again = await api.post("/auth/social/complete", { signupToken, consents: agreed() });
+
+    expect(again.status).toBe(401);
+    expect(again.body.accessToken).toBeUndefined();
+    expect(await prisma.user.count({ where: { email } })).toBe(1);
+  });
+
+  test("after 10 minutes gets 401, and no account is created", async () => {
+    const email = newEmail("appleexpired");
+    const signupToken = await startAppleSignUp(email);
+
+    minutesLater(11);
+    const res = await api.post("/auth/social/complete", { signupToken, consents: agreed() });
+
+    expect(res.status).toBe(401);
+    expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
+  });
+
+  test.each([
+    ["one we didn't sign", "not-a-token"],
+    ["an access token", "access"],
+    ["a refresh token", "refresh"],
+  ])("%s in its place gets 401", async (_label, kind) => {
+    const user = await createUser();
+    const tokens = (await api.post("/auth/login", { email: user.email, password: "TestPass1" })).body;
+    const signupToken = kind === "access" ? tokens.accessToken : kind === "refresh" ? tokens.refreshToken : kind;
+
+    const res = await api.post("/auth/social/complete", { signupToken, consents: agreed() });
+
+    expect(res.status).toBe(401);
+    expect(res.body.accessToken).toBeUndefined();
+  });
+
+  // The first sign-up's account is held mid-write, so the second comes while it is still running
+  test("used twice at once creates one account, and the other gets 401", async () => {
+    const email = newEmail("appleraced");
+    const signupToken = await startAppleSignUp(email);
+    const release = await holdWrites({ op: "INSERT", table: "users", where: `NEW.email = '${email}'` });
+    let results;
+    try {
+      const first = api.post("/auth/social/complete", { signupToken, consents: agreed() });
+      await faultedWriteStarted();
+      const second = api.post("/auth/social/complete", { signupToken, consents: agreed() });
+      await writesWaiting(2);
+      await release();
+      results = await Promise.all([first, second]);
+    } finally {
+      await clearWriteFault();
+    }
+
+    expect(results.map((r) => r.status)).toEqual([200, 401]);
+    expect(await prisma.user.count({ where: { email } })).toBe(1);
+  });
+
+  test("with a stale Terms version gets consent_version_stale and stays unused, so the player can agree to the current one", async () => {
+    const email = newEmail("applestale");
+    const signupToken = await startAppleSignUp(email);
+    const stale = agreed().map((c) => (c.type === "terms" ? { ...c, version: "terms-2020-01-01" } : c));
+
+    const res = await api.post("/auth/social/complete", { signupToken, consents: stale });
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: "consent_version_stale", details: { required: [{ type: "terms", version: config.consent.versions.terms }] } });
+    expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
+
+    expect((await api.post("/auth/social/complete", { signupToken, consents: agreed() })).status).toBe(200);
+  });
+
+  test("if the consents can't be stored, no account is created and the token stays unused", async () => {
+    const email = newEmail("appleunrecorded");
+    const signupToken = await startAppleSignUp(email);
+    await faultWrites({ op: "INSERT", table: "consent_records", where: "TRUE" });
+    try {
+      expect((await api.post("/auth/social/complete", { signupToken, consents: agreed() })).status).toBe(500);
+    } finally {
+      await clearWriteFault();
+    }
+    expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
+
+    expect((await api.post("/auth/social/complete", { signupToken, consents: agreed() })).status).toBe(200);
+  });
+
+  // Two devices signing up the same Apple account: the second finds the account the first created
+  test("of an Apple account that got its account meanwhile signs that account in", async () => {
+    const email = newEmail("appletwodevices");
+    const phone = await startAppleSignUp(email);
+    const tablet = await startAppleSignUp(email);
+    const first = await api.post("/auth/social/complete", { signupToken: phone, consents: agreed() });
+
+    const res = await api.post("/auth/social/complete", { signupToken: tablet, consents: agreed() });
+
+    expect(res.status).toBe(200);
+    expect(res.body.user.id).toBe(first.body.user.id);
+    expect((await api.get("/users/me", { token: res.body.accessToken })).status).toBe(200);
+    expect(await prisma.user.count({ where: { email } })).toBe(1);
+  });
+
+  test("of an Apple account deleted since it was issued gets 401", async () => {
+    const email = newEmail("appledeleted");
+    const phone = await startAppleSignUp(email);
+    const tablet = await startAppleSignUp(email);
+    const first = await api.post("/auth/social/complete", { signupToken: phone, consents: agreed() });
+    await prisma.user.update({ where: { id: first.body.user.id }, data: { deletedAt: new Date() } });
+
+    const res = await api.post("/auth/social/complete", { signupToken: tablet, consents: agreed() });
+
+    expect(res.status).toBe(401);
+    expect(res.body.accessToken).toBeUndefined();
+  });
+
+  // Only a token that hasn't expired needs remembering as used: its signature check refuses it after
+  test("used tokens are forgotten once they have expired", async () => {
+    await prisma.usedSignUpToken.create({ data: { jti: `expired-${Date.now()}`, expiresAt: new Date(Date.now() - 1000) } });
+    const signupToken = await startAppleSignUp(newEmail("applehousekeeping"));
+
+    await api.post("/auth/social/complete", { signupToken, consents: agreed() });
+
+    expect(await prisma.usedSignUpToken.count({ where: { expiresAt: { lt: new Date() } } })).toBe(0);
+    expect(await prisma.usedSignUpToken.count()).toBeGreaterThan(0);
   });
 });

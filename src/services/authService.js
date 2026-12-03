@@ -202,13 +202,55 @@ async function socialLogin({ provider, token, displayName, consents }, context =
  * (socialLogin) and the consents the player gave. Creates the account with its consents.
  */
 async function completeSocialSignUp({ signupToken, displayName, consents }, context = {}) {
-  const claims = verifyToken(signupToken, "social_signup");
+  const claims = readSignUpToken(signupToken);
   const identity = { providerUserId: claims.sub, email: claims.email, emailVerified: true, name: claims.displayName ?? null };
 
+  // Housekeeping: a used token past its expiry is refused by its signature check alone
+  await prisma.usedSignUpToken.deleteMany({ where: { expiresAt: { lt: new Date() } } });
+
+  // The identity got its account since the token was issued (a sign-up finished on another
+  // device): sign that account in, as a sign-in with the provider would
+  let user = await findSocialAccount(claims.provider, identity);
+  if (user) {
+    if (user.deletedAt) throw new AppError("This account has been deleted", 401);
+    await useSignUpToken(prisma, claims);
+    return signInSocialAccount(user);
+  }
+
   requireDocumentsAgreed(consents ?? []);
-  const user = await createSocialAccount(claims.provider, identity, displayName, consents, context);
+  // The token is used up in the account's transaction: a sign-up that fails leaves it to try again
+  user = await createSocialAccount(claims.provider, identity, displayName, consents, context,
+    { first: (tx) => useSignUpToken(tx, claims) });
 
   return signInSocialAccount(user);
+}
+
+const SIGNUP_TOKEN_INVALID = "This sign-up has expired. Please sign in again.";
+
+/** The claims of a sign-up token we signed and that hasn't expired; 401 for anything else. */
+function readSignUpToken(token) {
+  let claims = null;
+  try {
+    claims = verifyToken(token, "social_signup");
+  } catch {
+    // not ours, or expired
+  }
+  if (!claims) throw new AppError(SIGNUP_TOKEN_INVALID, 401);
+  return claims;
+}
+
+/**
+ * Use up a sign-up token (`db`: the Prisma client or the transaction it is part of): 401 if it has
+ * been used already. Two sign-ups with one token both insert its ID; the second waits on the first
+ * and fails once it commits, so only one of them finishes.
+ */
+async function useSignUpToken(db, claims) {
+  try {
+    await db.usedSignUpToken.create({ data: { jti: claims.jti, expiresAt: new Date(claims.exp * 1000) } });
+  } catch (err) {
+    if (err.code === "P2002") throw new AppError(SIGNUP_TOKEN_INVALID, 401);
+    throw err;
+  }
 }
 
 const SIGNUP_TOKEN_EXPIRY = "10m";
@@ -240,8 +282,11 @@ async function findSocialAccount(provider, identity) {
   return null;
 }
 
-/** Create the account of a new social identity (with a verified email), with its consents. */
-function createSocialAccount(provider, identity, displayName, consents, context) {
+/**
+ * Create the account of a new social identity (with a verified email), with its consents.
+ * `options` go to createWithConsents.
+ */
+function createSocialAccount(provider, identity, displayName, consents, context, options) {
   return createWithConsents({
     data: {
       email: identity.email,
@@ -251,7 +296,7 @@ function createSocialAccount(provider, identity, displayName, consents, context)
       emailVerified: true, // verified by the provider
       emailVerifiedAt: new Date(),
     },
-  }, consents, context);
+  }, consents, context, options);
 }
 
 async function signInSocialAccount(user) {

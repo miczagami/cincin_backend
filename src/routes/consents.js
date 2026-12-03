@@ -20,14 +20,18 @@ router.get("/current", (req, res) => {
   res.json({ versions: config.consent.versions });
 });
 
-// POST /api/consents — { consents: [{ type, version, granted, wording? }] }
+// Where in the app the consents were given: the agreement step, or the age check's consent screen
+const SOURCES = ["consent_step", "age_check"];
+
+// POST /api/consents — { consents: [{ type, version, granted, wording?, region? }], source? }
 const giveConsentsRules = [
   body("consents").isArray({ min: 1 }).withMessage("Consents required"),
+  body("source").optional().isIn(SOURCES).withMessage(`Source must be one of ${SOURCES.join(", ")}`),
   ...consentsRules,
 ];
 router.post("/", requireAuthBeforeConsent, giveConsentsRules, validate, async (req, res, next) => {
   try {
-    const context = { ...requestContext(req), source: "consent_step" };
+    const context = { ...requestContext(req), source: req.body.source ?? "consent_step" };
     await prisma.$transaction((tx) => recordConsents(tx, req.user.id, req.body.consents, context));
     res.json({ recorded: req.body.consents.length });
   } catch (err) { next(err); }

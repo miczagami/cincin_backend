@@ -31,6 +31,11 @@ const consentsRules = [
   body("consents.*.wording")
     .optional()
     .isString().withMessage("Consent wording must be text"),
+  // biometric_id_check: the region the ID check is for
+  body("consents.*.region")
+    .optional()
+    .isString().withMessage("Region must be text")
+    .isLength({ max: 10 }).withMessage("Region must be text"),
 ];
 
 const signUpRules = [

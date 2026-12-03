@@ -24,8 +24,10 @@ function requestContext(req) {
  */
 async function recordConsents(db, userId, consents, { source, ip, userAgent }) {
   await db.consentRecord.createMany({
-    data: consents.map(({ type, version, granted, wording }) => ({
+    data: consents.map(({ type, version, granted, wording, region }) => ({
       userId, type, version, granted, source, wording: wording ?? null, ip, userAgent,
+      // Consent to the ID check is consent to this provider checking the player's ID for this region
+      ...(type === "biometric_id_check" && { provider: config.ageVerifyProvider, region: region?.toUpperCase() ?? null }),
     })),
   });
 

@@ -52,6 +52,8 @@ describe("email sign-up", () => {
       ]));
     expect(records).toHaveLength(3);
     expect(records[0].ip).toBeTruthy();
+    // Only consent to the ID check names a provider and region
+    expect(records.map(({ provider, region }) => ({ provider, region }))).toEqual(Array(3).fill({ provider: null, region: null }));
   });
 
   test("keeps the wording the app showed with the consent", async () => {
@@ -116,6 +118,7 @@ describe("email sign-up", () => {
     ["of an unknown type", { type: "newsletter", version: "v1", granted: true }],
     ["without a yes or no", { type: "marketing_email", version: "marketing-email-draft", granted: "yes" }],
     ["without a version", { type: "marketing_email", granted: false }],
+    ["whose region isn't text", { type: "biometric_id_check", version: "biometric-draft", granted: true, region: 61 }],
     ["whose wording isn't text", { type: "marketing_email", version: "marketing-email-draft", granted: false, wording: ["Send me offers"] }],
   ])("a consent %s is refused as invalid", async (_label, consent) => {
     const email = newEmail("invalid");
@@ -285,6 +288,33 @@ describe("giving consents when signed in", () => {
     const user = await createUser();
     const token = await api.login(user.email);
     expect((await api.post("/consents", {}, { token })).status).toBe(400);
+  });
+
+  test("consent to the ID check is stored with the age-check provider and the region", async () => {
+    const user = await createUser({ ageVerified: false });
+    const token = await api.login(user.email);
+    const res = await api.post("/consents", {
+      source: "age_check",
+      consents: [{ type: "biometric_id_check", version: config.consent.versions.biometric_id_check, granted: true, region: "au" }],
+    }, { token });
+    expect(res.status).toBe(200);
+
+    const [record] = await recordsOf(user.id);
+    expect(record).toMatchObject({
+      type: "biometric_id_check", version: config.consent.versions.biometric_id_check, granted: true,
+      source: "age_check", provider: config.ageVerifyProvider, region: "AU",
+    });
+  });
+
+  test("consents said to come from an unknown place are refused as invalid", async () => {
+    const user = await createUser();
+    const token = await api.login(user.email);
+    const res = await api.post("/consents", {
+      source: "signup",
+      consents: [{ type: "marketing_push", version: config.consent.versions.marketing_push, granted: true }],
+    }, { token });
+    expect(res.status).toBe(400);
+    expect(await recordsOf(user.id)).toEqual([]);
   });
 
   test("opting in to marketing push turns it on", async () => {

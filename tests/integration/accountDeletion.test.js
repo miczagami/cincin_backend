@@ -360,6 +360,38 @@ test("a club the deleted player runs passes to its longest-standing member, and 
   expect(await prisma.clubActivity.count({ where: { clubId: club.id, type: "MEMBER_LEFT", actorId: player.id } })).toBe(1);
 });
 
+/** Mark the account deleted as deleting one did before 2026-12-03: its memberships untouched (as the purge leaves them too). */
+const deletedBeforeHandOvers = (member) => prisma.user.update({ where: { id: member.id }, data: { deletedAt: new Date("2026-11-15") } });
+
+test("a deleted admin's club skips a member whose account is deleted, and goes to the longest-standing one who can still run it", async () => {
+  const player = await subscriber();
+  const [ghost, sam] = [await createUser(), await createUser()];
+  const club = await clubRunBy(player, [
+    { member: ghost, joinedAt: new Date("2025-01-01") }, { member: sam, joinedAt: new Date("2026-03-01") },
+  ]);
+  await deletedBeforeHandOvers(ghost);
+
+  await deleteAccountOf(player);
+
+  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).adminId).toBe(sam.id);
+  expect(await membershipOf(club.id, sam.id)).toEqual({ role: "ADMIN", leftAt: null });
+  expect(await membershipOf(club.id, ghost.id)).toEqual({ role: "MEMBER", leftAt: null });
+  expect((await api.post(`/clubs/${club.id}/archive`, {}, { token: await api.login(sam.email) })).status).toBe(200);
+});
+
+test("a deleted admin's club with only deleted accounts left in it is archived", async () => {
+  const player = await subscriber();
+  const ghost = await createUser();
+  const club = await clubRunBy(player, [{ member: ghost, joinedAt: new Date("2025-01-01") }]);
+  await deletedBeforeHandOvers(ghost);
+
+  await deleteAccountOf(player);
+
+  expect(await prisma.cellarClub.findUnique({ where: { id: club.id }, select: { adminId: true, archivedAt: true } }))
+    .toEqual({ adminId: player.id, archivedAt: expect.any(Date) });
+  expect((await membershipOf(club.id, ghost.id)).role).toBe("MEMBER");
+});
+
 test("between members who joined the club at the same moment, the deleted admin's club goes to the same one every time", async () => {
   const player = await subscriber();
   const [sam, alex] = [await createUser(), await createUser()];

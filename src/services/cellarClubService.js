@@ -363,7 +363,8 @@ async function handOverClub(clubId, adminUserId) {
   if (archivedAt) return stepDown();
 
   const successor = await prisma.cellarMember.findFirst({
-    where: { clubId, leftAt: null, userId: { not: adminUserId } },
+    // A deleted account (purged ones too) can't sign in to run it
+    where: { clubId, leftAt: null, userId: { not: adminUserId }, user: { deletedAt: null } },
     orderBy: [{ joinedAt: "asc" }, { id: "asc" }],
   });
   if (!successor) {

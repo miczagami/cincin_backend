@@ -348,27 +348,32 @@ async function leaveEveryClub(userId) {
 /**
  * Before its admin leaves: make the club's longest-standing other member (the earliest to join of
  * those still in it; a tie goes to the lower membership id) its admin, and the leaving admin a
- * plain member, in one write. With nobody else left, archive the club as its admin would, and make
- * the leaving admin a plain member so they can leave it. A failure part-way leaves what's done
- * consistent for the deletion to try again.
+ * plain member, in one write. With nobody else left, archive the club as its admin would, then make
+ * the leaving admin a plain member so they can leave it; a club already archived just gets the
+ * latter. A failure part-way leaves what's done consistent for the deletion to try again: a retry
+ * finds the club archived, or run by its new admin.
  */
 async function handOverClub(clubId, adminUserId) {
+  const stepDown = () => prisma.cellarMember.update({
+    where: { clubId_userId: { clubId, userId: adminUserId } },
+    data: { role: "MEMBER" },
+  });
+  // An archived club is read-only: nothing for an admin to do, so nothing to hand over
+  const { archivedAt } = await prisma.cellarClub.findUnique({ where: { id: clubId }, select: { archivedAt: true } });
+  if (archivedAt) return stepDown();
+
   const successor = await prisma.cellarMember.findFirst({
     where: { clubId, leftAt: null, userId: { not: adminUserId } },
     orderBy: [{ joinedAt: "asc" }, { id: "asc" }],
   });
   if (!successor) {
     await archiveClub(clubId, adminUserId);
-    await prisma.cellarMember.update({
-      where: { clubId_userId: { clubId, userId: adminUserId } },
-      data: { role: "MEMBER" },
-    });
-    return;
+    return stepDown();
   }
   await prisma.$transaction([
     prisma.cellarClub.update({ where: { id: clubId }, data: { adminId: successor.userId } }),
     prisma.cellarMember.update({ where: { id: successor.id }, data: { role: "ADMIN" } }),
-    prisma.cellarMember.update({ where: { clubId_userId: { clubId, userId: adminUserId } }, data: { role: "MEMBER" } }),
+    stepDown(),
   ]);
 }
 

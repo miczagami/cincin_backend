@@ -376,6 +376,35 @@ test("a club the deleted player runs alone is archived, as archiving it does, an
   expect((await membershipOf(club.id, former.id)).role).toBe("MEMBER");
 });
 
+test("a club the deleted player had already archived stays as she archived it, and she leaves it", async () => {
+  const player = await subscriber();
+  const sam = await createUser();
+  const club = await clubRunBy(player, [{ member: sam, joinedAt: new Date("2025-01-01") }]);
+  expect((await api.post(`/clubs/${club.id}/archive`, {}, { token: await api.login(player.email) })).status).toBe(200);
+  const { archivedAt } = await prisma.cellarClub.findUnique({ where: { id: club.id } });
+
+  await deleteAccountOf(player);
+
+  expect(await prisma.cellarClub.findUnique({ where: { id: club.id }, select: { archivedAt: true, adminId: true } }))
+    .toEqual({ archivedAt, adminId: player.id });
+  expect(await prisma.clubActivity.count({ where: { clubId: club.id, type: "SEASON_ENDED" } })).toBe(1);
+  expect((await membershipOf(club.id, player.id)).leftAt).toEqual(expect.any(Date));
+  expect(await membershipOf(club.id, sam.id)).toEqual({ role: "MEMBER", leftAt: null });
+});
+
+test("a club the deleted player had archived on her own isn't archived again", async () => {
+  const player = await subscriber();
+  const club = await clubRunBy(player);
+  expect((await api.post(`/clubs/${club.id}/archive`, {}, { token: await api.login(player.email) })).status).toBe(200);
+  const { archivedAt } = await prisma.cellarClub.findUnique({ where: { id: club.id } });
+
+  await deleteAccountOf(player);
+
+  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).archivedAt).toEqual(archivedAt);
+  expect(await prisma.clubActivity.count({ where: { clubId: club.id, type: "SEASON_ENDED" } })).toBe(1);
+  expect((await membershipOf(club.id, player.id)).leftAt).toEqual(expect.any(Date));
+});
+
 test("a club left some other way while the account is being deleted (a downgrade, say) doesn't fail the deletion", async () => {
   const player = await subscriber();
   await clubsJoinedBy(player, 2);

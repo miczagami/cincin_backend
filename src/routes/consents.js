@@ -3,7 +3,9 @@
  * withdraws a consent, from the app's agreement step.
  *
  * These stay open to a player who is behind on the documents (requireAuthBeforeConsent):
- * accepting them is how they catch up.
+ * accepting them is how they catch up. While consent is required, such a player can withdraw
+ * marketing but not opt in to it, unless the same request accepts the current documents
+ * (409 consent_required otherwise, recordConsents).
  */
 const express = require("express");
 const { body } = require("express-validator");

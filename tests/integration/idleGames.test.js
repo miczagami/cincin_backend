@@ -309,4 +309,24 @@ describe("expired lobbies", () => {
 
     expect(await statusOf(game)).toBe("LOBBY");
   });
+
+  // As with a game in progress: its players are there, and can still start it
+  test("a lobby with players in its room on this server is left in the lobby, however long ago it expired", async () => {
+    const token = await api.login((await createUser()).email);
+    const created = await api.post("/games", { bottleId: BOTTLE_ID, multiplayerType: "MULTI_DEVICE" }, { token });
+    expect(created.status).toBe(201);
+    const gameId = created.body.id;
+    made.push(gameId);
+    const { lobbyExpiresAt } = await prisma.game.update({ where: { id: gameId }, data: { lobbyExpiresAt: new Date(Date.now() - 60 * MINUTE) } });
+    const socket = await connectSocket(server.url, token);
+    try {
+      await emitAck(socket, "game:join", { gameId });
+
+      expect(await sweepLobbiesAfter({ lobbyExpiresAt }, 59 * MINUTE)).toBe(0);
+
+      expect(await statusOf({ gameId, token })).toBe("LOBBY");
+    } finally {
+      socket.close();
+    }
+  });
 });

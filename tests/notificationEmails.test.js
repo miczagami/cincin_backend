@@ -67,13 +67,13 @@ describe("unsubscribing", () => {
   beforeEach(() => { config.apiUrl = "https://api.test"; });
   afterEach(() => { config.apiUrl = originalApiUrl; });
 
-  test("a notification email carries an unsubscribe link to the API in its footer", async () => {
-    const msg = await emailFor(SERVICE_EMAIL);
+  test.each([SERVICE_EMAIL, MARKETING_EMAIL])("a %s email carries an unsubscribe link to the API in its footer", async (type) => {
+    const msg = await emailFor(type);
     expect(unsubscribeLinkIn(msg.html)).toMatch(UNSUBSCRIBE_LINK);
   });
 
-  test("a notification email carries List-Unsubscribe headers for one-click unsubscribe, to the same link", async () => {
-    const msg = await emailFor(SERVICE_EMAIL);
+  test.each([SERVICE_EMAIL, MARKETING_EMAIL])("a %s email carries List-Unsubscribe headers for one-click unsubscribe, to the same link", async (type) => {
+    const msg = await emailFor(type);
     expect(msg.headers).toEqual({
       "List-Unsubscribe": `<${unsubscribeLinkIn(msg.html)}>`,
       "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",

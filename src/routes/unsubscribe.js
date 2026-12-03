@@ -9,11 +9,13 @@
 const express = require("express");
 const router = express.Router();
 const { unsubscribe } = require("../services/emailUnsubscribe");
+const { requestContext } = require("../services/consentService");
 const { appLink } = require("../services/appLinks");
 
 // What the player is told they won't get any more, per email list
 const UNSUBSCRIBED = {
   service: "You won't get CinCin notification emails any more. Emails about your account and billing still arrive.",
+  marketing: "You won't get offers and news from CinCin by email any more.",
 };
 
 /** A plain page: the heading and one paragraph, then a link to the app's Settings. */
@@ -35,7 +37,7 @@ function page(heading, text) {
 
 async function handle(req, res, next) {
   try {
-    const list = await unsubscribe(req.query.token);
+    const list = await unsubscribe(req.query.token, requestContext(req));
     if (!list) {
       return res.status(400).type("html").send(page(
         "This link has expired",

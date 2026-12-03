@@ -6,7 +6,7 @@
 jest.mock("@sendgrid/mail", () => ({ setApiKey: jest.fn(), send: jest.fn(async () => [{ statusCode: 202 }]) }));
 
 const sgMail = require("@sendgrid/mail");
-const { startServer, client, createUser } = require("./helpers");
+const { startServer, client, createUser, prisma } = require("./helpers");
 const config = require("../../src/config");
 const notificationService = require("../../src/services/notificationService");
 const { unsubscribeUrl } = require("../../src/services/emailUnsubscribe");
@@ -141,6 +141,79 @@ describe("the unsubscribe link in a notification email", () => {
     expect((await follow(headerLink, "POST")).status).toBe(200);
 
     expect(await emailed(user, SEASON_ENDED)).toBeNull();
+  });
+});
+
+// Marketing email needs the player's opt-in (Spam Act), and the unsubscribe withdraws it: the
+// consent record is the proof it was honoured (frontend#28, decision 2)
+describe("the unsubscribe link in a marketing email", () => {
+  const OFFER = { type: "marketing", title: "New in the cellar", body: "Three new bottles to taste this month." };
+  const SEASON_ENDED = { type: "season_ended", title: "Season over", body: "See the final standings." };
+
+  /** A player who opted in to marketing email in Settings. */
+  async function optedIn() {
+    const user = await createUser();
+    await api.patch("/users/me/notifications", { notifMarketingEmail: true }, { token: await api.login(user.email) });
+    return user;
+  }
+
+  /** The unsubscribe link in the footer of the marketing email `user` is sent. */
+  async function linkInOfferTo(user) {
+    sgMail.send.mockClear();
+    expect((await notificationService.createNotification(user.id, OFFER)).emailSent).toBe(true);
+    return sgMail.send.mock.calls.at(-1)[0].html.match(/<a href="([^"]+)"[^>]*>Unsubscribe<\/a>/)[1];
+  }
+
+  const marketingRecordsOf = (user) =>
+    prisma.consentRecord.findMany({ where: { userId: user.id, type: "marketing_email" }, orderBy: { createdAt: "asc" } });
+
+  test("followed, stops marketing email; service email and push stay as they were", async () => {
+    const user = await optedIn();
+    const before = await preferencesOf(user);
+
+    expect((await follow(await linkInOfferTo(user))).status).toBe(200);
+
+    expect(await preferencesOf(user)).toEqual({ ...before, notifMarketingEmail: false });
+    expect((await notificationService.createNotification(user.id, OFFER)).emailSent).toBe(false);
+    expect((await notificationService.createNotification(user.id, SEASON_ENDED)).emailSent).toBe(true);
+  });
+
+  test("records the marketing email consent as withdrawn by the unsubscribe link", async () => {
+    const user = await optedIn();
+    const link = await linkInOfferTo(user);
+
+    await fetch(link, { headers: { "user-agent": "MailClient/2.0" } });
+
+    expect((await marketingRecordsOf(user)).at(-1)).toMatchObject({
+      type: "marketing_email",
+      version: config.consent.versions.marketing_email,
+      granted: false,
+      source: "unsubscribe_link",
+      userAgent: "MailClient/2.0",
+    });
+  });
+
+  test("followed again, or posted by the mail client too, records the withdrawal once", async () => {
+    const user = await optedIn();
+    const link = await linkInOfferTo(user);
+    const recordsBefore = (await marketingRecordsOf(user)).length;
+
+    await Promise.all([follow(link, "POST"), follow(link)]);
+    await follow(link);
+
+    expect((await marketingRecordsOf(user)).length).toBe(recordsBefore + 1);
+  });
+
+  test("tampered with, records nothing and leaves the player opted in", async () => {
+    const user = await optedIn();
+    const link = await linkInOfferTo(user);
+    const recordsBefore = (await marketingRecordsOf(user)).length;
+
+    const res = await follow(link.slice(0, -1) + (link.endsWith("A") ? "B" : "A"));
+
+    expect(res.status).toBe(400);
+    expect((await preferencesOf(user)).notifMarketingEmail).toBe(true);
+    expect((await marketingRecordsOf(user)).length).toBe(recordsBefore);
   });
 });
 

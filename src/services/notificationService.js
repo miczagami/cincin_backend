@@ -184,7 +184,7 @@ function wanted(kind, channel, user) {
 
 // The email list (emailUnsubscribe.js) each kind's emails carry an unsubscribe link for (#41). An
 // always-on email has none: there is nothing to unsubscribe from.
-const UNSUBSCRIBE_LIST = { [KIND.SERVICE]: "service" };
+const UNSUBSCRIBE_LIST = { [KIND.SERVICE]: "service", [KIND.MARKETING]: "marketing" };
 
 // Events that should NOT trigger push notifications (Section 10.2). Marketing pushes only to a
 // player who opted in to marketing push (backend#40).

@@ -56,6 +56,15 @@ test("two signed-in players behind one IP each get their own limit", async () =>
   expect(await probe(ip, { token: second })).toBe(404);
 });
 
+test("a player signed in on two devices has one limit across both", async () => {
+  const phone = jwt.sign({ userId: "player-j", sid: "session-phone", type: "access" }, config.jwt.secret);
+  const tablet = jwt.sign({ userId: "player-j", sid: "session-tablet", type: "access" }, config.jwt.secret);
+
+  expect(await statuses(2, () => probe(newIp(), { token: phone }))).toEqual([404, 404]);
+
+  expect(await statuses(2, () => probe(newIp(), { token: tablet }))).toEqual([404, 429]);
+});
+
 test("requests without a token are limited per IP", async () => {
   const ip = newIp();
 
@@ -70,6 +79,31 @@ test("requests with a token we didn't sign are limited per IP, whoever it names"
   const forgedToken = () => jwt.sign({ userId: `forged-${(forged += 1)}`, type: "access" }, "not-our-secret");
 
   expect(await statuses(4, () => probe(ip, { token: forgedToken() }))).toEqual([404, 404, 404, 429]);
+});
+
+// We sign other tokens with the same secret, naming the player too. An email verification link's
+// lasts a day and travels by email: sent from many addresses, it must not spend its owner's limit.
+// A body is parsed only for a client the limit lets through: a flood of large bodies is refused
+// before any is read. A body that isn't JSON shows which came first.
+test("a client past its limit is refused before its body is read", async () => {
+  const ip = newIp();
+  await statuses(3, () => probe(ip));
+
+  const res = await fetch(`${server.base}/api/__limit-probe`, {
+    method: "POST",
+    headers: { "cf-connecting-ip": ip, "content-type": "application/json" },
+    body: "{not json",
+  });
+
+  expect(res.status).toBe(429);
+});
+
+test("a token that isn't an access token doesn't count against the player it names", async () => {
+  const emailToken = jwt.sign({ userId: "player-h", type: "email_verify" }, config.jwt.secret);
+
+  for (let i = 0; i < 4; i += 1) await probe(newIp(), { token: emailToken });
+
+  expect(await probe(newIp(), { token: accessToken("player-h") })).toBe(404);
 });
 
 test("one IP sending for many accounts is still stopped by the per-IP limit", async () => {
@@ -99,6 +133,52 @@ test("login attempts from one IP past the credential limit are refused, though n
   expect(await statuses(3, () => login(ip))).toEqual([400, 400, 429]);
 
   expect(await login(newIp())).toBe(400);
+});
+
+/** The status of one request to `path` from `ip`, with no token and an empty JSON body. */
+async function send(ip, method, path) {
+  const res = await fetch(`${server.base}${path}`, {
+    method,
+    headers: { "cf-connecting-ip": ip, ...(method !== "GET" && { "content-type": "application/json" }) },
+    ...(method !== "GET" && { body: "{}" }),
+  });
+  return res.status;
+}
+
+// Each request is refused before any lookup (a bad body or no token), so none reaches the database
+// or a provider. Past the credential limit the IP is refused, though the per-IP limit has room.
+test.each([
+  ["POST", "/api/auth/signup"],
+  ["POST", "/api/auth/login"],
+  ["POST", "/api/auth/social"],
+  ["POST", "/api/auth/password-reset/request"],
+  ["POST", "/api/auth/password-reset"],
+  ["POST", "/api/auth/verify-email"],
+  ["POST", "/api/auth/verify-email/resend"],
+  ["POST", "/api/auth/change-password"],
+  // Starting an age check, and submitting it, each call the provider (submitting is a billed check)
+  ["POST", "/api/auth/age-verify/initiate"],
+  ["POST", "/api/auth/age-verify/submit"],
+  ["POST", "/api/auth/age-verify/manual"],
+])("%s %s from one IP past the credential limit is refused", async (method, path) => {
+  const ip = newIp();
+
+  const sent = await statuses(3, () => send(ip, method, path));
+
+  expect(sent.slice(0, 2)).not.toContain(429);
+  expect(sent[2]).toBe(429);
+});
+
+// A player does these all the time, so they count only against the per-player limit, which a
+// signed-out client spends per IP: one more than the credential limit allows still gets through
+test.each([
+  ["POST", "/api/auth/logout"],
+  ["POST", "/api/auth/refresh"],
+  ["GET", "/api/auth/age-verify/status"],
+])("%s %s isn't held to the credential limit", async (method, path) => {
+  const ip = newIp();
+
+  expect(await statuses(3, () => send(ip, method, path))).not.toContain(429);
 });
 
 // The age check page polls its status every few seconds while the provider checks the player
@@ -131,6 +211,14 @@ test("token refreshes count against the player the refresh token names, not agai
   expect(await statuses(4, () => refresh(ip, refreshToken("player-d")))).toEqual([401, 401, 401, 429]);
 
   expect(await refresh(ip, refreshToken("player-e"))).toBe(401);
+});
+
+test("a refresh carrying a token that isn't a refresh token doesn't count against the player it names", async () => {
+  const emailToken = jwt.sign({ userId: "player-i", type: "email_verify" }, config.jwt.secret);
+
+  for (let i = 0; i < 4; i += 1) await refresh(newIp(), emailToken);
+
+  expect(await probe(newIp(), { token: accessToken("player-i") })).toBe(404);
 });
 
 // The app, and the runbook's check that CLIENT_IP_HEADER arrives, read how many requests are left

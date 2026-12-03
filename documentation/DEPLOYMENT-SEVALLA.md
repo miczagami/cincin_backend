@@ -345,7 +345,7 @@ The same Redis work would let deployments stop dropping live games (step 9).
 - **Rate limits** (cincin_backend#35), per 15 minutes, each set by an environment variable:
   - `PLAYER_RATE_LIMIT_MAX` (600): each signed-in player's `/api` requests, wherever they come from, so a group on one venue network doesn't share one limit. A token refresh counts against the player its refresh token names. A request without a valid token counts against its IP.
   - `IP_RATE_LIMIT_MAX` (2,000): every `/api` request from one IP, signed in or not, so one client can't flood the API through many accounts.
-  - `AUTH_RATE_LIMIT_MAX` (20): per IP, on signup, login, social login, password reset, email verification and password change only. Token refresh and the age-check status poll are no longer under it.
+  - `AUTH_RATE_LIMIT_MAX` (20): per IP, on signup, login, social login, password reset, email verification, password change and starting or submitting an age check (each calls Onfido; a submitted check is billed) only. Token refresh and the age-check status poll are no longer under it.
   - The old `RATE_LIMIT_MAX` is no longer read. The counters live in the process, so a deploy resets them.
 - **`FIREBASE_SERVICE_ACCOUNT`** also accepts base64-encoded JSON.
 - **`cincin_frontend/public/_redirects` and `public/_headers`:** SPA fallback and cache headers for Sevalla static sites, and (with cincin_frontend#41, added at build time) the report-only Content-Security-Policy. These replace what `vercel.json` did on Vercel.

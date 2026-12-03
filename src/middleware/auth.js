@@ -1,7 +1,7 @@
-const jwt = require("jsonwebtoken");
 const config = require("../config");
 const prisma = require("../config/database");
 const { documentsToAccept } = require("../services/consentService");
+const { verifyToken } = require("../utils/tokens");
 
 const USER_FIELDS = {
   id: true,
@@ -25,9 +25,9 @@ const USER_FIELDS = {
  * @returns {Promise<{ user, sessionId } | null>} null when the token or session isn't valid
  */
 async function authenticateAccessToken(token) {
-  const payload = jwt.verify(token, config.jwt.secret);
   // Refresh / email-verification tokens share the secret but must not authenticate requests
-  if (payload.type !== "access" || !payload.sid) return null;
+  const payload = verifyToken(token, "access");
+  if (!payload?.sid) return null;
 
   const session = await prisma.session.findUnique({
     where: { id: payload.sid },

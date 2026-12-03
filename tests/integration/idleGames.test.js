@@ -5,8 +5,8 @@
  * now has been idle for as long as the test says.
  */
 const {
-  startServer, client, createUser, newGameCode, connectSocket, emitAck, faultWrites, faultedWriteStarted,
-  clearWriteFault, prisma,
+  startServer, client, createUser, newGameCode, connectSocket, emitAck, holdWrites, faultedWriteStarted,
+  writeWaitingForRow, clearWriteFault, prisma,
 } = require("./helpers");
 const { expireIdleGames } = require("../../src/jobs/cronScheduler");
 
@@ -138,25 +138,54 @@ test("a game with players in its room on this server is left in progress, howeve
   }
 });
 
-test("a game its host ends while the sweep runs keeps the host's end", async () => {
+/** How the game ended, as its results show it. */
+async function endOf({ gameId, token }) {
+  const { body } = await api.get(`/games/${gameId}/results`, { token });
+  return { status: body.game.status, endReason: body.game.endReason };
+}
+
+const hostEnd = ({ gameId, token }) => api.post(`/games/${gameId}/end`, undefined, { token });
+
+// The host's end has locked the game, but not yet committed, when the sweep comes to expire it
+test("a game its host is ending when the sweep expires games keeps the host's end", async () => {
   const game = await strandedGame();
-  // The host's end is slow to write, so the sweep comes while it is still running
-  await faultWrites({
+  const release = await holdWrites({
     op: "UPDATE", table: "games", where: `NEW.id = '${game.gameId}' AND NEW.status = 'COMPLETED'`,
-    afterSeconds: 1, refuse: false,
   });
+  let ending;
+  let sweep;
   try {
-    const hostEnd = api.post(`/games/${game.gameId}/end`, undefined, { token: game.token });
+    ending = hostEnd(game);
     await faultedWriteStarted();
-
-    await sweepAfter(31 * MINUTE);
-
-    expect((await hostEnd).status).toBe(200);
+    sweep = sweepAfter(31 * MINUTE);
+    await writeWaitingForRow();
   } finally {
+    await release();
     await clearWriteFault();
   }
-  const { body } = await api.get(`/games/${game.gameId}/results`, { token: game.token });
-  expect(body.game).toMatchObject({ status: "COMPLETED", endReason: "HOST_ENDED" });
+
+  expect(await sweep).toBe(0);
+  expect((await ending).status).toBe(200);
+  expect(await endOf(game)).toEqual({ status: "COMPLETED", endReason: "HOST_ENDED" });
+});
+
+// The sweep has found the game idle, and the host ends it before the sweep expires it
+test("a game its host ends after the sweep found it idle keeps the host's end", async () => {
+  const game = await strandedGame();
+  const updateMany = prisma.game.updateMany.bind(prisma.game);
+  let ending;
+  const expire = jest.spyOn(prisma.game, "updateMany").mockImplementationOnce(async (args) => {
+    ending = await hostEnd(game);
+    return updateMany(args);
+  });
+  try {
+    expect(await sweepAfter(31 * MINUTE)).toBe(0);
+  } finally {
+    expire.mockRestore();
+  }
+
+  expect(ending.status).toBe(200);
+  expect(await endOf(game)).toEqual({ status: "COMPLETED", endReason: "HOST_ENDED" });
 });
 
 test("an expired game shows as expired in its players' history, and counts as no game played", async () => {
@@ -169,6 +198,38 @@ test("an expired game shows as expired in its players' history, and counts as no
 
   const history = await api.get("/games/history", { token: game.token });
   expect(history.body.map(({ gameId, status }) => ({ gameId, status }))).toEqual([{ gameId: game.gameId, status: "EXPIRED" }]);
-  // Palate stats, season standings and Palate Wrapped count completed games only
+  // Palate stats count completed games only
   expect((await api.get("/palate/progress", { token: game.token })).body.gamesPlayed).toBe(0);
+});
+
+test("an expired game makes no Palate Wrapped for the month it ended in", async () => {
+  const game = await strandedGame();
+  await prisma.guess.create({
+    data: { roundId: game.roundId, gamePlayerId: game.playerId, guessText: "plum", isCorrect: true, pointsAwarded: 2 },
+  });
+  const now = new Date(Date.now() + 31 * MINUTE);
+
+  await expireIdleGames({ now });
+
+  expect(await statusOf(game)).toBe("EXPIRED");
+  const wrapped = await api.post("/palate/wrapped", { month: now.getMonth(), year: now.getFullYear() }, { token: game.token });
+  expect(wrapped.status).toBe(400);
+  expect(wrapped.body.error).toBe("No games played in this period.");
+});
+
+test("an expired club game adds nothing to its club's season standings or awards", async () => {
+  const game = await strandedGame();
+  const club = (await api.post("/clubs", { name: `Idle Club ${Date.now()}`, seasonType: "ROLLING" }, { token: game.token })).body;
+  // Approved for the club's season, with points on the board, as a game played through would be
+  await prisma.game.update({ where: { id: game.gameId }, data: { cellarClubId: club.id, clubApprovalStatus: "APPROVED" } });
+  await prisma.gamePlayer.update({ where: { id: game.playerId }, data: { totalScore: 40 } });
+
+  await sweepAfter(31 * MINUTE);
+
+  expect(await statusOf(game)).toBe("EXPIRED");
+  expect((await api.get(`/clubs/${club.id}/leaderboard`, { token: game.token })).body.leaderboard).toEqual([]);
+  const seasonId = (await api.get(`/clubs/${club.id}`, { token: game.token })).body.activeSeason.id;
+  const ended = await api.post(`/clubs/${club.id}/seasons/${seasonId}/end`, undefined, { token: game.token });
+  expect(ended.status).toBe(200);
+  expect(ended.body.awards).toEqual({});
 });

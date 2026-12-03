@@ -15,7 +15,7 @@ const MARKETING_PREFERENCE = { marketing_email: "notifMarketingEmail", marketing
 
 /** Where a consent was given and from what device, stored with every record. */
 function requestContext(req) {
-  return { ip: clientIp(req) || null, userAgent: req.get("user-agent") || null };
+  return { ip: clientIp(req), userAgent: req.get("user-agent") };
 }
 
 /**

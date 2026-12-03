@@ -136,14 +136,18 @@ describe("email sign-up", () => {
     expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
   });
 
-  // Only the wording at the configured version is published: a record of any other is proof of nothing
-  test("a marketing consent at a version that isn't the current one creates no account", async () => {
+  // Only the wording at the configured version is published: a record of any other is proof of
+  // nothing. The player saw wording that has since changed, so the app reloads and asks again.
+  test("a marketing consent at a version that isn't the current one is answered consent_version_stale and creates no account", async () => {
     const email = newEmail("futuremarketing");
     const consents = agreed().map((c) => (c.type === "marketing_email" ? { ...c, version: "marketing-email-2099-01-01" } : c));
     const res = await api.post("/auth/signup", { email, password: PASSWORD, displayName: "Future", consents });
 
-    expect(res.status).toBe(400);
-    expect(res.body.details).toEqual([expect.objectContaining({ field: "consents[2].version" })]);
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({
+      error: "consent_version_stale",
+      details: { required: [{ type: "marketing_email", version: config.consent.versions.marketing_email }] },
+    });
     expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
   });
 
@@ -559,6 +563,21 @@ describe("giving consents when signed in", () => {
     expect((await api.get("/users/me", { token })).status).toBe(409);
   });
 
+  test.each([
+    ["marketing push", "marketing_push", "marketing-push-2020-01-01", undefined],
+    ["the ID check", "biometric_id_check", "biometric-2020-01-01", "age_check"],
+  ])("consent to %s at wording that isn't the current one is answered consent_version_stale, and records nothing", async (_label, type, version, source) => {
+    const user = await createUser({ ageVerified: false });
+    const token = await api.login(user.email);
+
+    const res = await api.post("/consents", { source, consents: [{ type, version, granted: true, region: "au" }] }, { token });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: "consent_version_stale", details: { required: [{ type, version: config.consent.versions[type] }] } });
+    expect(await recordsOf(user.id)).toEqual([]);
+    expect(await prisma.user.findUnique({ where: { id: user.id } })).toMatchObject({ notifMarketingPush: false });
+  });
+
   test("opting in to marketing push turns it on", async () => {
     const user = await createUser();
     const token = await api.login(user.email);
@@ -660,6 +679,19 @@ describe("Apple and Google sign-up", () => {
     expect(res.body).toEqual({
       error: "consent_version_stale",
       details: { required: [{ type: "privacy_policy", version: config.consent.versions.privacy_policy }] },
+    });
+    expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
+  });
+
+  test("a Google sign-up with marketing at wording that isn't the current one is answered consent_version_stale and not created", async () => {
+    const email = newEmail("googlestalemarketing");
+    const consents = agreed({ marketingEmail: true }).map((c) => (c.type === "marketing_email" ? { ...c, version: "marketing-email-2020-01-01" } : c));
+    const res = await api.post("/auth/social", { provider: "GOOGLE", token: await googleToken(email), consents });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({
+      error: "consent_version_stale",
+      details: { required: [{ type: "marketing_email", version: config.consent.versions.marketing_email }] },
     });
     expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
   });

@@ -101,17 +101,18 @@ function requireDocumentsAgreed(consents) {
 }
 
 /**
- * Refuse consents to a Terms or Privacy Policy version other than the current one (`consents`
- * undefined: none sent): the player was shown a document that has since changed. The 409 names
- * the current versions, so the app fetches them and shows the agreement step again. Nothing is
- * recorded, so a version not yet published can't be accepted early either.
+ * Refuse consents to a version other than the current one, of a document or of a wording (marketing,
+ * the ID check) (`consents` undefined: none sent): the player was shown something that has since
+ * changed. The 409 names the current version of each such type, so the app fetches the current
+ * versions and shows the step again. Nothing is recorded, so a version not yet published can't be
+ * accepted early either.
  *
  * Versions are free text set by config (TERMS_VERSION…), with no order and no list of past ones,
  * so an older version can't be told from an unknown or future one: any other version counts as stale.
  */
-function requireCurrentDocuments(consents = []) {
+function requireCurrentVersions(consents = []) {
   const { versions } = config.consent;
-  const required = DOCUMENTS
+  const required = Object.keys(versions)
     .filter((type) => consents.some((c) => c.type === type && c.version !== versions[type]))
     .map((type) => ({ type, version: versions[type] }));
   if (required.length) throw new AppError("consent_version_stale", 409, { required });
@@ -153,5 +154,5 @@ async function eraseConsentPersonalData(tx, userId) {
 
 module.exports = {
   DOCUMENTS, SOURCES, GIVEN_SOURCES, requestContext, recordConsents, giveConsents, createWithConsents,
-  requireDocumentsAgreed, requireCurrentDocuments, documentsToAccept, marketingConsents, eraseConsentPersonalData,
+  requireDocumentsAgreed, requireCurrentVersions, documentsToAccept, marketingConsents, eraseConsentPersonalData,
 };

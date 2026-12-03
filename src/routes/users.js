@@ -37,7 +37,8 @@ router.patch("/me", requireAuth, updateProfileRules, validate, async (req, res, 
 // ═══════════════════════════════════════════
 
 // PATCH /api/users/me/notifications — open to a player behind on the documents, so they can still
-// turn marketing off
+// turn marketing off and change their other settings. Turning marketing on is a new use of their
+// data: while consent is required it needs the current documents (409 consent_required, recordConsents).
 router.patch("/me/notifications", requireAuthBeforeConsent, async (req, res, next) => {
   try {
     const updated = await userService.updateNotificationPrefs(req.user.id, req.body, requestContext(req));

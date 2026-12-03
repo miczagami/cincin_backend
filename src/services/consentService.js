@@ -34,6 +34,11 @@ function requestContext(req) {
 /**
  * Store one record per consent the player was offered, granted or not, and note on the player the
  * version of each document they accepted and the marketing they opted in to or out of. `db` is the Prisma client or the transaction the consents are part of.
+ *
+ * While consent is required, a player still behind on the documents once these consents are
+ * recorded can't opt in to marketing (a new use of their data, under documents they haven't
+ * accepted): 409 consent_required, naming what to accept, as on a gated route. Opting out always
+ * works. Thrown after the writes, so `db` must be a transaction for nothing to be kept.
  */
 async function recordConsents(db, userId, consents, { source, ip, userAgent }) {
   await db.consentRecord.createMany({
@@ -51,7 +56,13 @@ async function recordConsents(db, userId, consents, { source, ip, userAgent }) {
     if (DOCUMENTS.includes(type)) update[ACCEPTED_VERSION_FIELD[type]] = granted ? version : null;
     if (MARKETING_PREFERENCE[type]) update[MARKETING_PREFERENCE[type]] = granted;
   }
-  if (Object.keys(update).length) await db.user.update({ where: { id: userId }, data: update });
+  if (!Object.keys(update).length) return;
+  const user = await db.user.update({ where: { id: userId }, data: update, select: { termsVersion: true, privacyVersion: true } });
+
+  if (config.consent.required && consents.some(({ type, granted }) => MARKETING_PREFERENCE[type] && granted)) {
+    const required = documentsToAccept(user);
+    if (required.length) throw new AppError("consent_required", 409, { required });
+  }
 }
 
 /**

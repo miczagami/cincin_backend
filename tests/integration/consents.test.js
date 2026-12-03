@@ -476,6 +476,99 @@ describe("what a player behind on the documents can still do", () => {
       .toMatchObject({ notifMarketingEmail: false, notifMarketingPush: false });
   });
 
+  // Marketing is a new use of their data, under documents they haven't accepted; stopping it is not
+  // (decision 2026-12-03)
+  test.each([["notifMarketingEmail"], ["notifMarketingPush"]])("not turn %s on, answered consent_required", async (field) => {
+    const token = await api.login(user.email);
+
+    const res = await api.patch("/users/me/notifications", { [field]: true, notifGameInvites: false }, { token });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({
+      error: "consent_required",
+      details: { required: [
+        { type: "terms", version: config.consent.versions.terms },
+        { type: "privacy_policy", version: config.consent.versions.privacy_policy },
+      ] },
+    });
+    expect(await prisma.user.findUnique({ where: { id: user.id } }))
+      .toMatchObject({ notifMarketingEmail: false, notifMarketingPush: false, notifGameInvites: true });
+    expect(await recordsOf(user.id)).toEqual([]);
+  });
+
+  // Settings sends every preference on each save: marketing left on as it was is no opt-in
+  test("change their other notification settings, marketing they already had on left as it was", async () => {
+    await prisma.user.update({ where: { id: user.id }, data: { notifMarketingPush: true } });
+    const token = await api.login(user.email);
+
+    const res = await api.patch("/users/me/notifications",
+      { notifGameInvites: false, notifMarketingEmail: false, notifMarketingPush: true }, { token });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ notifGameInvites: false, notifMarketingEmail: false, notifMarketingPush: true });
+  });
+
+  test("withdraw a marketing consent from the agreement step", async () => {
+    await prisma.user.update({ where: { id: user.id }, data: { notifMarketingEmail: true } });
+    const token = await api.login(user.email);
+
+    const res = await api.post("/consents", {
+      consents: [{ type: "marketing_email", version: config.consent.versions.marketing_email, granted: false }],
+    }, { token });
+
+    expect(res.status).toBe(200);
+    expect((await prisma.user.findUnique({ where: { id: user.id } })).notifMarketingEmail).toBe(false);
+    expect((await recordsOf(user.id)).map(({ type, granted }) => ({ type, granted }))).toEqual([{ type: "marketing_email", granted: false }]);
+  });
+
+  test("not opt in to marketing from the agreement step, answered consent_required", async () => {
+    const token = await api.login(user.email);
+
+    const res = await api.post("/consents", {
+      consents: [{ type: "marketing_push", version: config.consent.versions.marketing_push, granted: true }],
+    }, { token });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({
+      error: "consent_required",
+      details: { required: [
+        { type: "terms", version: config.consent.versions.terms },
+        { type: "privacy_policy", version: config.consent.versions.privacy_policy },
+      ] },
+    });
+    expect((await prisma.user.findUnique({ where: { id: user.id } })).notifMarketingPush).toBe(false);
+    expect(await recordsOf(user.id)).toEqual([]);
+  });
+
+  // Once the documents in the same request are recorded, the player is no longer behind
+  test("accept the current documents and opt in to marketing in one go", async () => {
+    const token = await api.login(user.email);
+
+    const res = await api.post("/consents", { consents: agreed({ marketingEmail: true }) }, { token });
+
+    expect(res.status).toBe(200);
+    expect((await prisma.user.findUnique({ where: { id: user.id } })).notifMarketingEmail).toBe(true);
+    expect(await recordsOf(user.id)).toHaveLength(3);
+    expect((await api.get("/users/me", { token })).status).toBe(200);
+  });
+
+  test("not opt in to marketing while accepting only some of the documents, which are then not recorded either", async () => {
+    const token = await api.login(user.email);
+
+    const res = await api.post("/consents", { consents: [
+      { type: "terms", version: config.consent.versions.terms, granted: true },
+      { type: "marketing_email", version: config.consent.versions.marketing_email, granted: true },
+    ] }, { token });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({
+      error: "consent_required",
+      details: { required: [{ type: "privacy_policy", version: config.consent.versions.privacy_policy }] },
+    });
+    expect(await prisma.user.findUnique({ where: { id: user.id } })).toMatchObject({ termsVersion: null, notifMarketingEmail: false });
+    expect(await recordsOf(user.id)).toEqual([]);
+  });
+
   test("anonymise their data", async () => {
     const token = await api.login(user.email);
     expect((await api.post("/users/me/anonymise", undefined, { token })).status).toBe(200);

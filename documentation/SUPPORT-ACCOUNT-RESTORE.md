@@ -15,7 +15,7 @@ On Sevalla: the API application → **Web terminal**, then run
 node scripts/restore-account.js <email or user ID>
 ```
 
-Give the address the request came from, as the player wrote it: in any letter case, with any dots in a Gmail address, and with any `+tag` at Gmail, Outlook, Yahoo or iCloud. Sign-up stores those addresses without them, and the script matches either way. If it matches two accounts, the script asks for the user ID instead.
+Give the address the request came from, as the player wrote it: in any letter case, with any dots in a Gmail address, and with any `+tag` at Gmail, Outlook or iCloud. Sign-up stores those addresses without them, and the script matches either way. A Yahoo address with a `-keyword` (`mary-shop@yahoo.com`) is not matched to its base name (`mary@yahoo.com`): that base name may belong to someone else. Ask the player for the address they signed up with. If it matches two accounts, the script asks for the user ID instead.
 
 The script says either `Restored account <user ID> (<email>).`, or why it restored nothing, and then fails (exit code 1):
 

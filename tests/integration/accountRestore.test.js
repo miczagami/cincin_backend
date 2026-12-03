@@ -70,6 +70,17 @@ test("a Gmail account is found by the address the player writes from, dots and +
   expect((await prisma.user.findUnique({ where: { id: player.id } })).deletedAt).toBeNull();
 });
 
+test("a Yahoo address with a -keyword doesn't restore the account of its base name, which may be someone else's", async () => {
+  const player = await createUser();
+  const base = `mary${Date.now()}`;
+  await prisma.user.update({ where: { id: player.id }, data: { email: `${base}@yahoo.com` } });
+  await deleteAccountOf({ ...player, email: `${base}@yahoo.com` });
+
+  await expect(restoreDeletedAccount(`${base}-shop@yahoo.com`)).rejects.toMatchObject({ statusCode: 404 });
+
+  expect((await prisma.user.findUnique({ where: { id: player.id } })).deletedAt).not.toBeNull();
+});
+
 test("an email two accounts share but for letter case is refused, asking for the user ID", async () => {
   const player = await deleteAccountOf(await createUser());
   await createUser().then(({ id }) => prisma.user.update({ where: { id }, data: { email: player.email.toUpperCase() } }));

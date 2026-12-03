@@ -387,8 +387,11 @@ async function deleteAccount(userId) {
  */
 async function restoreDeletedAccount(who) {
   // Sign-up stores an email as express-validator's normalizeEmail() leaves it (default options, as
-  // socialAuthService does too): jane.doe+cincin@gmail.com is stored as janedoe@gmail.com
-  const emails = [who, ...(who.includes("@") && normalizeEmail(who) ? [normalizeEmail(who)] : [])];
+  // socialAuthService does too): jane.doe+cincin@gmail.com is stored as janedoe@gmail.com. Except at
+  // Yahoo: there it drops a -keyword, and the base name before one isn't always the account's owner,
+  // so mary-shop@yahoo.com must not undo the deletion of mary@yahoo.com
+  const normalized = who.includes("@") && normalizeEmail(who, { yahoo_remove_subaddress: false });
+  const emails = [who, ...(normalized ? [normalized] : [])];
   const matches = await prisma.user.findMany({
     where: { OR: [{ id: who }, ...emails.map((email) => ({ email: { equals: email, mode: "insensitive" } }))] },
     select: { id: true, email: true, displayName: true, deletedAt: true, purgedAt: true },

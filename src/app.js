@@ -114,6 +114,23 @@ app.use(express.urlencoded({ extended: true }));
 
 app.use("/api/", (req, res, next) => (isRefresh(req) ? playerLimiter(req, res, next) : next()));
 
+// ─── Maintenance mode (a setting staff switch in the admin dashboard) ───
+// Players are answered 503 with the maintenance message. Still open: the dashboard and staff
+// signing in to it, the app's own config (which says maintenance is on), signing out, provider
+// webhooks, and unsubscribing (which must always work). Games already running over Socket.io carry on.
+const OPEN_IN_MAINTENANCE = [
+  "/api/admin", "/api/app-config", "/api/auth/login", "/api/auth/refresh", "/api/auth/logout",
+  "/api/unsubscribe", ...WEBHOOK_PATHS,
+];
+app.use("/api/", (req, res, next) => {
+  const { getSetting } = require("./services/settingsService");
+  if (!getSetting("maintenanceMode")) return next();
+  const path = requestPath(req);
+  if (OPEN_IN_MAINTENANCE.some((open) => path === open || path.startsWith(`${open}/`))) return next();
+  res.set("Retry-After", "300");
+  res.status(503).json({ error: "maintenance", message: getSetting("maintenanceMessage") });
+});
+
 // ─── Health checks ───
 // Liveness: the process is up and serving HTTP. No database call, so a slow or failing
 // database never gets the API (and the live games it holds in memory) restarted.
@@ -162,6 +179,8 @@ app.use("/api/bottles", require("./routes/bottles"));
 app.use("/api/clubs", require("./routes/cellarClubs"));
 app.use("/api/consents", require("./routes/consents"));                // Terms, Privacy, marketing consents
 app.use("/api/unsubscribe", require("./routes/unsubscribe"));          // emails' unsubscribe link, no sign-in
+app.use("/api/app-config", require("./routes/appConfig"));             // limits and flags the app reads, no sign-in
+app.use("/api/admin", require("./routes/admin"));                      // admin dashboard (staff only)
 
 // ─── API routes (Phase 4 — Profile & Monetisation) ───
 app.use("/api/palate", require("./routes/palateProfile"));         // Palate Profile dashboard

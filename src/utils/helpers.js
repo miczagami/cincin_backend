@@ -53,14 +53,16 @@ function getNoteCountRange(actualCount) {
  * Also handles monthly reset logic.
  */
 function checkScanLimit(user) {
+  // Required here, not at the top: settingsService needs this module's AppError
+  const monthlyScans = require("../services/settingsService").getSetting("freeMonthlyScans");
   const now = new Date();
   const resetDate = new Date(user.scanResetDate);
 
   if (now.getMonth() !== resetDate.getMonth() || now.getFullYear() !== resetDate.getFullYear()) {
-    return { allowed: true, remaining: config.freeTier.monthlyScans, needsReset: true };
+    return { allowed: true, remaining: monthlyScans, needsReset: true };
   }
 
-  const remaining = config.freeTier.monthlyScans - user.monthlyScansUsed;
+  const remaining = monthlyScans - user.monthlyScansUsed;
   return { allowed: remaining > 0, remaining: Math.max(0, remaining), needsReset: false };
 }
 

@@ -7,6 +7,7 @@ const config = require("../config");
 const prisma = require("../config/database");
 const { AppError } = require("../utils/helpers");
 const { clientIp } = require("../utils/clientIp");
+const { getSetting } = require("./settingsService");
 
 // The documents a player must accept, at their current versions, to have an account
 const DOCUMENTS = ["terms", "privacy_policy"];
@@ -106,7 +107,7 @@ async function recordSignUpConsents(db, userId, consents, context) {
  */
 function requireDocumentsAgreed(consents) {
   // An app from before the agreement step sends no consents: let it in until consent is required
-  if (consents === undefined && !config.consent.required) return;
+  if (consents === undefined && !getSetting("consentRequired")) return;
   const { versions } = config.consent;
   const required = DOCUMENTS
     .filter((type) => !(consents ?? []).some((c) => c.type === type && c.granted === true && c.version === versions[type]))
@@ -138,7 +139,7 @@ function requireCurrentVersions(consents = []) {
  * required, nothing while it isn't. The one check behind every consent_required a signed-in player gets.
  */
 function documentsStillRequired(user) {
-  if (!config.consent.required) return [];
+  if (!getSetting("consentRequired")) return [];
   const { versions } = config.consent;
   return DOCUMENTS
     .filter((type) => user[ACCEPTED_VERSION_FIELD[type]] !== versions[type])

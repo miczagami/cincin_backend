@@ -5,6 +5,8 @@ node_modules
 .env.*
 !.env.example
 documentation
+# The admin dashboard is its own static site, not part of the API image
+admin
 tests
 coverage
 *.log

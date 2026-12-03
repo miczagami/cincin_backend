@@ -239,8 +239,8 @@ test("an expired club game adds nothing to its club's season standings or awards
  * one any more, and nothing else would ever move it out of the lobby.
  */
 describe("expired lobbies", () => {
-  // The lobbies these tests make, taken out of the sweep's way after each test, so a later sweep
-  // finds only its own test's lobbies
+  // The lobbies these tests make, taken out of the sweep's way after each test. A sweep also finds
+  // lobbies other suites left, so the tests check their own lobbies, not how many the sweep cancelled.
   const made = [];
   afterEach(async () => {
     await prisma.game.updateMany({ where: { id: { in: made.splice(0) }, status: "LOBBY" }, data: { lobbyExpiresAt: null } });
@@ -277,7 +277,7 @@ describe("expired lobbies", () => {
     const game = await lobby();
     const now = new Date(game.lobbyExpiresAt.getTime() + 1000);
 
-    expect(await cancelExpiredLobbies({ now })).toBe(1);
+    await cancelExpiredLobbies({ now });
 
     expect(await statusOf(game)).toBe("CANCELLED");
     // As with an expired game, no reason: nothing in the game ended it
@@ -289,7 +289,7 @@ describe("expired lobbies", () => {
   test("a lobby the sweep runs on exactly as it expires is left in the lobby", async () => {
     const game = await lobby();
 
-    expect(await sweepLobbiesAfter(game, 0)).toBe(0);
+    await sweepLobbiesAfter(game, 0);
 
     expect(await statusOf(game)).toBe("LOBBY");
   });
@@ -297,7 +297,7 @@ describe("expired lobbies", () => {
   test("a lobby the sweep runs on a second before it expires is left in the lobby", async () => {
     const game = await lobby();
 
-    expect(await sweepLobbiesAfter(game, -1000)).toBe(0);
+    await sweepLobbiesAfter(game, -1000);
 
     expect(await statusOf(game)).toBe("LOBBY");
   });
@@ -333,7 +333,7 @@ describe("expired lobbies", () => {
     try {
       await emitAck(socket, "game:join", { gameId });
 
-      expect(await sweepLobbiesAfter({ lobbyExpiresAt }, 59 * MINUTE)).toBe(0);
+      await sweepLobbiesAfter({ lobbyExpiresAt }, 59 * MINUTE);
 
       expect(await statusOf({ gameId, token })).toBe("LOBBY");
     } finally {
@@ -361,7 +361,7 @@ describe("expired lobbies", () => {
       await clearWriteFault();
     }
 
-    expect(await sweep).toBe(0);
+    await sweep;
     expect((await starting).status).toBe(200);
     expect(await statusOf(game)).toBe("IN_PROGRESS");
   });
@@ -376,7 +376,7 @@ describe("expired lobbies", () => {
       return updateMany(args);
     });
     try {
-      expect(await sweepLobbiesAfter(game, 1000)).toBe(0);
+      await sweepLobbiesAfter(game, 1000);
     } finally {
       cancel.mockRestore();
     }
@@ -394,7 +394,7 @@ describe("expired lobbies", () => {
     try {
       starting = hostStart(game);
       await faultedWriteStarted();
-      expect(await sweepLobbiesAfter(game, 1000)).toBe(1);
+      await sweepLobbiesAfter(game, 1000);
     } finally {
       await release();
       await clearWriteFault();

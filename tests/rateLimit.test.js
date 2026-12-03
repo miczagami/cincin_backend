@@ -19,6 +19,7 @@ const jwt = require("jsonwebtoken");
 const config = require("../src/config");
 const prisma = require("../src/config/database");
 const app = require("../src/app");
+const { unsubscribeUrl } = require("../src/services/emailUnsubscribe");
 const { signIn } = require("./signedIn");
 const { listenDuringTests } = require("./listening");
 
@@ -106,6 +107,32 @@ test("a token that isn't an access token doesn't count against the player it nam
   expect(await probe(newIp(), { token: accessToken("player-h") })).toBe(404);
 });
 
+// A sign-up token names no account yet: whatever it carries, its requests count against their IP
+test("a sign-up token doesn't count against the player it names", async () => {
+  const signupToken = jwt.sign({ userId: "player-s", sub: "apple-player-s", type: "social_signup" }, config.jwt.secret);
+
+  for (let i = 0; i < 4; i += 1) await probe(newIp(), { token: signupToken });
+
+  expect(await probe(newIp(), { token: accessToken("player-s") })).toBe(404);
+});
+
+// An unsubscribe link (#41) names its player and is followed without signing in
+test("an email's unsubscribe link doesn't count against the player it names", async () => {
+  const token = new URL(unsubscribeUrl("player-k", "service")).searchParams.get("token");
+
+  for (let i = 0; i < 4; i += 1) await probe(newIp(), { token });
+
+  expect(await probe(newIp(), { token: accessToken("player-k") })).toBe(404);
+});
+
+test("following unsubscribe links from one IP is limited per IP", async () => {
+  const ip = newIp();
+  const follow = () => fetch(`${server.base}/api/unsubscribe?token=not-a-token`, { headers: { "cf-connecting-ip": ip } })
+    .then((res) => res.status);
+
+  expect(await statuses(4, follow)).toEqual([400, 400, 400, 429]);
+});
+
 test("one IP sending for many accounts is still stopped by the per-IP limit", async () => {
   const ip = newIp();
   // Two requests each from five accounts: none near its own limit, ten from the IP in all
@@ -151,6 +178,7 @@ test.each([
   ["POST", "/api/auth/signup"],
   ["POST", "/api/auth/login"],
   ["POST", "/api/auth/social"],
+  ["POST", "/api/auth/social/complete"],
   ["POST", "/api/auth/password-reset/request"],
   ["POST", "/api/auth/password-reset"],
   ["POST", "/api/auth/verify-email"],

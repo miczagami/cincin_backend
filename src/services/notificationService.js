@@ -3,6 +3,7 @@ const config = require("../config");
 const { AppError } = require("../utils/helpers");
 const { appLink } = require("./appLinks");
 const { notificationAppPath, withAppPath } = require("./notificationLinks");
+const { unsubscribeUrl } = require("./emailUnsubscribe");
 
 // ═══════════════════════════════════════════════════════════════
 //  NOTIFICATION SERVICE — Priority 3 (Production)
@@ -180,6 +181,10 @@ function wanted(kind, channel, user) {
   if (kind === KIND.MARKETING) return channel === "email" ? user.notifMarketingEmail : user.notifMarketingPush;
   return channel === "email" ? user.notifEmail : user.notifPush;
 }
+
+// The email list (emailUnsubscribe.js) each kind's emails carry an unsubscribe link for (#41). An
+// always-on email has none: there is nothing to unsubscribe from.
+const UNSUBSCRIBE_LIST = { [KIND.SERVICE]: "service", [KIND.MARKETING]: "marketing" };
 
 // Events that should NOT trigger push notifications (Section 10.2). Marketing pushes only to a
 // player who opted in to marketing push (backend#40).
@@ -588,6 +593,8 @@ async function sendEmailNotification(email, { userId, title, body, data, type })
 
   try {
     const sgMail = getSendGrid();
+    const list = UNSUBSCRIBE_LIST[NOTIFICATION_KINDS[type]];
+    const unsubscribeLink = list && unsubscribeUrl(userId, list);
 
     // Build the email payload
     const msg = {
@@ -598,21 +605,33 @@ async function sendEmailNotification(email, { userId, title, body, data, type })
       },
       subject: title,
       text: body, // Plain text fallback
-      html: buildEmailHtml(type, { title, body, data }),
+      html: buildEmailHtml(type, { title, body, data, unsubscribeUrl: unsubscribeLink }),
       // Mail settings
       mailSettings: {
         sandboxMode: {
           enable: config.env === "test",
         },
       },
-      // Tracking
+      // No tracking (#41): click tracking would rewrite every link through SendGrid, and open
+      // tracking adds a pixel that reports when the player reads the email
       trackingSettings: {
-        clickTracking: { enable: true },
-        openTracking: { enable: true },
+        clickTracking: { enable: false },
+        openTracking: { enable: false },
       },
       // Categories for SendGrid analytics
       categories: ["notification", type],
     };
+    // Marketing goes out in SendGrid's unsubscribe group for it, so SendGrid also holds back
+    // marketing from a player who unsubscribed through SendGrid
+    const groupId = config.email.marketingUnsubscribeGroupId;
+    if (NOTIFICATION_KINDS[type] === KIND.MARKETING && groupId) msg.asm = { groupId };
+    // The unsubscribe link, for mail clients to offer and to follow in one click (RFC 8058)
+    if (unsubscribeLink) {
+      msg.headers = {
+        "List-Unsubscribe": `<${unsubscribeLink}>`,
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+      };
+    }
 
     // If SendGrid Dynamic Templates are configured, use them instead
     const templateId = getTemplateId(type);
@@ -625,6 +644,8 @@ async function sendEmailNotification(email, { userId, title, body, data, type })
         appUrl: config.appUrl,
         deepLink: buildDeepLink(data),
         year: new Date().getFullYear(),
+        // The footer's unsubscribe link: each template must show it where present (#41)
+        ...(unsubscribeLink && { unsubscribeUrl: unsubscribeLink }),
         ...flattenData(data),
       };
       // When using templates, don't set html/text (template handles it)
@@ -736,10 +757,15 @@ function flattenData(data) {
 // ═══════════════════════════════════════════
 
 /**
- * Build inline HTML email for a given notification type.
- * Falls back to generic template for unknown types.
+ * Build inline HTML email for a given notification type, with an unsubscribe link in its footer
+ * when given `unsubscribeUrl`. Falls back to generic template for unknown types.
  */
-function buildEmailHtml(type, { title, body, data }) {
+function buildEmailHtml(type, { title, body, data, unsubscribeUrl }) {
+  return emailWrapper(buildEmailContent(type, { title, body, data }), { unsubscribeUrl });
+}
+
+/** The content of a notification type's inline HTML email, for emailWrapper. */
+function buildEmailContent(type, { title, body, data }) {
   const deepLink = buildDeepLink(data);
 
   switch (type) {
@@ -760,9 +786,9 @@ function buildEmailHtml(type, { title, body, data }) {
 }
 
 /**
- * Base email wrapper — CinCin branded dark theme.
+ * Base email wrapper — CinCin branded dark theme. The footer links to `unsubscribeUrl` when given.
  */
-function emailWrapper(content) {
+function emailWrapper(content, { unsubscribeUrl } = {}) {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -841,6 +867,8 @@ function emailWrapper(content) {
                 <a href="${appLink("settings")}" style="color:#22D3EE;">Manage preferences</a>
                 &nbsp;·&nbsp;
                 <a href="${appLink("home")}" style="color:#22D3EE;">Open CinCin</a>
+                ${unsubscribeUrl ? `&nbsp;·&nbsp;
+                <a href="${unsubscribeUrl}" style="color:#22D3EE;">Unsubscribe</a>` : ""}
               </p>
               <p style="font-size:11px;color:#525252;margin:12px 0 0;">
                 &copy; ${new Date().getFullYear()} CinCin Pty Ltd · Melbourne, Australia
@@ -865,7 +893,7 @@ function buildWrappedEmail({ title, body, data, deepLink }) {
   const biggestMiss = data?.biggestMiss || "—";
   const period = data?.period || "This Month";
 
-  return emailWrapper(`
+  return `
     <!-- Period badge -->
     <p style="font-size:11px;color:#22D3EE;text-transform:uppercase;letter-spacing:2px;font-weight:700;margin:0 0 8px;text-align:center;">
       Palate Wrapped · ${period}
@@ -923,7 +951,7 @@ function buildWrappedEmail({ title, body, data, deepLink }) {
         </td>
       </tr>
     </table>
-  `);
+  `;
 }
 
 /**
@@ -935,7 +963,7 @@ function buildQuarterlySummaryEmail({ title, body, data, deepLink }) {
   const bottlesScanned = data?.bottlesScanned || "—";
   const newFlavours = data?.newFlavours || "—";
 
-  return emailWrapper(`
+  return `
     <p style="font-size:11px;color:#22D3EE;text-transform:uppercase;letter-spacing:2px;font-weight:700;margin:0 0 8px;text-align:center;">
       Quarterly Summary · ${quarter}
     </p>
@@ -973,7 +1001,7 @@ function buildQuarterlySummaryEmail({ title, body, data, deepLink }) {
         </td>
       </tr>
     </table>
-  `);
+  `;
 }
 
 /**
@@ -984,7 +1012,7 @@ function buildSeasonEndEmail({ title, body, data, deepLink }) {
   const champion = data?.champion || "—";
   const championScore = data?.championScore || "—";
 
-  return emailWrapper(`
+  return `
     <p style="font-size:11px;color:#22D3EE;text-transform:uppercase;letter-spacing:2px;font-weight:700;margin:0 0 8px;text-align:center;">
       Season Complete
     </p>
@@ -1015,14 +1043,14 @@ function buildSeasonEndEmail({ title, body, data, deepLink }) {
         </td>
       </tr>
     </table>
-  `);
+  `;
 }
 
 /**
  * Payment Failed email — urgent billing alert.
  */
 function buildPaymentFailedEmail({ title, body, data, deepLink }) {
-  return emailWrapper(`
+  return `
     <div style="text-align:center;margin-bottom:16px;">
       <span style="display:inline-block;width:48px;height:48px;border-radius:50%;background-color:rgba(248,113,113,0.15);line-height:48px;font-size:24px;">⚠️</span>
     </div>
@@ -1044,14 +1072,14 @@ function buildPaymentFailedEmail({ title, body, data, deepLink }) {
         </td>
       </tr>
     </table>
-  `);
+  `;
 }
 
 /**
  * Club Membership Reduced email.
  */
 function buildMembershipReducedEmail({ title, body, data, deepLink }) {
-  return emailWrapper(`
+  return `
     <h1 style="font-size:22px;font-weight:900;color:#FFFFFF;margin:0 0 12px;text-align:center;">
       ${title}
     </h1>
@@ -1069,14 +1097,14 @@ function buildMembershipReducedEmail({ title, body, data, deepLink }) {
         </td>
       </tr>
     </table>
-  `);
+  `;
 }
 
 /**
  * Generic notification email.
  */
 function buildGenericEmail({ title, body, deepLink }) {
-  return emailWrapper(`
+  return `
     <h1 style="font-size:22px;font-weight:900;color:#FFFFFF;margin:0 0 16px;">
       ${title}
     </h1>
@@ -1091,7 +1119,7 @@ function buildGenericEmail({ title, body, deepLink }) {
         </td>
       </tr>
     </table>
-  `);
+  `;
 }
 
 // ═══════════════════════════════════════════

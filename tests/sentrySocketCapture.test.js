@@ -195,6 +195,7 @@ test("a fault that keeps the game from ending is reported once, tagged with why 
 });
 
 test("a fault that keeps the game from ending when the last player opts out is reported, naming that player", async () => {
+  prisma.game.findUnique.mockResolvedValueOnce({ id: "game-1", status: "IN_PROGRESS" }); // the opt-out's check
   prisma.gamePlayer.findFirst.mockResolvedValue({ id: "player-1", status: "ACTIVE", totalScore: 4 });
   prisma.gamePlayer.count.mockResolvedValue(0);
   prisma.guestPlayer.count.mockResolvedValue(0);
@@ -312,7 +313,7 @@ test("a fault reading the game as its room is told it ended sends no socket the 
   const ack = await emit("game:end", { gameId: "game-1" });
 
   expect(ack).toEqual({ success: true, ended: true });
-  expect(ends).toEqual([{ gameId: "game-1", reason: "HOST_ENDED", results: null }]);
+  expect(ends).toEqual([{ gameId: "game-1", reason: "HOST_ENDED", status: "COMPLETED", results: null }]);
   const events = await sentry.events();
   expect(events).toHaveLength(1);
   expect(events[0]).toMatchObject({
@@ -338,7 +339,7 @@ test("a fault reading the game the host's end committed tells the host and the r
   const ack = await emit("game:end", { gameId: "game-1" });
 
   expect(ack).toEqual({ success: true, ended: true });
-  expect(ends).toEqual([{ gameId: "game-1", reason: "HOST_ENDED", results: null }]);
+  expect(ends).toEqual([{ gameId: "game-1", reason: "HOST_ENDED", status: "COMPLETED", results: null }]);
   const events = await sentry.events();
   expect(events).toHaveLength(1);
   expect(events[0]).toMatchObject({

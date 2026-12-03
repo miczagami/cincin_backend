@@ -132,6 +132,17 @@ model PasswordReset {
   @@map("password_resets")
 }
 
+// A sign-up token that has been used (backend#46): each finishes one sign-up, once. Only its ID is
+// kept, until it would have expired anyway; it holds nothing about the player.
+model UsedSignUpToken {
+  jti       String   @id
+  expiresAt DateTime
+  usedAt    DateTime @default(now())
+
+  @@index([expiresAt])
+  @@map("used_signup_tokens")
+}
+
 // What a player agreed to or declined, and when: the proof for the Spam Act and the Privacy Act.
 // Append-only — rows are never updated, and deleted only with the account.
 model ConsentRecord {

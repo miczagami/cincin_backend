@@ -432,9 +432,14 @@ async function handleHostEnd(socket, gameId) {
     throw new AppError("Only the host can end the game", 403);
   }
   // As over REST, a game that has ended (or expired, or was cancelled) can't be ended again. Over
-  // sockets the host can also end a game still in its lobby.
+  // sockets the host can also end a game still in its lobby, which cancels it (#48)
   if (game.status !== "IN_PROGRESS" && game.status !== "LOBBY") {
     throw new AppError("Game is not in progress", 400);
+  }
+  if (game.status === "LOBBY") {
+    await require("../services/gameService").cancelLobby(gameId);
+    await announceEnded(gameId, "HOST_ENDED", { cancelled: true });
+    return { ended: true };
   }
 
   if (!(await endGame(gameId, "HOST_ENDED", { userId: socket.userId, answered: true }))) {
@@ -620,26 +625,29 @@ async function endGame(gameId, reason, { userId, answered = false } = {}) {
 }
 
 /**
- * Tell the game's room it has ended, by `reason`: game:ended { gameId, reason, results }. Only the
- * end that ended the game calls this, over REST or a socket, so the room is told once. The results
- * go only to the game's players and host, as GET /results shows them only to those: a socket in the
- * room whose user is neither (no longer in the game) is told with results null. `userId`: the user
- * whose action ended the game, named in the report of a fault. `unread`: the end could not read the
- * game it ended (and reported that), so the room is told with no results, and they are not read.
+ * Tell the game's room it has ended, by `reason`: game:ended { gameId, reason, status, results },
+ * `status` the game's: COMPLETED, or CANCELLED for a lobby its host ended (`cancelled`), which has
+ * no results. Only the end that ended the game calls this, over REST or a socket, so the room is
+ * told once. The results go only to the game's players and host, as GET /results shows them only to
+ * those: a socket in the room whose user is neither (no longer in the game) is told with results
+ * null. `userId`: the user whose action ended the game, named in the report of a fault. `unread`:
+ * the end could not read the game it ended (and reported that), so the room is told with no
+ * results, and they are not read.
  */
-async function announceEnded(gameId, reason, { userId, unread = false } = {}) {
+async function announceEnded(gameId, reason, { userId, unread = false, cancelled = false } = {}) {
   gamesToldEndFailed.delete(gameId);
   if (!io) return;
   const gameService = require("../services/gameService");
+  const status = cancelled ? "CANCELLED" : "COMPLETED";
   // The results are part of the news, not the news: a fault reading them, or who is in the game,
   // still tells the room, with no results to anyone, and is reported
-  const room = unread ? null : await gameService.getRoomResults(gameId).catch((err) => {
+  const room = unread || cancelled ? null : await gameService.getRoomResults(gameId).catch((err) => {
     console.error(`[WS] results of ended game ${gameId} not read: ${err.message}`);
     reportError(err, { userId, tags: { game_end: reason } });
     return null;
   });
   for (const socket of await io.in(`game:${gameId}`).fetchSockets()) {
-    socket.emit("game:ended", { gameId, reason, results: room?.isInGame(socket.data.userId) ? room.results : null });
+    socket.emit("game:ended", { gameId, reason, status, results: room?.isInGame(socket.data.userId) ? room.results : null });
   }
   gameRooms.delete(gameId);
 }

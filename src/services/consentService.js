@@ -22,6 +22,7 @@ const SOURCES = {
   ageCheck: "age_check", // the age check's consent screen
   onboarding: "onboarding", // the notifications screen in onboarding
   settings: "settings", // Settings
+  unsubscribeLink: "unsubscribe_link", // the unsubscribe link in an email (#41)
 };
 // The sources a signed-in player may name when giving consents (POST /api/consents)
 const GIVEN_SOURCES = [SOURCES.consentStep, SOURCES.ageCheck];
@@ -75,10 +76,12 @@ function giveConsents(userId, consents, { source = SOURCES.consentStep, ...conte
 
 /**
  * Create an account (`data`, answering `select`) together with the consents its sign-up sent: the
- * account and the proof of what it agreed to exist together, or not at all.
+ * account and the proof of what it agreed to exist together, or not at all. `first(tx)`, if given,
+ * runs in the same transaction before the account is created, and is undone with it.
  */
-function createWithConsents({ data, select }, consents, context) {
+function createWithConsents({ data, select }, consents, context, { first } = {}) {
   return prisma.$transaction(async (tx) => {
+    if (first) await first(tx);
     const created = await tx.user.create({ data, select });
     await recordSignUpConsents(tx, created.id, consents, context);
     return created;

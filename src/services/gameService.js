@@ -271,9 +271,27 @@ async function startGame(gameId, hostId) {
 }
 
 /**
- * Why a game in `status` can't be joined, started or have guests added or removed: only a game in
- * its lobby can. A lobby is cancelled only once it has expired (cronScheduler.cancelExpiredLobbies);
- * any other game has started, ended with it.
+ * Cancel the lobby its host ends (over a socket): nobody played it, so, as a lobby the sweep cancels
+ * (cronScheduler.cancelExpiredLobbies), it gets no results, scores or palate stats, which count
+ * completed games. Its end reason says the host ended it. Only a game still in its lobby is
+ * cancelled, as startGame starts only one: when the sweep has cancelled it, or the host has started
+ * it, since it was read, nothing is written, and the end is refused as joining it would be.
+ */
+async function cancelLobby(gameId) {
+  const { count } = await prisma.game.updateMany({
+    where: { id: gameId, status: "LOBBY" },
+    data: { status: "CANCELLED", endedAt: new Date(), endReason: "HOST_ENDED" },
+  });
+  if (!count) {
+    throw notInLobby((await prisma.game.findUnique({ where: { id: gameId }, select: { status: true } })).status);
+  }
+}
+
+/**
+ * Why a game in `status` can't be joined, started, cancelled or have guests added or removed: only a
+ * game in its lobby can. A cancelled lobby is answered as an expired one, whether the sweep cancelled
+ * it once it expired (cronScheduler.cancelExpiredLobbies) or its host ended it (cancelLobby); any
+ * other game has started, ended with it.
  */
 function notInLobby(status) {
   if (status === "CANCELLED") return lobbyExpired();
@@ -810,6 +828,12 @@ Does the guess match any note? Consider:
  * their own way, and answers the player without allOut.
  */
 async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null } = {}) {
+  // Only a game being played has a score to lock: opting everyone out of a lobby, or of a game that
+  // has ended (one cancelled or expired, #48), would complete it, and it would count as played
+  const game = await prisma.game.findUnique({ where: { id: gameId }, select: { status: true } });
+  if (!game) throw new AppError("Game not found", 404);
+  if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
+
   let player;
 
   if (isGuest && guestPlayerId) {
@@ -1777,6 +1801,7 @@ module.exports = {
   addGuestPlayer,
   removeGuestPlayer,
   startGame,
+  cancelLobby,
   getGameState,
   submitGuess,
   optOut,

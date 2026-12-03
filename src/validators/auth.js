@@ -85,6 +85,17 @@ const socialLoginChecks = withConsents([
     .isLength({ min: 1, max: 50 }),
 ]);
 
+// Finishing an Apple sign-up from the agreement step (backend#46)
+const socialSignUpCompleteChecks = withConsents([
+  body("signupToken")
+    .isString().withMessage("Sign-up token required")
+    .notEmpty().withMessage("Sign-up token required"),
+  body("displayName")
+    .optional()
+    .trim()
+    .isLength({ min: 1, max: 50 }),
+]);
+
 const updateProfileRules = [
   body("displayName")
     .optional()
@@ -135,6 +146,7 @@ module.exports = {
   signUpChecks,
   loginRules,
   socialLoginChecks,
+  socialSignUpCompleteChecks,
   updateProfileRules,
   passwordResetRequestRules,
   passwordResetRules,

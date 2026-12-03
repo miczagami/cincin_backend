@@ -154,7 +154,7 @@ Real-time multiplayer and Cellar Club system for the CinCin AI tasting game.
 | `game:start` | Client → Server | Host starts game |
 | `game:guess` | Client → Server | Submit guess (multi-device) |
 | `game:opt-out` | Client → Server | Opt out (multi-device) |
-| `game:end` | Client → Server | Host ends game |
+| `game:end` | Client → Server | Host ends game (a game still in its lobby is cancelled) |
 | `game:ping` | Client → Server | Heartbeat |
 | `game:player-joined` | Server → Room | Player joined lobby |
 | `game:player-left` | Server → Room | Player left |
@@ -164,7 +164,7 @@ Real-time multiplayer and Cellar Club system for the CinCin AI tasting game.
 | `game:round-reveal` | Server → Room | Round results (no attribution) |
 | `game:my-round-result` | Server → Player | Private result for this player |
 | `game:player-opted-out` | Server → Room | Player opted out |
-| `game:ended` | Server → Room | Game ended with results |
+| `game:ended` | Server → Room | Game ended: `{ gameId, reason, status, results }`; `status` CANCELLED (no results) for a lobby its host ended, else COMPLETED |
 | `game:player-disconnected` | Server → Room | Player disconnected |
 | `game:player-reconnected` | Server → Room | Player reconnected |
 | `game:player-frozen` | Server → Room | Player didn't reconnect in time |

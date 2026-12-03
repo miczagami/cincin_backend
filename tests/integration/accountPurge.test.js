@@ -253,6 +253,7 @@ test("an account past the grace period keeps no consent, notification settings, 
     subscriptionTier: "FREE",
     subscriptionStatus: null,
   });
+});
 
 test("an account past the grace period keeps the proof of what it consented to, but not where from", async () => {
   const player = await createUser();

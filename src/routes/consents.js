@@ -10,7 +10,7 @@ const { body } = require("express-validator");
 const router = express.Router();
 const config = require("../config");
 const { requireAuthBeforeConsent } = require("../middleware/auth");
-const { validate, consentsRules, requireCurrentDocumentVersions } = require("../validators/auth");
+const { withConsents } = require("../validators/auth");
 const { GIVEN_SOURCES, giveConsents, requestContext } = require("../services/consentService");
 
 // GET /api/consents/current — the version of each document and wording to show (no auth: the
@@ -20,12 +20,11 @@ router.get("/current", (req, res) => {
 });
 
 // POST /api/consents — { consents: [{ type, version, granted, wording?, region? }], source? }
-const giveConsentsRules = [
+const giveConsentsChecks = withConsents([
   body("consents").isArray({ min: 1 }).withMessage("Consents required"),
   body("source").optional().isIn(GIVEN_SOURCES).withMessage(`Source must be one of ${GIVEN_SOURCES.join(", ")}`),
-  ...consentsRules,
-];
-router.post("/", requireAuthBeforeConsent, giveConsentsRules, validate, requireCurrentDocumentVersions, async (req, res, next) => {
+]);
+router.post("/", requireAuthBeforeConsent, giveConsentsChecks, async (req, res, next) => {
   try {
     await giveConsents(req.user.id, req.body.consents, { ...requestContext(req), source: req.body.source });
     res.json({ recorded: req.body.consents.length });

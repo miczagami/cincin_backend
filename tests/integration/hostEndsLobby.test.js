@@ -4,8 +4,10 @@
  * stats, standings, awards or Palate Wrapped. Over the API, ending a lobby is refused.
  */
 const {
-  startServer, client, createUser, connectSocket, emitAck, nextEvent, prisma,
+  startServer, client, createUser, connectSocket, emitAck, nextEvent, record, holdWrites, faultedWriteStarted,
+  writeWaitingForRow, clearWriteFault, prisma,
 } = require("./helpers");
+const { cancelExpiredLobbies } = require("../../src/jobs/cronScheduler");
 
 const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz";
 
@@ -116,4 +118,119 @@ test("a game in progress its host ends over a socket is completed, with palate s
   expect(await statusOf(game)).toBe("COMPLETED");
   expect(await prisma.palateSnapshot.count({ where: { gameId: game.gameId } })).toBe(1);
   expect((await api.get("/palate/progress", { token: game.token })).body.gamesPlayed).toBe(1);
+});
+
+/**
+ * A host's end and the lobby sweep, or the host's start, racing for the same lobby: whichever moves
+ * it out of the lobby first decides how it ends, and the other is refused or leaves it.
+ */
+describe("racing", () => {
+  /**
+   * A lobby past its lobbyExpiresAt, so the sweep cancels it, as lobby() makes it, with the host's
+   * socket not in its room (the sweep leaves a lobby with players in its room).
+   */
+  async function expiredLobby() {
+    const game = await lobby();
+    await prisma.game.update({ where: { id: game.gameId }, data: { lobbyExpiresAt: new Date(Date.now() - 60 * 1000) } });
+    return game;
+  }
+
+  /** How the game ended: its status, end reason and end time. */
+  const endOf = ({ gameId }) => prisma.game.findUnique({ where: { id: gameId }, select: { status: true, endReason: true, endedAt: true } });
+
+  // The host's end has locked the lobby, but not yet committed, when the sweep comes to cancel it
+  test("a lobby its host is ending when the sweep cancels lobbies keeps the host's end", async () => {
+    const game = await expiredLobby();
+    const release = await holdWrites({
+      op: "UPDATE", table: "games", where: `NEW.id = '${game.gameId}' AND NEW.status = 'CANCELLED'`,
+    });
+    const sweptAt = new Date(Date.now() + 1000);
+    let ending;
+    let sweep;
+    try {
+      ending = endOverSocket(game);
+      await faultedWriteStarted();
+      sweep = cancelExpiredLobbies({ now: sweptAt });
+      await writeWaitingForRow();
+    } finally {
+      await release();
+      await clearWriteFault();
+    }
+
+    await sweep;
+    expect(await ending).toEqual({ success: true, ended: true });
+    const ended = await endOf(game);
+    expect(ended).toMatchObject({ status: "CANCELLED", endReason: "HOST_ENDED" });
+    expect(ended.endedAt).not.toEqual(sweptAt);
+  });
+
+  // The sweep has found the lobby expired, and the host ends it before the sweep cancels it
+  test("a lobby its host ends after the sweep found it expired keeps the host's end", async () => {
+    const game = await expiredLobby();
+    const sweptAt = new Date(Date.now() + 1000);
+    const updateMany = prisma.game.updateMany.bind(prisma.game);
+    let ending;
+    const cancel = jest.spyOn(prisma.game, "updateMany").mockImplementationOnce(async (args) => {
+      ending = await endOverSocket(game);
+      return updateMany(args);
+    });
+    try {
+      await cancelExpiredLobbies({ now: sweptAt });
+    } finally {
+      cancel.mockRestore();
+    }
+
+    expect(ending).toEqual({ success: true, ended: true });
+    const ended = await endOf(game);
+    expect(ended).toMatchObject({ status: "CANCELLED", endReason: "HOST_ENDED" });
+    expect(ended.endedAt).not.toEqual(sweptAt);
+  });
+
+  // The host's end has found the game in its lobby, and the sweep cancels it before the end writes it
+  test("a lobby the sweep cancels while its host is ending it keeps the sweep's cancel, and the end is refused", async () => {
+    const game = await expiredLobby();
+    const updateMany = prisma.game.updateMany.bind(prisma.game);
+    const cancel = jest.spyOn(prisma.game, "updateMany").mockImplementationOnce(async (args) => {
+      await cancelExpiredLobbies({ now: new Date() });
+      return updateMany(args);
+    });
+    let ending;
+    try {
+      ending = await game.host.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
+    } finally {
+      cancel.mockRestore();
+    }
+
+    // As starting it would be (idleGames.test.js)
+    expect(ending).toEqual({ success: false, error: "This game lobby has expired." });
+    expect(await endOf(game)).toMatchObject({ status: "CANCELLED", endReason: null });
+  });
+
+  // The host's start has locked the lobby, but not yet committed, when the host's end comes
+  test("a lobby its host is starting when the host ends it is started, and the end is refused", async () => {
+    const game = await lobby();
+    await emitAck(game.host, "game:join", { gameId: game.gameId });
+    const told = record(game.host, "game:ended");
+    const release = await holdWrites({
+      op: "UPDATE", table: "games", where: `NEW.id = '${game.gameId}' AND NEW.status = 'IN_PROGRESS'`,
+    });
+    let starting;
+    let ending;
+    try {
+      starting = api.post(`/games/${game.gameId}/start`, undefined, { token: game.token });
+      await faultedWriteStarted();
+      ending = game.host.timeout(10000).emitWithAck("game:end", { gameId: game.gameId });
+      await writeWaitingForRow();
+    } finally {
+      await release();
+      await clearWriteFault();
+    }
+
+    expect((await starting).status).toBe(200);
+    expect(await ending).toEqual({ success: false, error: "This game has already started." });
+    expect(await statusOf(game)).toBe("IN_PROGRESS");
+    await game.host.timeout(10000).emitWithAck("game:ping", { gameId: game.gameId }); // anything sent to it before has arrived
+    expect(told).toEqual([]);
+    await endOverSocket(game);
+  });
 });

@@ -605,10 +605,11 @@ async function sendEmailNotification(email, { userId, title, body, data, type })
           enable: config.env === "test",
         },
       },
-      // Tracking
+      // No tracking (#41): click tracking would rewrite every link through SendGrid, and open
+      // tracking adds a pixel that reports when the player reads the email
       trackingSettings: {
-        clickTracking: { enable: true },
-        openTracking: { enable: true },
+        clickTracking: { enable: false },
+        openTracking: { enable: false },
       },
       // Categories for SendGrid analytics
       categories: ["notification", type],

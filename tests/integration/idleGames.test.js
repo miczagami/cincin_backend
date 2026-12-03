@@ -408,4 +408,38 @@ describe("expired lobbies", () => {
     expect([joined.status, joined.body.error]).toEqual([400, "This game lobby has expired."]);
     expect([started.status, started.body.error]).toEqual([400, "This game lobby has expired."]);
   });
+
+  test("a cancelled lobby shows as cancelled in its players' history, and counts as no game played", async () => {
+    const game = await lobby();
+    const now = new Date(game.lobbyExpiresAt.getTime() + 1000);
+
+    await cancelExpiredLobbies({ now });
+
+    const history = await api.get("/games/history", { token: game.token });
+    expect(history.body.map(({ gameId, status }) => ({ gameId, status }))).toEqual([{ gameId: game.gameId, status: "CANCELLED" }]);
+    expect((await api.get("/palate/progress", { token: game.token })).body.gamesPlayed).toBe(0);
+    const wrapped = await api.post("/palate/wrapped", { month: now.getMonth(), year: now.getFullYear() }, { token: game.token });
+    expect([wrapped.status, wrapped.body.error]).toEqual([400, "No games played in this period."]);
+  });
+
+  test("a cancelled club lobby adds nothing to its club's season standings or awards", async () => {
+    const game = await lobby();
+    const club = (await api.post("/clubs", { name: `Lobby Club ${Date.now()}`, seasonType: "ROLLING" }, { token: game.token })).body;
+    // Approved for the club's season, with points on the board, so only its status keeps it out
+    await prisma.game.update({
+      where: { id: game.gameId },
+      data: { cellarClubId: club.id, clubApprovalStatus: "APPROVED", lobbyExpiresAt: new Date(Date.now() - 1000) },
+    });
+    await prisma.gamePlayer.updateMany({ where: { gameId: game.gameId }, data: { totalScore: 40 } });
+
+    // Now, so it ends within the season: after the season starts, and before it is ended below
+    await cancelExpiredLobbies({ now: new Date() });
+
+    expect(await statusOf(game)).toBe("CANCELLED");
+    expect((await api.get(`/clubs/${club.id}/leaderboard`, { token: game.token })).body.leaderboard).toEqual([]);
+    const seasonId = (await api.get(`/clubs/${club.id}`, { token: game.token })).body.activeSeason.id;
+    const ended = await api.post(`/clubs/${club.id}/seasons/${seasonId}/end`, undefined, { token: game.token });
+    expect(ended.status).toBe(200);
+    expect(ended.body.awards).toEqual({});
+  });
 });

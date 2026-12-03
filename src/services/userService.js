@@ -12,7 +12,7 @@ const prisma = require("../config/database");
 const { AppError } = require("../utils/helpers");
 const subscriptionService = require("./subscriptionService");
 const { leaveEveryClub } = require("./cellarClubService");
-const { erasureDeadline, graceEndedFor } = require("./accountPurgeService");
+const { erasureDeadline, graceEndedAt } = require("./accountPurgeService");
 const { SOURCES, marketingConsents, recordConsents } = require("./consentService");
 
 // ═══════════════════════════════════════════
@@ -403,7 +403,7 @@ async function restoreDeletedAccount(who) {
   // Only within the grace period, checked in the same write: past it, the purge may be erasing the
   // account at this moment
   const { count } = await prisma.user.updateMany({
-    where: { id: user.id, purgedAt: null, deletedAt: { gt: graceEndedFor() } },
+    where: { id: user.id, purgedAt: null, deletedAt: { gt: graceEndedAt() } },
     data: { deletedAt: null },
   });
   if (count === 0) {

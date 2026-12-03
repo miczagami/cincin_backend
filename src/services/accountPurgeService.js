@@ -130,7 +130,62 @@ async function eraseLocalData(userId) {
       },
     });
     await deidentifyEndedSeasons(tx, userId);
+    await deidentifyClubActivity(tx, userId);
   });
+}
+
+/**
+ * A club's activity feed records names as they were, for every member to read, so the player's
+ * name is replaced there with the placeholder. Each kind of entry records whose name it holds
+ * differently.
+ */
+async function deidentifyClubActivity(tx, userId) {
+  const entries = await tx.clubActivity.findMany({
+    where: {
+      OR: [
+        // What the player did, naming them as its actor. (Where an admin is the actor, the name
+        // recorded is someone else's, so the actor alone doesn't say whose name it is.)
+        { actorId: userId, type: { in: ["MEMBER_JOINED", "MEMBER_LEFT", "GAME_SUBMITTED"] } },
+        // What was done to the player
+        { type: "MEMBER_REMOVED", data: { path: ["targetUserId"], equals: userId } },
+        // The player's moves on the leaderboard
+        { type: "LEADERBOARD_CHANGE", data: { path: ["userId"], equals: userId } },
+      ],
+    },
+    select: { id: true, data: true },
+  });
+  await showPlaceholder(tx, entries, "displayName");
+
+  // An approval names the game's host, recording the game but not who hosted it
+  const hosted = await tx.game.findMany({ where: { hostId: userId, cellarClubId: { not: null } }, select: { id: true } });
+  if (hosted.length > 0) {
+    const approvals = await tx.clubActivity.findMany({
+      where: { type: "GAME_APPROVED", OR: hosted.map(({ id }) => ({ data: { path: ["gameId"], equals: id } })) },
+      select: { id: true, data: true },
+    });
+    await showPlaceholder(tx, approvals, "hostName");
+  }
+
+  // A season's end names its winner, recording the season but not who won. The season's final
+  // standings (which keep each player's ID) say: the winner is first, as endSeason recorded them.
+  const won = (await seasonsInStandingsOf(tx, userId)).filter(({ finalStandings }) => finalStandings[0]?.userId === userId);
+  if (won.length > 0) {
+    const ends = await tx.clubActivity.findMany({
+      where: { type: "SEASON_ENDED", OR: won.map(({ id }) => ({ data: { path: ["seasonId"], equals: id } })) },
+      select: { id: true, data: true },
+    });
+    await showPlaceholder(tx, ends, "winner");
+  }
+}
+
+/** Put the placeholder in each activity entry's `field`, where it holds the player's name. */
+async function showPlaceholder(tx, entries, field) {
+  for (const entry of entries) {
+    await tx.clubActivity.update({
+      where: { id: entry.id },
+      data: { data: { ...entry.data, [field]: PLACEHOLDER_NAME } },
+    });
+  }
 }
 
 /**
@@ -138,11 +193,7 @@ async function eraseLocalData(userId) {
  * player's name is replaced there with the placeholder too.
  */
 async function deidentifyEndedSeasons(tx, userId) {
-  const seasons = await tx.season.findMany({
-    where: { finalStandings: { array_contains: [{ userId }] } },
-    select: { id: true, finalStandings: true, awards: true },
-  });
-  for (const season of seasons) {
+  for (const season of await seasonsInStandingsOf(tx, userId)) {
     await tx.season.update({
       where: { id: season.id },
       data: {
@@ -151,6 +202,14 @@ async function deidentifyEndedSeasons(tx, userId) {
       },
     });
   }
+}
+
+/** The ended seasons whose final standings include the player. */
+function seasonsInStandingsOf(tx, userId) {
+  return tx.season.findMany({
+    where: { finalStandings: { array_contains: [{ userId }] } },
+    select: { id: true, finalStandings: true, awards: true },
+  });
 }
 
 /** `value` with every entry about `userId` (an object with that userId) showing the placeholder. */

@@ -271,6 +271,131 @@ test("a club's ended season still shows its standings and awards, the deleted pl
   expect(JSON.stringify(ended)).not.toMatch(/Jane Doe|jane\.png/);
 });
 
+/**
+ * Jane Doe's season in a club Sam Lee runs, played through the API: she joins, hosts a game with
+ * Sam, submits it, Sam approves it and ends the season (Jane winning), then removes her. Then she
+ * deletes her account. What the club recorded about her, and what Sam was told, names her.
+ */
+async function janesSeason() {
+  const admin = await createUser({ name: "Sam Lee" });
+  const adminToken = await api.login(admin.email);
+  const player = await createUser({ name: "Jane Doe" });
+  const token = await api.login(player.email);
+  const { body: club } = await api.post("/clubs", { name: "Friday Pours", seasonType: "ROLLING" }, { token: adminToken });
+  expect((await api.post("/clubs/join", { inviteCode: club.inviteCode }, { token })).status).toBe(200);
+  const game = await playedGame([player, admin]);
+  await prisma.game.update({ where: { id: game.id }, data: { endedAt: new Date() } });
+  expect((await api.post(`/clubs/${club.id}/games/${game.id}/tag`, undefined, { token })).status).toBe(200);
+  expect((await api.post(`/clubs/${club.id}/games/${game.id}/approve`, undefined, { token: adminToken })).status).toBe(200);
+  const { body: detail } = await api.get(`/clubs/${club.id}`, { token: adminToken });
+  expect((await api.post(`/clubs/${club.id}/seasons/${detail.activeSeason.id}/end`, undefined, { token: adminToken })).status).toBe(200);
+  expect((await api.delete(`/clubs/${club.id}/members/${player.id}`, { token: adminToken })).status).toBe(200);
+  await deleteAccountOf(player, { daysAgo: 31 });
+  return { player, admin, adminToken, club };
+}
+
+/** The club's activity feed as its admin sees it: the entry of each type, in order. */
+async function activityFeed(clubId, adminToken) {
+  const res = await api.get(`/clubs/${clubId}/activity?limit=50`, { token: adminToken });
+  expect(res.status).toBe(200);
+  return res.body.activities;
+}
+const activityOf = (feed, type) => feed.filter((activity) => activity.type === type).map((activity) => activity.data);
+
+test("the club activity feed shows the deleted player joining under a neutral placeholder", async () => {
+  const { club, adminToken } = await janesSeason();
+
+  await purgeDeletedAccounts();
+
+  expect(activityOf(await activityFeed(club.id, adminToken), "MEMBER_JOINED")).toEqual([{ displayName: "Deleted player" }]);
+});
+
+test("the club activity feed shows the game the deleted player submitted under a neutral placeholder", async () => {
+  const { club, adminToken } = await janesSeason();
+
+  await purgeDeletedAccounts();
+
+  expect(activityOf(await activityFeed(club.id, adminToken), "GAME_SUBMITTED")).toEqual([
+    expect.objectContaining({ displayName: "Deleted player" }),
+  ]);
+});
+
+test("the club activity feed shows the deleted player being removed under a neutral placeholder", async () => {
+  const { club, adminToken, player } = await janesSeason();
+
+  await purgeDeletedAccounts();
+
+  expect(activityOf(await activityFeed(club.id, adminToken), "MEMBER_REMOVED")).toEqual([
+    { displayName: "Deleted player", targetUserId: player.id },
+  ]);
+});
+
+test("the club activity feed shows the deleted player's leaderboard moves under a neutral placeholder", async () => {
+  const { club, adminToken, player, admin } = await janesSeason();
+
+  await purgeDeletedAccounts();
+
+  const moves = activityOf(await activityFeed(club.id, adminToken), "LEADERBOARD_CHANGE");
+  expect(moves.map(({ userId, displayName }) => ({ userId, displayName }))).toEqual(expect.arrayContaining([
+    { userId: player.id, displayName: "Deleted player" },
+    { userId: admin.id, displayName: "Sam Lee" },
+  ]));
+});
+
+test("the club activity feed shows the game the deleted player hosted being approved under a neutral placeholder", async () => {
+  const { club, adminToken } = await janesSeason();
+
+  await purgeDeletedAccounts();
+
+  expect(activityOf(await activityFeed(club.id, adminToken), "GAME_APPROVED")).toEqual([
+    expect.objectContaining({ hostName: "Deleted player" }),
+  ]);
+});
+
+test("the club activity feed shows the deleted player winning the season under a neutral placeholder", async () => {
+  const { club, adminToken } = await janesSeason();
+
+  await purgeDeletedAccounts();
+
+  expect(activityOf(await activityFeed(club.id, adminToken), "SEASON_ENDED")).toEqual([
+    expect.objectContaining({ winner: "Deleted player" }),
+  ]);
+});
+
+/** A club Sam Lee runs, with Jane Doe in it: { admin, adminToken, player, club }. */
+async function clubWithJane() {
+  const admin = await createUser({ name: "Sam Lee" });
+  const adminToken = await api.login(admin.email);
+  const player = await createUser({ name: "Jane Doe" });
+  const { body: club } = await api.post("/clubs", { name: "Friday Pours", seasonType: "ROLLING" }, { token: adminToken });
+  expect((await api.post("/clubs/join", { inviteCode: club.inviteCode }, { token: await api.login(player.email) })).status).toBe(200);
+  return { admin, adminToken, player, club };
+}
+
+test("the club activity feed shows the deleted player leaving under a neutral placeholder", async () => {
+  const { adminToken, player, club } = await clubWithJane();
+  expect((await api.post(`/clubs/${club.id}/leave`, undefined, { token: await api.login(player.email) })).status).toBe(200);
+  await deleteAccountOf(player, { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  expect(activityOf(await activityFeed(club.id, adminToken), "MEMBER_LEFT")).toEqual([{ displayName: "Deleted player" }]);
+});
+
+test("when the deleted player was the admin who removed someone, the feed keeps the removed player's name", async () => {
+  // Sam, who runs the club, removes Jane, then deletes his own account
+  const { admin: sam, adminToken, player: jane, club } = await clubWithJane();
+  expect((await api.delete(`/clubs/${club.id}/members/${jane.id}`, { token: adminToken })).status).toBe(200);
+  const member = await createUser({ name: "Alex Kim" });
+  expect((await api.post("/clubs/join", { inviteCode: club.inviteCode }, { token: await api.login(member.email) })).status).toBe(200);
+  await deleteAccountOf(sam, { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  const res = await api.get(`/clubs/${club.id}/activity`, { token: await api.login(member.email) });
+  expect(activityOf(res.body.activities, "MEMBER_REMOVED")).toEqual([{ displayName: "Jane Doe", targetUserId: jane.id }]);
+});
+
 /** A player who paid through Stripe once (their subscription long since ended). */
 async function formerSubscriber() {
   const player = await createUser({ name: "Jane Doe" });

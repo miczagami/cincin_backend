@@ -1,6 +1,5 @@
-const config = require("../config");
 const prisma = require("../config/database");
-const { documentsToAccept } = require("../services/consentService");
+const { documentsStillRequired } = require("../services/consentService");
 const { verifyToken } = require("../utils/tokens");
 
 const USER_FIELDS = {
@@ -108,10 +107,8 @@ async function requireAuth(req, res, next) {
  * route open to such a player for some requests only.
  */
 function requireDocumentsAccepted(req, res, next) {
-  if (config.consent.required) {
-    const required = documentsToAccept(req.user);
-    if (required.length) return res.status(409).json({ error: "consent_required", details: { required } });
-  }
+  const required = documentsStillRequired(req.user);
+  if (required.length) return res.status(409).json({ error: "consent_required", details: { required } });
   next();
 }
 

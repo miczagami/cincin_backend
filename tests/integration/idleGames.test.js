@@ -14,6 +14,7 @@ const { expireIdleGames, cancelExpiredLobbies } = require("../../src/jobs/cronSc
 
 const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz";
 const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
 
 let server;
 let api;
@@ -241,11 +242,14 @@ test("an expired club game adds nothing to its club's season standings or awards
  * one any more, and nothing else would ever move it out of the lobby.
  */
 describe("expired lobbies", () => {
-  // The lobbies these tests make, taken out of the sweep's way after each test. A sweep also finds
-  // lobbies other suites left, so the tests check their own lobbies, not how many the sweep cancelled.
+  // The lobbies these tests make, taken out of the sweep's way after each test (a pass-the-phone
+  // lobby made a day ago is made now). A sweep also finds lobbies other suites left, so the tests
+  // check their own lobbies, not how many the sweep cancelled.
   const made = [];
   afterEach(async () => {
-    await prisma.game.updateMany({ where: { id: { in: made.splice(0) }, status: "LOBBY" }, data: { lobbyExpiresAt: null } });
+    await prisma.game.updateMany({
+      where: { id: { in: made.splice(0) }, status: "LOBBY" }, data: { lobbyExpiresAt: null, createdAt: new Date() },
+    });
   });
 
   /**
@@ -269,7 +273,7 @@ describe("expired lobbies", () => {
       },
     });
     made.push(game.id);
-    return { gameId: game.id, token, lobbyExpiresAt: game.lobbyExpiresAt, gameCode: game.gameCode };
+    return { gameId: game.id, token, lobbyExpiresAt: game.lobbyExpiresAt, gameCode: game.gameCode, createdAt: game.createdAt };
   }
 
   /** The lobby sweep, run `after` ms after the lobby expired. */
@@ -304,19 +308,8 @@ describe("expired lobbies", () => {
     expect(await statusOf(game)).toBe("LOBBY");
   });
 
-  // Its players share one phone, so it never has a room to show it is still in use, and its host
-  // can start it however long after it expired
-  test("a pass-the-phone lobby is left in the lobby, however long ago it expired, and can still be started", async () => {
-    const game = await lobby({ multiplayerType: "PASS_THE_PHONE", lobbyExpiresAt: new Date(Date.now() - 60 * MINUTE) });
-
-    await sweepLobbiesAfter(game, 59 * MINUTE);
-
-    expect(await statusOf(game)).toBe("LOBBY");
-    expect((await api.post(`/games/${game.gameId}/start`, undefined, { token: game.token })).status).toBe(200);
-  });
-
-  test("a lobby with no expiry is left in the lobby", async () => {
-    const game = await lobby({ lobbyExpiresAt: null });
+  test("a lobby with no expiry is left in the lobby, however long ago it was made", async () => {
+    const game = await lobby({ lobbyExpiresAt: null, createdAt: new Date(Date.now() - 48 * HOUR) });
 
     await cancelExpiredLobbies({ now: new Date(Date.now() + 60 * MINUTE) });
 
@@ -476,5 +469,128 @@ describe("expired lobbies", () => {
 
     expect([started.status, started.body.error]).toEqual([400, "This game has already started."]);
     expect([joined.status, joined.body.error]).toEqual([400, "This game has already started."]);
+  });
+
+  /**
+   * A pass-the-phone lobby is cancelled once it has been in its lobby for 24 hours, counted from when
+   * it was made (owner decision on #36). Its players share one phone, so it never has a room to show
+   * it is still in use, and its host can start it after its lobbyExpiresAt: a break is not abandoning it.
+   */
+  describe("pass-the-phone lobbies", () => {
+    const DAY = 24 * HOUR;
+
+    /** A pass-the-phone lobby made `ago` ms ago (a day and a minute, unless given), as the API makes one. */
+    function passThePhoneLobby(ago = DAY + MINUTE) {
+      const createdAt = new Date(Date.now() - ago);
+      return lobby({
+        multiplayerType: "PASS_THE_PHONE",
+        createdAt,
+        lobbyExpiresAt: new Date(createdAt.getTime() + 10 * MINUTE),
+      });
+    }
+
+    /** The lobby sweep, run when the lobby has been in its lobby for `inLobbyFor` ms. */
+    const sweepWhenInLobbyFor = ({ createdAt }, inLobbyFor) => cancelExpiredLobbies({ now: new Date(createdAt.getTime() + inLobbyFor) });
+
+    test("a pass-the-phone lobby a second past 24 hours in its lobby is cancelled, and ends when the sweep runs", async () => {
+      const game = await passThePhoneLobby();
+      const now = new Date(game.createdAt.getTime() + DAY + 1000);
+
+      await cancelExpiredLobbies({ now });
+
+      expect(await statusOf(game)).toBe("CANCELLED");
+      expect(await prisma.game.findUnique({ where: { id: game.gameId }, select: { endedAt: true, endReason: true } }))
+        .toEqual({ endedAt: now, endReason: null });
+    });
+
+    // As a multi-device lobby is left exactly as it expires
+    test("a pass-the-phone lobby exactly 24 hours in its lobby is left in the lobby", async () => {
+      const game = await passThePhoneLobby();
+
+      await sweepWhenInLobbyFor(game, DAY);
+
+      expect(await statusOf(game)).toBe("LOBBY");
+    });
+
+    test("a pass-the-phone lobby a second short of 24 hours in its lobby is left in the lobby", async () => {
+      const game = await passThePhoneLobby();
+
+      await sweepWhenInLobbyFor(game, DAY - 1000);
+
+      expect(await statusOf(game)).toBe("LOBBY");
+    });
+
+    // Long past its lobbyExpiresAt, as a host back from a break finds it
+    test("a pass-the-phone lobby 23 hours in its lobby is left in the lobby, and can still be started", async () => {
+      const game = await passThePhoneLobby(23 * HOUR);
+
+      await sweepWhenInLobbyFor(game, 23 * HOUR);
+
+      expect(await statusOf(game)).toBe("LOBBY");
+      expect((await hostStart(game)).status).toBe(200);
+    });
+
+    // The host's start has locked the lobby, but not yet committed, when the sweep comes to cancel it
+    test("a pass-the-phone lobby its host is starting when the sweep cancels lobbies keeps the host's start", async () => {
+      const game = await passThePhoneLobby();
+      const release = await holdWrites({
+        op: "UPDATE", table: "games", where: `NEW.id = '${game.gameId}' AND NEW.status = 'IN_PROGRESS'`,
+      });
+      let starting;
+      let sweep;
+      try {
+        starting = hostStart(game);
+        await faultedWriteStarted();
+        sweep = sweepWhenInLobbyFor(game, DAY + 1000);
+        await writeWaitingForRow();
+      } finally {
+        await release();
+        await clearWriteFault();
+      }
+
+      await sweep;
+      expect((await starting).status).toBe(200);
+      expect(await statusOf(game)).toBe("IN_PROGRESS");
+    });
+
+    // The sweep has found the lobby a day old, and the host starts it before the sweep cancels it
+    test("a pass-the-phone lobby its host starts after the sweep found it a day old keeps the host's start", async () => {
+      const game = await passThePhoneLobby();
+      const updateMany = prisma.game.updateMany.bind(prisma.game);
+      let starting;
+      const cancel = jest.spyOn(prisma.game, "updateMany").mockImplementationOnce(async (args) => {
+        starting = await hostStart(game);
+        return updateMany(args);
+      });
+      try {
+        await sweepWhenInLobbyFor(game, DAY + 1000);
+      } finally {
+        cancel.mockRestore();
+      }
+
+      expect(starting.status).toBe(200);
+      expect(await statusOf(game)).toBe("IN_PROGRESS");
+    });
+
+    // The host's start has found the game in its lobby, and the sweep cancels it before the start
+    // writes it
+    test("a pass-the-phone lobby the sweep cancels while its host is starting it stays cancelled, and the start is refused", async () => {
+      const game = await passThePhoneLobby();
+      const release = await holdWrites({ op: "INSERT", table: "rounds", where: `NEW."gameId" = '${game.gameId}'` });
+      let starting;
+      try {
+        starting = hostStart(game);
+        await faultedWriteStarted();
+        await sweepWhenInLobbyFor(game, DAY + 1000);
+      } finally {
+        await release();
+        await clearWriteFault();
+      }
+
+      const started = await starting;
+      expect([started.status, started.body.error]).toEqual([400, "This game lobby has expired."]);
+      expect(await statusOf(game)).toBe("CANCELLED");
+      expect(await prisma.round.count({ where: { gameId: game.gameId } })).toBe(0);
+    });
   });
 });

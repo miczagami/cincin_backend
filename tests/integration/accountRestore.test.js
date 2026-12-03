@@ -134,6 +134,35 @@ test("a restored player isn't put back in the clubs they left on deleting it, bu
   expect((await api.post("/clubs/join", { inviteCode: club.inviteCode }, { token })).status).toBe(200);
 });
 
+test("a restored player doesn't get back the club she ran: it stays with the member it passed to, and she joins again as a member", async () => {
+  const player = await createUser();
+  const { body: club } = await api.post("/clubs", { name: "Her club", seasonType: "ROLLING" }, { token: await api.login(player.email) });
+  const sam = await createUser();
+  expect((await api.post("/clubs/join", { inviteCode: club.inviteCode }, { token: await api.login(sam.email) })).status).toBe(200);
+  await deleteAccountOf(player);
+
+  await restoreDeletedAccount(player.email);
+
+  const token = await api.login(player.email);
+  expect((await api.post("/clubs/join", { inviteCode: club.inviteCode }, { token })).status).toBe(200);
+  const { body: rejoined } = await api.get(`/clubs/${club.id}`, { token });
+  expect(rejoined.isAdmin).toBe(false);
+  expect(rejoined.adminId).toBe(sam.id);
+  expect(rejoined.members.find(({ userId }) => userId === player.id).role).toBe("MEMBER");
+});
+
+test("a restored player whose club was archived on deleting her account can't join it again", async () => {
+  const player = await createUser();
+  const { body: club } = await api.post("/clubs", { name: "Her club", seasonType: "ROLLING" }, { token: await api.login(player.email) });
+  await deleteAccountOf(player);
+
+  await restoreDeletedAccount(player.email);
+
+  const token = await api.login(player.email);
+  expect((await api.get("/clubs", { token })).body).toEqual([]);
+  expect((await api.post("/clubs/join", { inviteCode: club.inviteCode }, { token })).status).toBe(410);
+});
+
 // ─── The support script ───
 
 const SCRIPT = path.join(__dirname, "../../scripts/restore-account.js");
@@ -157,6 +186,7 @@ test("the support script restores the account it's given and says what the playe
   expect(run.stdout).toMatch(/sign in again/i);
   expect(run.stdout).toMatch(/subscribe again/i);
   expect(run.stdout).toMatch(/clubs/i);
+  expect(run.stdout).toMatch(/club they ran went to another member/i);
   expect((await prisma.user.findUnique({ where: { id: player.id } })).deletedAt).toBeNull();
 }, 20000);
 

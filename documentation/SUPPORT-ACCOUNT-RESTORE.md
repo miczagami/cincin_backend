@@ -33,5 +33,8 @@ It undoes the deletion only. The player signs in again with the same email and p
 It does **not** bring back what deleting the account ended. Tell the player:
 
 - **Their Pro subscription.** Deleting the account canceled it in Stripe at once. They subscribe again in the app. The paid time left on the old subscription isn't restored; a refund, if any, is handled in Stripe as usual.
-- **Their Cellar Clubs.** Deleting the account took them out of every club they were a member of (the club feeds say they left). They join each again with its invite code (as a Free player, one club at a time). A club they ran as admin they never left, and still run.
+- **Their Cellar Clubs.** Deleting the account took them out of every club they were a member of (the club feeds say they left). They join each again with its invite code (as a Free player, one club at a time), as a member.
+- **The clubs they ran.** Deleting the account handed each club they were admin of to its longest-standing member, who runs it now; a restore doesn't give it back. They can rejoin it as a member, and the new admin can't hand the admin role back (the app has no way to do that). A club nobody else was left in was archived instead, and can't be joined again; they start a new club if they want one. A club they had already archived themselves stays archived.
 - **Their sessions.** They are signed out everywhere, and sign in again on each device.
+
+An account deleted before 3 December 2026 is different: deleting it then didn't hand over the clubs it ran, so its player still runs them, and finds them as they left them once restored.

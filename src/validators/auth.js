@@ -1,7 +1,6 @@
 const { body, validationResult } = require("express-validator");
 const { ConsentType } = require("@prisma/client");
-const config = require("../config");
-const { DOCUMENTS, requireCurrentDocuments } = require("../services/consentService");
+const { requireCurrentVersions } = require("../services/consentService");
 
 /**
  * Middleware that checks validation results and throws if errors exist.
@@ -17,17 +16,6 @@ function validate(req, res, next) {
   next();
 }
 
-/** The consent a field at `path` ("consents[2].version") belongs to. */
-function consentAt(req, path) {
-  const index = Number(path.match(/^consents\[(\d+)\]/)[1]);
-  return req.body.consents[index];
-}
-
-/** The configured current version for the consent whose version is at `path`. */
-function currentVersion(req, path) {
-  return config.consent.versions[consentAt(req, path)?.type];
-}
-
 // What a player agreed to or declined: [{ type, version, granted, wording? }] (backend#40)
 const consentsRules = [
   body("consents")
@@ -40,12 +28,8 @@ const consentsRules = [
     .custom((value) => typeof value === "boolean").withMessage("Consent must be granted true or false"),
   body("consents.*.version")
     .isString().withMessage("Consent version required")
-    .isLength({ min: 1, max: 100 }).withMessage("Consent version required")
-    .bail()
-    // Only the current version of each wording is published, so a consent to any other proves
-    // nothing. A document at another version is answered 409 instead (withConsents).
-    .custom((version, { req, path }) => DOCUMENTS.includes(consentAt(req, path)?.type) || version === currentVersion(req, path))
-    .withMessage((_version, { req, path }) => `Consent version must be the current one: ${currentVersion(req, path)}`),
+    // Any well-formed version passes here: one that isn't current is answered 409 (withConsents)
+    .isLength({ min: 1, max: 100 }).withMessage("Consent version required"),
   body("consents.*.wording")
     .optional()
     .isString().withMessage("Consent wording must be text"),
@@ -58,13 +42,13 @@ const consentsRules = [
 
 /**
  * The whole check for a route that takes `consents`: its own `rules` and the consent rules, then
- * `validate` (400), then a consent to a Terms or Privacy Policy version other than the current one
- * answered 409 consent_version_stale, naming the current versions, so the app shows the agreement
- * step again. The consent rules let any document version through, so they only come with that check.
+ * `validate` (400), then a consent to a version other than the current one, of a document or a
+ * wording, answered 409 consent_version_stale, naming the current versions, so the app shows the
+ * step again. The consent rules let any version through, so they only come with that check.
  */
 function withConsents(rules) {
   return [...rules, ...consentsRules, validate, (req, res, next) => {
-    requireCurrentDocuments(req.body.consents);
+    requireCurrentVersions(req.body.consents);
     next();
   }];
 }

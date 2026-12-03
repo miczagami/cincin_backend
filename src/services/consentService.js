@@ -34,6 +34,11 @@ function requestContext(req) {
 /**
  * Store one record per consent the player was offered, granted or not, and note on the player the
  * version of each document they accepted and the marketing they opted in to or out of. `db` is the Prisma client or the transaction the consents are part of.
+ *
+ * While consent is required, a player still behind on the documents once these consents are
+ * recorded can't opt in to marketing (a new use of their data, under documents they haven't
+ * accepted): 409 consent_required, naming what to accept, as on a gated route. Opting out always
+ * works. Thrown after the writes, so `db` must be a transaction for nothing to be kept.
  */
 async function recordConsents(db, userId, consents, { source, ip, userAgent }) {
   await db.consentRecord.createMany({
@@ -51,7 +56,13 @@ async function recordConsents(db, userId, consents, { source, ip, userAgent }) {
     if (DOCUMENTS.includes(type)) update[ACCEPTED_VERSION_FIELD[type]] = granted ? version : null;
     if (MARKETING_PREFERENCE[type]) update[MARKETING_PREFERENCE[type]] = granted;
   }
-  if (Object.keys(update).length) await db.user.update({ where: { id: userId }, data: update });
+  if (!Object.keys(update).length) return;
+  const user = await db.user.update({ where: { id: userId }, data: update, select: { termsVersion: true, privacyVersion: true } });
+
+  if (consents.some(({ type, granted }) => MARKETING_PREFERENCE[type] && granted)) {
+    const required = documentsStillRequired(user);
+    if (required.length) throw new AppError("consent_required", 409, { required });
+  }
 }
 
 /**
@@ -101,27 +112,30 @@ function requireDocumentsAgreed(consents) {
 }
 
 /**
- * Refuse consents to a Terms or Privacy Policy version other than the current one (`consents`
- * undefined: none sent): the player was shown a document that has since changed. The 409 names
- * the current versions, so the app fetches them and shows the agreement step again. Nothing is
- * recorded, so a version not yet published can't be accepted early either.
+ * Refuse consents to a version other than the current one, of a document or of a wording (marketing,
+ * the ID check) (`consents` undefined: none sent): the player was shown something that has since
+ * changed. The 409 names the current version of each such type, so the app fetches the current
+ * versions and shows the step again. Nothing is recorded, so a version not yet published can't be
+ * accepted early either.
  *
  * Versions are free text set by config (TERMS_VERSION…), with no order and no list of past ones,
  * so an older version can't be told from an unknown or future one: any other version counts as stale.
  */
-function requireCurrentDocuments(consents = []) {
+function requireCurrentVersions(consents = []) {
   const { versions } = config.consent;
-  const required = DOCUMENTS
+  const required = Object.keys(versions)
     .filter((type) => consents.some((c) => c.type === type && c.version !== versions[type]))
     .map((type) => ({ type, version: versions[type] }));
   if (required.length) throw new AppError("consent_version_stale", 409, { required });
 }
 
 /**
- * The documents `user` hasn't accepted at their current versions, as [{ type, version }]: what a
- * signed-in player must agree to before using the API, while consent is required.
+ * What a signed-in player (`user`: their termsVersion and privacyVersion) must still accept before
+ * going on, as [{ type, version }]: each document not held at its current version while consent is
+ * required, nothing while it isn't. The one check behind every consent_required a signed-in player gets.
  */
-function documentsToAccept(user) {
+function documentsStillRequired(user) {
+  if (!config.consent.required) return [];
   const { versions } = config.consent;
   return DOCUMENTS
     .filter((type) => user[ACCEPTED_VERSION_FIELD[type]] !== versions[type])
@@ -153,5 +167,5 @@ async function eraseConsentPersonalData(tx, userId) {
 
 module.exports = {
   DOCUMENTS, SOURCES, GIVEN_SOURCES, requestContext, recordConsents, giveConsents, createWithConsents,
-  requireDocumentsAgreed, requireCurrentDocuments, documentsToAccept, marketingConsents, eraseConsentPersonalData,
+  requireDocumentsAgreed, requireCurrentVersions, documentsStillRequired, marketingConsents, eraseConsentPersonalData,
 };

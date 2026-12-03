@@ -42,7 +42,7 @@ test("each version is read from its variable", () => {
 
 test("without the variables, every version still has a value, so sign-up works on a fresh machine", () => {
   const { versions } = loadConfig({}).consent;
-  for (const version of Object.values(versions)) expect(version).toEqual(expect.any(String));
+  for (const version of Object.values(versions)) expect(version).toEqual(expect.stringMatching(/.+/));
   expect(Object.keys(versions)).toHaveLength(5);
 });
 

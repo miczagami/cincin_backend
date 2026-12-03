@@ -200,20 +200,23 @@ async function updateClub(clubId, userId, data) {
 async function archiveClub(clubId, userId) {
   await requireAdmin(clubId, userId);
 
-  // End any active season
-  await prisma.season.updateMany({
-    where: { clubId, status: "ACTIVE" },
-    data: { status: "ARCHIVED" },
-  });
-
-  const club = await prisma.cellarClub.update({
-    where: { id: clubId },
-    data: { archivedAt: new Date() },
-  });
+  const club = await archiveWith(prisma, clubId);
 
   await createActivity(clubId, "SEASON_ENDED", userId, { reason: "club_archived" });
 
   return club;
+}
+
+/** The writes archiving a club makes, through `db` (prisma, or a transaction): its active season ends. */
+async function archiveWith(db, clubId, data = {}) {
+  await db.season.updateMany({
+    where: { clubId, status: "ACTIVE" },
+    data: { status: "ARCHIVED" },
+  });
+  return db.cellarClub.update({
+    where: { id: clubId },
+    data: { ...data, archivedAt: new Date() },
+  });
 }
 
 // ═══════════════════════════════════════════
@@ -313,68 +316,87 @@ async function leaveClub(clubId, userId) {
     );
   }
 
-  await prisma.cellarMember.update({
-    where: { id: member.id },
+  // Only while still a plain member: one made its admin meanwhile (a club handed to them) can't leave
+  const { count } = await prisma.cellarMember.updateMany({
+    where: { id: member.id, leftAt: null, role: { not: "ADMIN" } },
     data: { leftAt: new Date() },
   });
+  if (count === 0) return leaveClub(clubId, userId); // left or made admin meanwhile: says which
 
+  await recordLeaving(clubId, userId);
+  return { left: true };
+}
+
+async function recordLeaving(clubId, userId) {
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { displayName: true } });
   await createActivity(clubId, "MEMBER_LEFT", userId, { displayName: user.displayName });
-
-  return { left: true };
 }
 
 /**
  * Leave every club the player is in, each as leaveClub does: for a player deleting their account.
- * A club they run first passes to its longest-standing member (owner decision, 2026-12-03), so it
- * isn't left without a working admin; then they leave it as any member would. One left some other
- * way meanwhile (a subscription downgrade, say) is left already: nothing to do there.
+ * A club they run (even one a downgrade took them out of) first passes to its longest-standing
+ * member, or is archived with nobody left to run it (owner decision, 2026-12-03), so it isn't left
+ * without a working admin. One left some other way meanwhile (a downgrade, say) is left already.
  */
 async function leaveEveryClub(userId) {
-  const memberships = await prisma.cellarMember.findMany({
-    where: { userId, leftAt: null },
-    select: { clubId: true, role: true },
-  });
-  for (const { clubId, role } of memberships) {
-    if (role === "ADMIN") await handOverClub(clubId, userId);
+  const [memberships, run] = await Promise.all([
+    prisma.cellarMember.findMany({ where: { userId, leftAt: null }, select: { clubId: true } }),
+    prisma.cellarClub.findMany({ where: { adminId: userId, archivedAt: null }, select: { id: true } }),
+  ]);
+  const clubIds = new Set([...run.map(({ id }) => id), ...memberships.map(({ clubId }) => clubId)]);
+  for (const clubId of clubIds) {
     try {
       await leaveClub(clubId, userId);
+      continue;
     } catch (err) {
-      if (err.statusCode !== 404) throw err; // "Not a member of this club": left meanwhile
+      // 404: not in it (left meanwhile, or out of a club they still run); 409: they're its admin
+      if (err.statusCode !== 404 && err.statusCode !== 409) throw err;
     }
+    await handOverAndLeave(clubId, userId);
   }
 }
 
 /**
- * Before its admin leaves: make the club's longest-standing other member (the earliest to join of
- * those still in it; a tie goes to the lower membership id) its admin, and the leaving admin a
- * plain member, in one write. With nobody else left, archive the club as its admin would, then make
- * the leaving admin a plain member so they can leave it; a club already archived just gets the
- * latter. A failure part-way leaves what's done consistent for the deletion to try again: a retry
- * finds the club archived, or run by its new admin.
+ * Hand over the club the player runs, then take them out of it, in one transaction holding the
+ * club's row: a failure changes nothing, for the deletion to try again. The club goes to its
+ * longest-standing member (the earliest to join of those still in it whose account isn't deleted;
+ * a tie goes to the lower membership id). With nobody else to run it, it is archived as its admin
+ * would archive it. A club already archived, or no longer theirs, is only left.
  */
-async function handOverClub(clubId, adminUserId) {
-  const stepDown = () => prisma.cellarMember.update({
-    where: { clubId_userId: { clubId, userId: adminUserId } },
-    data: { role: "MEMBER" },
+async function handOverAndLeave(clubId, userId) {
+  const { archived, left } = await prisma.$transaction(async (tx) => {
+    // One hand-over of a club at a time; another waits here, then finds it handed over. Not FOR
+    // UPDATE: that would also hold up activity written for the club (its foreign key) meanwhile
+    await tx.$queryRaw`SELECT id FROM cellar_clubs WHERE id = ${clubId} FOR NO KEY UPDATE`;
+    const club = await tx.cellarClub.findUnique({ where: { id: clubId }, select: { adminId: true, archivedAt: true } });
+    let archived = false;
+    if (club.adminId === userId && !club.archivedAt && !(await handOver(tx, clubId, userId))) {
+      await archiveWith(tx, clubId, { adminId: userId });
+      archived = true;
+    }
+    await tx.cellarMember.updateMany({ where: { clubId, userId, role: "ADMIN" }, data: { role: "MEMBER" } });
+    const { count } = await tx.cellarMember.updateMany({ where: { clubId, userId, leftAt: null }, data: { leftAt: new Date() } });
+    return { archived, left: count === 1 };
   });
-  // An archived club is read-only: nothing for an admin to do, so nothing to hand over
-  const { archivedAt } = await prisma.cellarClub.findUnique({ where: { id: clubId }, select: { archivedAt: true } });
-  if (archivedAt) return stepDown();
+  if (archived) await createActivity(clubId, "SEASON_ENDED", userId, { reason: "club_archived" });
+  if (left) await recordLeaving(clubId, userId);
+}
 
-  const successor = await prisma.cellarMember.findFirst({
-    where: { clubId, leftAt: null, userId: { not: adminUserId } },
-    orderBy: [{ joinedAt: "asc" }, { id: "asc" }],
-  });
-  if (!successor) {
-    await archiveClub(clubId, adminUserId);
-    return stepDown();
+/** Make the club's longest-standing member its admin, within `tx`: false when nobody can be. */
+async function handOver(tx, clubId, fromUserId) {
+  for (;;) {
+    const successor = await tx.cellarMember.findFirst({
+      // A deleted account (purged ones too) can't sign in to run it
+      where: { clubId, leftAt: null, userId: { not: fromUserId }, user: { deletedAt: null } },
+      orderBy: [{ joinedAt: "asc" }, { id: "asc" }],
+    });
+    if (!successor) return false;
+    await tx.cellarClub.update({ where: { id: clubId }, data: { adminId: successor.userId } });
+    // Only if still in it: leaving and this wait on each other's row, and the first wins. One who
+    // left meanwhile is passed over for the next; one made admin here can no longer leave.
+    const { count } = await tx.cellarMember.updateMany({ where: { id: successor.id, leftAt: null }, data: { role: "ADMIN" } });
+    if (count === 1) return true;
   }
-  await prisma.$transaction([
-    prisma.cellarClub.update({ where: { id: clubId }, data: { adminId: successor.userId } }),
-    prisma.cellarMember.update({ where: { id: successor.id }, data: { role: "ADMIN" } }),
-    stepDown(),
-  ]);
 }
 
 /**

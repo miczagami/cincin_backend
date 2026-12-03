@@ -14,7 +14,7 @@ jest.mock("stripe", () => require("./helpers").stripeWithMockedCalls(mockStripeA
 const { errors: StripeErrors, webhooks } = jest.requireActual("stripe");
 const config = require("../../src/config");
 const {
-  startServer, client, createUser, prisma, faultWrites, clearWriteFault, holdWrites, faultedWriteStarted,
+  startServer, client, createUser, prisma, faultWrites, clearWriteFault, holdWrites, faultedWriteStarted, writeWaitingForRow,
 } = require("./helpers");
 const { captureConsole } = require("../captureConsole");
 const cellarClubService = require("../../src/services/cellarClubService");
@@ -360,6 +360,52 @@ test("a club the deleted player runs passes to its longest-standing member, and 
   expect(await prisma.clubActivity.count({ where: { clubId: club.id, type: "MEMBER_LEFT", actorId: player.id } })).toBe(1);
 });
 
+test("a club the deleted player still runs though a downgrade took her out of it is handed over too", async () => {
+  const player = await subscriber();
+  const sam = await createUser();
+  const club = await clubRunBy(player, [{ member: sam, joinedAt: new Date("2025-01-01") }]);
+  // As a downgrade to Free ends every membership but the oldest, whatever role it has
+  await prisma.cellarMember.update({ where: { clubId_userId: { clubId: club.id, userId: player.id } }, data: { leftAt: new Date() } });
+
+  await deleteAccountOf(player);
+
+  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).adminId).toBe(sam.id);
+  expect(await membershipOf(club.id, sam.id)).toEqual({ role: "ADMIN", leftAt: null });
+  expect(await membershipOf(club.id, player.id)).toEqual({ role: "MEMBER", leftAt: expect.any(Date) });
+});
+
+/** Mark the account deleted as deleting one did before 2026-12-03: its memberships untouched (as the purge leaves them too). */
+const deletedBeforeHandOvers = (member) => prisma.user.update({ where: { id: member.id }, data: { deletedAt: new Date("2026-11-15") } });
+
+test("a deleted admin's club skips a member whose account is deleted, and goes to the longest-standing one who can still run it", async () => {
+  const player = await subscriber();
+  const [ghost, sam] = [await createUser(), await createUser()];
+  const club = await clubRunBy(player, [
+    { member: ghost, joinedAt: new Date("2025-01-01") }, { member: sam, joinedAt: new Date("2026-03-01") },
+  ]);
+  await deletedBeforeHandOvers(ghost);
+
+  await deleteAccountOf(player);
+
+  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).adminId).toBe(sam.id);
+  expect(await membershipOf(club.id, sam.id)).toEqual({ role: "ADMIN", leftAt: null });
+  expect(await membershipOf(club.id, ghost.id)).toEqual({ role: "MEMBER", leftAt: null });
+  expect((await api.post(`/clubs/${club.id}/archive`, {}, { token: await api.login(sam.email) })).status).toBe(200);
+});
+
+test("a deleted admin's club with only deleted accounts left in it is archived", async () => {
+  const player = await subscriber();
+  const ghost = await createUser();
+  const club = await clubRunBy(player, [{ member: ghost, joinedAt: new Date("2025-01-01") }]);
+  await deletedBeforeHandOvers(ghost);
+
+  await deleteAccountOf(player);
+
+  expect(await prisma.cellarClub.findUnique({ where: { id: club.id }, select: { adminId: true, archivedAt: true } }))
+    .toEqual({ adminId: player.id, archivedAt: expect.any(Date) });
+  expect((await membershipOf(club.id, ghost.id)).role).toBe("MEMBER");
+});
+
 test("between members who joined the club at the same moment, the deleted admin's club goes to the same one every time", async () => {
   const player = await subscriber();
   const [sam, alex] = [await createUser(), await createUser()];
@@ -421,21 +467,75 @@ test("when handing her club over fails, neither the club nor the account changes
   expect(await prisma.clubActivity.count({ where: { clubId: club.id, type: "MEMBER_LEFT", actorId: player.id } })).toBe(1);
 });
 
-test("when stepping down from the club she archived fails, a retry doesn't archive it again", async () => {
+test("when stepping down from the club she runs alone fails, it isn't archived, and a retry archives it once", async () => {
   const player = await subscriber();
   const club = await clubRunBy(player);
   const token = await api.login(player.email);
   mockStripeApi.subscriptions.cancel.mockResolvedValue({ id: player.subscriptionId, status: "canceled" });
   await steppingDownFailsOnceFor(player);
   expect((await api.delete("/users/me", { token })).status).toBe(500);
-  const { archivedAt } = await prisma.cellarClub.findUnique({ where: { id: club.id } });
-  expect(archivedAt).toEqual(expect.any(Date));
+  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).archivedAt).toBeNull();
+  expect(await prisma.season.findMany({ where: { clubId: club.id }, select: { status: true } })).toEqual([{ status: "ACTIVE" }]);
 
   expect((await api.delete("/users/me", { token })).status).toBe(200);
 
-  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).archivedAt).toEqual(archivedAt);
+  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).archivedAt).toEqual(expect.any(Date));
   expect(await prisma.clubActivity.count({ where: { clubId: club.id, type: "SEASON_ENDED" } })).toBe(1);
   expect((await membershipOf(club.id, player.id)).leftAt).toEqual(expect.any(Date));
+});
+
+// ─── Members leaving while the club is handed over ───
+
+/** A club the player runs with Sam (its longest-standing member) and Alex in it: { club, sam, alex }. */
+async function clubWithSamAndAlex(player) {
+  const [sam, alex] = [await createUser(), await createUser()];
+  const club = await clubRunBy(player, [
+    { member: sam, joinedAt: new Date("2025-01-01") }, { member: alex, joinedAt: new Date("2025-06-01") },
+  ]);
+  return { club, sam, alex };
+}
+
+test("a member who leaves just after being chosen to run the deleted admin's club is passed over for the next", async () => {
+  const player = await subscriber();
+  const { club, sam, alex } = await clubWithSamAndAlex(player);
+  const token = await api.login(player.email);
+  mockStripeApi.subscriptions.cancel.mockResolvedValue({ id: player.subscriptionId, status: "canceled" });
+  // The deletion has chosen Sam, and waits before making him admin, while he leaves the club
+  const release = await holdWrites({ op: "UPDATE", table: "cellar_clubs", where: `NEW."adminId" = '${sam.id}'` });
+  const deleting = api.delete("/users/me", { token });
+  await faultedWriteStarted();
+  expect((await api.post(`/clubs/${club.id}/leave`, {}, { token: await api.login(sam.email) })).status).toBe(200);
+  await release();
+
+  expect((await deleting).status).toBe(200);
+  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).adminId).toBe(alex.id);
+  expect(await membershipOf(club.id, alex.id)).toEqual({ role: "ADMIN", leftAt: null });
+  expect(await membershipOf(club.id, sam.id)).toEqual({ role: "MEMBER", leftAt: expect.any(Date) });
+});
+
+test("a member deleting their account just as the deleted admin's club passes to them hands it on in turn", async () => {
+  const player = await subscriber();
+  const { club, sam, alex } = await clubWithSamAndAlex(player);
+  const token = await api.login(player.email);
+  const samsToken = await api.login(sam.email);
+  mockStripeApi.subscriptions.cancel.mockResolvedValue({ id: player.subscriptionId, status: "canceled" });
+  // Sam has been made admin, not yet for everyone to see, when his own deletion takes him out of the club
+  const release = await holdWrites({
+    op: "UPDATE", table: "cellar_members",
+    where: `NEW."userId" = '${player.id}' AND OLD.role = 'ADMIN' AND NEW.role = 'MEMBER'`,
+  });
+  const deleting = api.delete("/users/me", { token });
+  await faultedWriteStarted();
+  const samDeleting = api.delete("/users/me", { token: samsToken });
+  await writeWaitingForRow();
+  await release();
+
+  expect((await deleting).status).toBe(200);
+  expect((await samDeleting).status).toBe(200);
+  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).adminId).toBe(alex.id);
+  expect(await membershipOf(club.id, alex.id)).toEqual({ role: "ADMIN", leftAt: null });
+  expect(await membershipOf(club.id, sam.id)).toEqual({ role: "MEMBER", leftAt: expect.any(Date) });
+  expect(await membershipOf(club.id, player.id)).toEqual({ role: "MEMBER", leftAt: expect.any(Date) });
 });
 
 test("a club the deleted player had already archived stays as she archived it, and she leaves it", async () => {

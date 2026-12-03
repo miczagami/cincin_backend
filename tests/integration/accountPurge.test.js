@@ -396,6 +396,123 @@ test("when the deleted player was the admin who removed someone, the feed keeps 
   expect(activityOf(res.body.activities, "MEMBER_REMOVED")).toEqual([{ displayName: "Jane Doe", targetUserId: jane.id }]);
 });
 
+/** The bodies of the notifications the player was sent, of the given type. */
+async function notified(player, type) {
+  const res = await api.get("/notifications?limit=100", { token: await api.login(player.email) });
+  expect(res.status).toBe(200);
+  return res.body.notifications.filter((n) => n.type === type).map((n) => n.body).sort();
+}
+
+test("the admin's notice that the deleted player joined their club names her with the placeholder, other members by name", async () => {
+  const { admin, player, club } = await clubWithJane();
+  const member = await createUser({ name: "Alex Kim" });
+  expect((await api.post("/clubs/join", { inviteCode: club.inviteCode }, { token: await api.login(member.email) })).status).toBe(200);
+  await deleteAccountOf(player, { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  expect(await notified(admin, "club_member_joined")).toEqual(["Alex Kim joined Friday Pours", "Deleted player joined Friday Pours"]);
+});
+
+test("the admin's notice of the game the deleted player submitted names her with the placeholder", async () => {
+  const { admin } = await janesSeason();
+
+  await purgeDeletedAccounts();
+
+  expect(await notified(admin, "club_game_submitted")).toEqual([
+    "Deleted player submitted a Penfolds Bin 389 Cabernet Shiraz for Friday Pours",
+  ]);
+});
+
+test("the club's notice that the deleted player won the season names her with the placeholder", async () => {
+  const { admin } = await janesSeason();
+
+  await purgeDeletedAccounts();
+
+  expect(await notified(admin, "season_ended")).toEqual(["Deleted player wins with 10 points!"]);
+});
+
+test("a weekly standings notice that named the deleted player as leader names her with the placeholder", async () => {
+  const { admin, player, club } = await clubWithJane();
+  // As the weekly digest (cronScheduler) words it
+  await prisma.notification.create({
+    data: {
+      userId: admin.id, type: "weekly_standings", title: "Friday Pours Weekly Update",
+      body: "Jane Doe leads with 10 pts. You're #2 with 9 pts.", data: { clubId: club.id },
+    },
+  });
+  await deleteAccountOf(player, { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  expect(await notified(admin, "weekly_standings")).toEqual(["Deleted player leads with 10 pts. You're #2 with 9 pts."]);
+});
+
+test("a season won by the deleted player in a club she never joined (she played in its games) names her with the placeholder", async () => {
+  const admin = await createUser({ name: "Sam Lee" });
+  const adminToken = await api.login(admin.email);
+  const player = await createUser({ name: "Jane Doe" });
+  const { body: club } = await api.post("/clubs", { name: "Friday Pours", seasonType: "ROLLING" }, { token: adminToken });
+  const game = await playedGame([player, admin]); // Jane scores more
+  await prisma.game.update({ where: { id: game.id }, data: { endedAt: new Date() } });
+  expect((await api.post(`/clubs/${club.id}/games/${game.id}/tag`, undefined, { token: adminToken })).status).toBe(200);
+  expect((await api.post(`/clubs/${club.id}/games/${game.id}/approve`, undefined, { token: adminToken })).status).toBe(200);
+  const { body: detail } = await api.get(`/clubs/${club.id}`, { token: adminToken });
+  expect((await api.post(`/clubs/${club.id}/seasons/${detail.activeSeason.id}/end`, undefined, { token: adminToken })).status).toBe(200);
+  await deleteAccountOf(player, { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  expect(await notified(admin, "season_ended")).toEqual(["Deleted player wins with 10 points!"]);
+});
+
+test("a notice naming the deleted player by a name she used before renaming herself names her with the placeholder", async () => {
+  const { admin, player } = await clubWithJane();
+  const renamed = await api.patch("/users/me", { displayName: "J. Doe" }, { token: await api.login(player.email) });
+  expect(renamed.status).toBe(200);
+  await deleteAccountOf(player, { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  expect(await notified(admin, "club_member_joined")).toEqual(["Deleted player joined Friday Pours"]);
+});
+
+test("notices naming other players stay as they were, even one with the deleted player's name in a club she had nothing to do with", async () => {
+  const { admin, adminToken, player, club } = await clubWithJane();
+  const join = async (name, inviteCode) => {
+    const other = await createUser({ name });
+    expect((await api.post("/clubs/join", { inviteCode }, { token: await api.login(other.email) })).status).toBe(200);
+  };
+  await join("Jane Doeson", club.inviteCode);
+  await prisma.user.update({ where: { id: admin.id }, data: { subscriptionTier: "PRO" } }); // to run a second club
+  const { body: otherClub } = await api.post("/clubs", { name: "Sunday Sips", seasonType: "ROLLING" }, { token: adminToken });
+  await join("Jane Doe", otherClub.inviteCode); // someone else of the same name
+  await deleteAccountOf(player, { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  expect(await notified(admin, "club_member_joined")).toEqual([
+    "Deleted player joined Friday Pours", "Jane Doe joined Sunday Sips", "Jane Doeson joined Friday Pours",
+  ]);
+});
+
+test("a notice naming the deleted player by the name she renamed herself to names her with the placeholder", async () => {
+  const { admin, player, club } = await clubWithJane();
+  const renamed = await api.patch("/users/me", { displayName: "J. Doe" }, { token: await api.login(player.email) });
+  expect(renamed.status).toBe(200);
+  await prisma.notification.create({
+    data: {
+      userId: admin.id, type: "weekly_standings", title: "Friday Pours Weekly Update",
+      body: "J. Doe leads with 10 pts. You're #2 with 9 pts.", data: { clubId: club.id },
+    },
+  });
+  await deleteAccountOf(player, { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  expect(await notified(admin, "weekly_standings")).toEqual(["Deleted player leads with 10 pts. You're #2 with 9 pts."]);
+});
+
 /** A player who paid through Stripe once (their subscription long since ended). */
 async function formerSubscriber() {
   const player = await createUser({ name: "Jane Doe" });

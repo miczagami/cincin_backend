@@ -92,6 +92,8 @@ function failed(userId, what, err) {
 async function eraseLocalData(userId) {
   const mine = { where: { userId } };
   await prisma.$transaction(async (tx) => {
+    // Read before they are erased: other players were told about the player by these names
+    const names = await namesUsedBy(tx, userId);
     await tx.notification.deleteMany(mine);
     await tx.pushToken.deleteMany(mine); // FCM and APNs hold no profile: the token was all there was
     await tx.passwordReset.deleteMany(mine);
@@ -131,7 +133,47 @@ async function eraseLocalData(userId) {
     });
     await deidentifyEndedSeasons(tx, userId);
     await deidentifyClubActivity(tx, userId);
+    await deidentifyNoticesNaming(tx, userId, names);
   });
+}
+
+// The notices other players were sent that start with a player's name, by type, and the words
+// that follow the name in each, so the name is told apart from the rest
+const NOTICES_NAMING_A_PLAYER = {
+  club_member_joined: " joined ",
+  club_game_submitted: " submitted a ",
+  season_ended: " wins with ",
+  weekly_standings: " leads with ", // cronScheduler's weekly digest
+};
+
+/**
+ * Other players' notifications record no ID of the player they name, only the name, in a club's
+ * notice. So a notice from one of the player's clubs, of a type that starts with a player's
+ * name, gets the placeholder in place of any of `names`, the names the player went by.
+ */
+async function deidentifyNoticesNaming(tx, userId, names) {
+  // The clubs the player was in, and those whose games they played in (and so could lead or win)
+  const memberships = await tx.cellarMember.findMany({ where: { userId }, select: { clubId: true } });
+  const clubGames = await tx.game.findMany({
+    where: { cellarClubId: { not: null }, players: { some: { userId } } },
+    select: { cellarClubId: true },
+  });
+  const clubIds = [...new Set([...memberships.map(({ clubId }) => clubId), ...clubGames.map(({ cellarClubId }) => cellarClubId)])];
+  const notices = await tx.notification.findMany({
+    where: {
+      type: { in: Object.keys(NOTICES_NAMING_A_PLAYER) },
+      OR: clubIds.map((clubId) => ({ data: { path: ["clubId"], equals: clubId } })),
+    },
+    select: { id: true, type: true, body: true },
+  });
+  for (const notice of notices) {
+    const name = names.find((candidate) => notice.body.startsWith(candidate + NOTICES_NAMING_A_PLAYER[notice.type]));
+    if (name === undefined) continue;
+    await tx.notification.update({
+      where: { id: notice.id },
+      data: { body: PLACEHOLDER_NAME + notice.body.slice(name.length) },
+    });
+  }
 }
 
 /**
@@ -140,21 +182,7 @@ async function eraseLocalData(userId) {
  * differently.
  */
 async function deidentifyClubActivity(tx, userId) {
-  const entries = await tx.clubActivity.findMany({
-    where: {
-      OR: [
-        // What the player did, naming them as its actor. (Where an admin is the actor, the name
-        // recorded is someone else's, so the actor alone doesn't say whose name it is.)
-        { actorId: userId, type: { in: ["MEMBER_JOINED", "MEMBER_LEFT", "GAME_SUBMITTED"] } },
-        // What was done to the player
-        { type: "MEMBER_REMOVED", data: { path: ["targetUserId"], equals: userId } },
-        // The player's moves on the leaderboard
-        { type: "LEADERBOARD_CHANGE", data: { path: ["userId"], equals: userId } },
-      ],
-    },
-    select: { id: true, data: true },
-  });
-  await showPlaceholder(tx, entries, "displayName");
+  await showPlaceholder(tx, await activityNamingThePlayer(tx, userId), "displayName");
 
   // An approval names the game's host, recording the game but not who hosted it
   const hosted = await tx.game.findMany({ where: { hostId: userId, cellarClubId: { not: null } }, select: { id: true } });
@@ -176,6 +204,34 @@ async function deidentifyClubActivity(tx, userId) {
     });
     await showPlaceholder(tx, ends, "winner");
   }
+}
+
+/**
+ * The activity entries that record the player's name as displayName: what they did, naming them as
+ * its actor (where an admin is the actor, the name recorded is someone else's, so the actor alone
+ * doesn't say whose name it is), what was done to them, and their moves on the leaderboard.
+ */
+function activityNamingThePlayer(tx, userId) {
+  return tx.clubActivity.findMany({
+    where: {
+      OR: [
+        { actorId: userId, type: { in: ["MEMBER_JOINED", "MEMBER_LEFT", "GAME_SUBMITTED"] } },
+        { type: "MEMBER_REMOVED", data: { path: ["targetUserId"], equals: userId } },
+        { type: "LEADERBOARD_CHANGE", data: { path: ["userId"], equals: userId } },
+      ],
+    },
+    select: { id: true, data: true },
+  });
+}
+
+/**
+ * The names the player went by: their own, and those clubs recorded for them, which may be from
+ * before they renamed themselves.
+ */
+async function namesUsedBy(tx, userId) {
+  const { displayName } = await tx.user.findUnique({ where: { id: userId }, select: { displayName: true } });
+  const recorded = (await activityNamingThePlayer(tx, userId)).map((entry) => entry.data.displayName);
+  return [...new Set([displayName, ...recorded])];
 }
 
 /** Put the placeholder in each activity entry's `field`, where it holds the player's name. */

@@ -274,6 +274,23 @@ test("an account past the grace period keeps the proof of what it consented to, 
   expect(before.map((r) => r.userAgent)).toEqual(["CinCinTest/1.0", "CinCinTest/1.0"]); // there was something to erase
 });
 
+test("an account past the grace period keeps the proof it consented to the ID check, but not the region it was in", async () => {
+  const player = await createUser({ ageVerified: false });
+  const token = await api.login(player.email);
+  expect((await api.post("/consents", {
+    source: "age_check",
+    consents: [{ type: "biometric_id_check", version: config.consent.versions.biometric_id_check, granted: true, region: "au" }],
+  }, { token })).status).toBe(200);
+  await deleteAccountOf(player, { daysAgo: 31 });
+  const [before] = await prisma.consentRecord.findMany({ where: { userId: player.id } });
+  expect(before.region).toBe("AU"); // there was something to erase
+
+  await purgeDeletedAccounts();
+
+  const [after] = await prisma.consentRecord.findMany({ where: { userId: player.id } });
+  expect(after).toEqual({ ...before, ip: null, userAgent: null, wording: null, region: null });
+});
+
 test("an account past the grace period is sent no marketing, whatever it had opted in to", async () => {
   const player = await createUser();
   await prisma.user.update({ where: { id: player.id }, data: { notifMarketingEmail: true, notifMarketingPush: true } });

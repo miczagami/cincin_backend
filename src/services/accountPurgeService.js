@@ -28,14 +28,21 @@ function erasureDeadline(deletedAt) {
 }
 
 /**
+ * The moment an account must have been deleted by to be past its grace period now: one deleted at or before
+ * this is the purge's to erase; one deleted after it can still be restored (restoreDeletedAccount).
+ */
+function graceEndedAt() {
+  return new Date(Date.now() - config.accountDeletion.graceDays * DAY_MS);
+}
+
+/**
  * Erase the personal data of every deleted account past the grace period.
  */
 async function purgeDeletedAccounts() {
-  const graceEnded = new Date(Date.now() - config.accountDeletion.graceDays * DAY_MS);
   // Not yet erased, or erased with a processor step still to retry
   const accounts = await prisma.user.findMany({
     where: {
-      deletedAt: { lte: graceEnded },
+      deletedAt: { lte: graceEndedAt() },
       OR: [{ purgedAt: null }, { stripeCustomerId: { not: null } }, { ageVerifyRef: { not: null } }],
     },
     select: { id: true, stripeCustomerId: true, ageVerifyRef: true },
@@ -299,4 +306,4 @@ function deidentified(value, userId) {
   return { ...copy, displayName: PLACEHOLDER_NAME, avatarUrl: null };
 }
 
-module.exports = { purgeDeletedAccounts, erasureDeadline };
+module.exports = { purgeDeletedAccounts, erasureDeadline, graceEndedAt };

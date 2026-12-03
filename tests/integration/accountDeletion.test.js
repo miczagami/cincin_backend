@@ -393,6 +393,51 @@ test("a club the deleted player runs alone is archived, as archiving it does, an
   expect((await membershipOf(club.id, former.id)).role).toBe("MEMBER");
 });
 
+/** The database refuses, once, to make the player a plain member of a club she ran: as she hands it over. */
+const steppingDownFailsOnceFor = (player) => faultWrites({
+  op: "UPDATE", table: "cellar_members",
+  where: `NEW."userId" = '${player.id}' AND OLD.role = 'ADMIN' AND NEW.role = 'MEMBER'`, times: 1,
+});
+
+test("when handing her club over fails, neither the club nor the account changes, and a retry hands it over", async () => {
+  const player = await subscriber();
+  const [sam, alex] = [await createUser(), await createUser()];
+  const club = await clubRunBy(player, [
+    { member: sam, joinedAt: new Date("2025-01-01") }, { member: alex, joinedAt: new Date("2025-06-01") },
+  ]);
+  const token = await api.login(player.email);
+  mockStripeApi.subscriptions.cancel.mockResolvedValue({ id: player.subscriptionId, status: "canceled" });
+  await steppingDownFailsOnceFor(player);
+  expect((await api.delete("/users/me", { token })).status).toBe(500);
+  expect((await prisma.user.findUnique({ where: { id: player.id } })).deletedAt).toBeNull();
+  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).adminId).toBe(player.id);
+  expect(await membershipOf(club.id, sam.id)).toEqual({ role: "MEMBER", leftAt: null });
+
+  expect((await api.delete("/users/me", { token })).status).toBe(200);
+
+  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).adminId).toBe(sam.id);
+  expect(await membershipOf(club.id, sam.id)).toEqual({ role: "ADMIN", leftAt: null });
+  expect((await membershipOf(club.id, player.id)).leftAt).toEqual(expect.any(Date));
+  expect(await prisma.clubActivity.count({ where: { clubId: club.id, type: "MEMBER_LEFT", actorId: player.id } })).toBe(1);
+});
+
+test("when stepping down from the club she archived fails, a retry doesn't archive it again", async () => {
+  const player = await subscriber();
+  const club = await clubRunBy(player);
+  const token = await api.login(player.email);
+  mockStripeApi.subscriptions.cancel.mockResolvedValue({ id: player.subscriptionId, status: "canceled" });
+  await steppingDownFailsOnceFor(player);
+  expect((await api.delete("/users/me", { token })).status).toBe(500);
+  const { archivedAt } = await prisma.cellarClub.findUnique({ where: { id: club.id } });
+  expect(archivedAt).toEqual(expect.any(Date));
+
+  expect((await api.delete("/users/me", { token })).status).toBe(200);
+
+  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).archivedAt).toEqual(archivedAt);
+  expect(await prisma.clubActivity.count({ where: { clubId: club.id, type: "SEASON_ENDED" } })).toBe(1);
+  expect((await membershipOf(club.id, player.id)).leftAt).toEqual(expect.any(Date));
+});
+
 test("a club the deleted player had already archived stays as she archived it, and she leaves it", async () => {
   const player = await subscriber();
   const sam = await createUser();

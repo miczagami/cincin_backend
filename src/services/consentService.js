@@ -8,6 +8,8 @@ const { clientIp } = require("../utils/clientIp");
 
 // The documents a player must accept, at their current versions, to have an account
 const DOCUMENTS = ["terms", "privacy_policy"];
+// Where User keeps the version of each document the player last accepted
+const ACCEPTED_VERSION_FIELD = { terms: "termsVersion", privacy_policy: "privacyVersion" };
 
 /** Where a consent was given and from what device, stored with every record. */
 function requestContext(req) {
@@ -15,8 +17,8 @@ function requestContext(req) {
 }
 
 /**
- * Store one record per consent the player was offered, granted or not.
- * `db` is the Prisma client or the transaction the consents are part of.
+ * Store one record per consent the player was offered, granted or not, and note on the player the
+ * version of each document they accepted. `db` is the Prisma client or the transaction the consents are part of.
  */
 async function recordConsents(db, userId, consents, { source, ip, userAgent }) {
   await db.consentRecord.createMany({
@@ -24,6 +26,14 @@ async function recordConsents(db, userId, consents, { source, ip, userAgent }) {
       userId, type, version, granted, source, wording: wording ?? null, ip, userAgent,
     })),
   });
+
+  const accepted = {};
+  for (const { type, version, granted } of consents) {
+    if (DOCUMENTS.includes(type) && granted) {
+      accepted[ACCEPTED_VERSION_FIELD[type]] = version;
+    }
+  }
+  if (Object.keys(accepted).length) await db.user.update({ where: { id: userId }, data: accepted });
 }
 
 /**
@@ -40,4 +50,15 @@ function requireDocumentsAgreed(consents) {
   if (required.length) throw new AppError("consent_required", 409, { required });
 }
 
-module.exports = { requestContext, recordConsents, requireDocumentsAgreed };
+/**
+ * The documents `user` hasn't accepted at their current versions, as [{ type, version }]: what a
+ * signed-in player must agree to before using the API, while consent is required.
+ */
+function documentsToAccept(user) {
+  const { versions } = config.consent;
+  return DOCUMENTS
+    .filter((type) => user[ACCEPTED_VERSION_FIELD[type]] !== versions[type])
+    .map((type) => ({ type, version: versions[type] }));
+}
+
+module.exports = { requestContext, recordConsents, requireDocumentsAgreed, documentsToAccept };

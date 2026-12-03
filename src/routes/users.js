@@ -8,7 +8,7 @@
 const express = require("express");
 const router = express.Router();
 const userService = require("../services/userService");
-const { requireAuth } = require("../middleware/auth");
+const { requireAuth, requireAuthBeforeConsent } = require("../middleware/auth");
 const { validate, updateProfileRules } = require("../validators/auth");
 
 // ═══════════════════════════════════════════
@@ -75,8 +75,9 @@ router.post("/me/anonymise", requireAuth, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// DELETE /api/users/me — delete account
-router.delete("/me", requireAuth, async (req, res, next) => {
+// DELETE /api/users/me — delete account. Open to a player behind on the documents: a player who
+// won't accept new Terms must still be able to leave.
+router.delete("/me", requireAuthBeforeConsent, async (req, res, next) => {
   try {
     const result = await userService.deleteAccount(req.user.id);
     res.json(result);

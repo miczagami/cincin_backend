@@ -2,7 +2,7 @@
  * Consent records (backend#40): what a player agreed to at sign-up, the current Terms and Privacy
  * Policy versions they have accepted, and their marketing opt-ins.
  */
-const { startServer, client, prisma, PASSWORD } = require("./helpers");
+const { startServer, client, createUser, prisma, PASSWORD } = require("./helpers");
 const config = require("../../src/config");
 
 let server;
@@ -122,5 +122,118 @@ describe("email sign-up", () => {
     });
     expect(res.status).toBe(400);
     expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
+  });
+});
+
+describe("players behind on the documents", () => {
+  test("while consent is required, a player who hasn't accepted the current Terms is answered 409 consent_required", async () => {
+    config.consent.required = true;
+    const user = await createUser();
+    const token = await api.login(user.email);
+
+    const res = await api.get("/users/me", { token });
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({
+      error: "consent_required",
+      details: { required: [
+        { type: "terms", version: config.consent.versions.terms },
+        { type: "privacy_policy", version: config.consent.versions.privacy_policy },
+      ] },
+    });
+  });
+
+  test("a player who signed up agreeing to the current documents is let through", async () => {
+    config.consent.required = true;
+    const signup = await api.post("/auth/signup", {
+      email: newEmail("current"), password: PASSWORD, displayName: "Current", consents: agreed(),
+    });
+    expect((await api.get("/users/me", { token: signup.body.accessToken })).status).toBe(200);
+  });
+
+  test("until consent is required, a player who hasn't accepted the documents is let through", async () => {
+    const user = await createUser();
+    const token = await api.login(user.email);
+    expect((await api.get("/users/me", { token })).status).toBe(200);
+  });
+
+  test("declining the new Terms keeps the player stopped", async () => {
+    config.consent.required = true;
+    const user = await createUser();
+    const token = await api.login(user.email);
+
+    const decline = await api.post("/consents", { consents: [
+      { type: "terms", version: config.consent.versions.terms, granted: false },
+      { type: "privacy_policy", version: config.consent.versions.privacy_policy, granted: true },
+    ] }, { token });
+    expect(decline.status).toBe(200);
+
+    const res = await api.get("/users/me", { token });
+    expect(res.status).toBe(409);
+    expect(res.body.details.required).toEqual([{ type: "terms", version: config.consent.versions.terms }]);
+  });
+
+  test("bumping the Terms version stops the player with 409 until they accept the new one", async () => {
+    config.consent.required = true;
+    const signup = await api.post("/auth/signup", {
+      email: newEmail("bumped"), password: PASSWORD, displayName: "Bumped", consents: agreed(),
+    });
+    const token = signup.body.accessToken;
+
+    config.consent.versions.terms = "terms-2027-01-01";
+    const stopped = await api.get("/users/me", { token });
+    expect(stopped.status).toBe(409);
+    expect(stopped.body.details.required).toEqual([{ type: "terms", version: "terms-2027-01-01" }]);
+
+    const accept = await api.post("/consents", {
+      consents: [{ type: "terms", version: "terms-2027-01-01", granted: true }],
+    }, { token });
+    expect(accept.status).toBe(200);
+    expect((await api.get("/users/me", { token })).status).toBe(200);
+
+    const records = await recordsOf(signup.body.user.id);
+    expect(records.at(-1)).toMatchObject({ type: "terms", version: "terms-2027-01-01", granted: true, source: "consent_step" });
+  });
+});
+
+describe("what a player behind on the documents can still do", () => {
+  let user;
+  beforeEach(async () => {
+    config.consent.required = true;
+    user = await createUser();
+  });
+
+  test("read the current versions, signed in or not", async () => {
+    config.consent.versions.terms = "terms-2027-01-01";
+    const token = await api.login(user.email);
+    for (const opts of [{ token }, {}]) {
+      const res = await api.get("/consents/current", opts);
+      expect(res.status).toBe(200);
+      expect(res.body.versions).toMatchObject({ terms: "terms-2027-01-01", privacy_policy: config.consent.versions.privacy_policy });
+    }
+  });
+
+  test("refresh their tokens", async () => {
+    const login = await api.post("/auth/login", { email: user.email, password: PASSWORD });
+    const res = await api.post("/auth/refresh", { refreshToken: login.body.refreshToken });
+    expect(res.status).toBe(200);
+  });
+
+  test("sign out", async () => {
+    const token = await api.login(user.email);
+    expect((await api.post("/auth/logout", undefined, { token })).status).toBe(200);
+  });
+
+  test("delete their account", async () => {
+    const token = await api.login(user.email);
+    expect((await api.delete("/users/me", { token })).status).toBe(200);
+    expect((await prisma.user.findUnique({ where: { id: user.id } })).deletedAt).not.toBeNull();
+  });
+});
+
+describe("giving consents when signed in", () => {
+  test("a request with no consents is refused as invalid", async () => {
+    const user = await createUser();
+    const token = await api.login(user.email);
+    expect((await api.post("/consents", {}, { token })).status).toBe(400);
   });
 });

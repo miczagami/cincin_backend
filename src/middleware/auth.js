@@ -1,6 +1,7 @@
 const jwt = require("jsonwebtoken");
 const config = require("../config");
 const prisma = require("../config/database");
+const { documentsToAccept } = require("../services/consentService");
 
 const USER_FIELDS = {
   id: true,
@@ -13,6 +14,8 @@ const USER_FIELDS = {
   monthlyScansUsed: true,
   scanResetDate: true,
   deletedAt: true,
+  termsVersion: true,
+  privacyVersion: true,
 };
 
 /**
@@ -38,9 +41,11 @@ async function authenticateAccessToken(token) {
 }
 
 /**
- * Require authentication. Attaches req.user (full user record) and req.sessionId.
+ * Require authentication, without asking for the current documents: for the routes a player
+ * behind on them still needs (accept them, sign out, delete the account).
+ * Attaches req.user (full user record) and req.sessionId.
  */
-async function requireAuth(req, res, next) {
+async function requireAuthBeforeConsent(req, res, next) {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith("Bearer ")) {
@@ -64,6 +69,23 @@ async function requireAuth(req, res, next) {
     }
     next(err);
   }
+}
+
+/**
+ * Require authentication, and, while consent is required, that the player has accepted the
+ * current Terms and Privacy Policy: otherwise 409 consent_required, naming what to accept, so the
+ * app shows the agreement step again.
+ */
+async function requireAuth(req, res, next) {
+  let signedIn = false;
+  await requireAuthBeforeConsent(req, res, (err) => (err ? next(err) : (signedIn = true)));
+  if (!signedIn) return;
+
+  if (config.consent.required) {
+    const required = documentsToAccept(req.user);
+    if (required.length) return res.status(409).json({ error: "consent_required", details: { required } });
+  }
+  next();
 }
 
 /**
@@ -129,6 +151,7 @@ function requireAgeVerified(req, res, next) {
 module.exports = {
   authenticateAccessToken,
   requireAuth,
+  requireAuthBeforeConsent,
   optionalAuth,
   requirePro,
   requireEmailVerified,

@@ -1,7 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const authService = require("../services/authService");
-const { requireAuth } = require("../middleware/auth");
+const { requireAuth, requireAuthBeforeConsent } = require("../middleware/auth");
 const { requestContext } = require("../services/consentService");
 const {
   validate, signUpRules, loginRules, socialLoginRules,
@@ -84,8 +84,8 @@ router.post("/change-password", requireAuth, changePasswordRules, validate, asyn
   } catch (err) { next(err); }
 });
 
-// POST /api/auth/logout
-router.post("/logout", requireAuth, async (req, res, next) => {
+// POST /api/auth/logout — open to a player behind on the documents: declining them means signing out
+router.post("/logout", requireAuthBeforeConsent, async (req, res, next) => {
   try {
     const result = await authService.logout(req.sessionId);
     res.json(result);

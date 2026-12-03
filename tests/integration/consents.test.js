@@ -114,8 +114,18 @@ describe("email sign-up", () => {
     const consents = agreed().map((c) => (c.type === "terms" ? { ...c, version: "terms-2020-01-01" } : c));
     const res = await api.post("/auth/signup", { email, password: PASSWORD, displayName: "Stale", consents });
 
-    expect(res.status).toBe(409);
-    expect(res.body.details.required).toEqual([{ type: "terms", version: config.consent.versions.terms }]);
+    expect(res.status).toBe(400);
+    expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
+  });
+
+  // Only the wording at the configured version is published: a record of any other is proof of nothing
+  test("a marketing consent at a version that isn't the current one creates no account", async () => {
+    const email = newEmail("futuremarketing");
+    const consents = agreed().map((c) => (c.type === "marketing_email" ? { ...c, version: "marketing-email-2099-01-01" } : c));
+    const res = await api.post("/auth/signup", { email, password: PASSWORD, displayName: "Future", consents });
+
+    expect(res.status).toBe(400);
+    expect(res.body.details).toEqual([expect.objectContaining({ field: "consents[2].version" })]);
     expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
   });
 
@@ -460,6 +470,22 @@ describe("giving consents when signed in", () => {
       await clearWriteFault();
     }
     expect(await recordsOf(user.id)).toEqual([]);
+  });
+
+  // Otherwise a player could accept Terms not yet published, and skip them once they are
+  test("accepting a Terms version that isn't the current one is refused, and records nothing", async () => {
+    config.consent.required = true;
+    const user = await createUser();
+    const token = await api.login(user.email);
+
+    const res = await api.post("/consents", {
+      consents: [{ type: "terms", version: "terms-2099-01-01", granted: true }],
+    }, { token });
+
+    expect(res.status).toBe(400);
+    expect(await recordsOf(user.id)).toEqual([]);
+    config.consent.versions.terms = "terms-2099-01-01";
+    expect((await api.get("/users/me", { token })).status).toBe(409);
   });
 
   test("opting in to marketing push turns it on", async () => {

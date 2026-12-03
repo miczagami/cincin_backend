@@ -1,5 +1,6 @@
 const { body, validationResult } = require("express-validator");
 const { ConsentType } = require("@prisma/client");
+const config = require("../config");
 
 /**
  * Middleware that checks validation results and throws if errors exist.
@@ -15,6 +16,12 @@ function validate(req, res, next) {
   next();
 }
 
+/** The configured current version for the consent whose version is at `path` ("consents[2].version"). */
+function currentVersion(req, path) {
+  const index = Number(path.match(/^consents\[(\d+)\]/)[1]);
+  return config.consent.versions[req.body.consents[index]?.type];
+}
+
 // What a player agreed to or declined: [{ type, version, granted, wording? }] (backend#40)
 const consentsRules = [
   body("consents")
@@ -27,7 +34,12 @@ const consentsRules = [
     .custom((value) => typeof value === "boolean").withMessage("Consent must be granted true or false"),
   body("consents.*.version")
     .isString().withMessage("Consent version required")
-    .isLength({ min: 1, max: 100 }).withMessage("Consent version required"),
+    .isLength({ min: 1, max: 100 }).withMessage("Consent version required")
+    .bail()
+    // Only the current version of each document or wording is published, so a consent to any
+    // other proves nothing: a future Terms version would otherwise count as accepted once published
+    .custom((version, { req, path }) => version === currentVersion(req, path))
+    .withMessage((_version, { req, path }) => `Consent version must be the current one: ${currentVersion(req, path)}`),
   body("consents.*.wording")
     .optional()
     .isString().withMessage("Consent wording must be text"),

@@ -11,7 +11,8 @@ const { monitorCronJob, reportError } = require("../monitoring");
 //    4. Send weekly Cellar Club standings digest (Mondays)
 //    5. Send season-ending-soon reminders (daily)
 //    6. Expire multi-device games left idle in progress, and cancel
-//       expired multi-device lobbies (hourly)
+//       expired multi-device lobbies and day-old pass-the-phone
+//       lobbies (hourly)
 //    7. Purge deleted accounts past the grace period (daily)
 //
 //  Uses node-cron for scheduling. Each run checks in to a Sentry
@@ -445,25 +446,34 @@ async function expireIdleGames({ now = new Date() } = {}) {
   return count;
 }
 
+// How long a pass-the-phone game stays in its lobby before the sweep cancels it
+const PASS_THE_PHONE_LOBBY_MS = 24 * 60 * 60 * 1000;
+
 /**
- * Cancel the multi-device lobbies whose lobbyExpiresAt has passed by `now` (owner decision on #36).
- * Nobody can join a lobby once it has expired (gameService.joinGame), but its host can still start
- * it, or end it over a socket; one nobody comes back to would stay in the lobby for good. A lobby
- * with no expiry is left. As in expireIdleGames, a lobby with players in its room on this server is
- * left: they can still start it. So nobody is in the room of a lobby cancelled here, and there is
- * no one to tell; GET /state shows it cancelled. Pass-the-phone lobbies are left: their players
- * share one phone, so no room shows one is still in use, and its host can start it however late.
+ * Cancel the lobbies left by `now` (owner decisions on #36): a multi-device lobby once its
+ * lobbyExpiresAt has passed, and a pass-the-phone lobby once it has been in its lobby (since it was
+ * made) for more than PASS_THE_PHONE_LOBBY_MS. Nobody can join a lobby once it has expired
+ * (gameService.joinGame), but its host can still start it, or end it over a socket; one nobody comes
+ * back to would stay in the lobby for good. A multi-device lobby with no expiry is left. As in
+ * expireIdleGames, a lobby with players in its room on this server is left: they can still start it.
+ * So nobody is in the room of a lobby cancelled here, and there is no one to tell; GET /state shows
+ * it cancelled. A pass-the-phone lobby's players share one phone, so no room shows it is still in
+ * use, and its host can start it past its lobbyExpiresAt, after a break: it gets a day instead.
  * A cancelled lobby was never played: it gets no results, scores or palate stats, which count
  * completed games. Resolves to how many lobbies were cancelled.
  */
 async function cancelExpiredLobbies({ now = new Date() } = {}) {
   const prisma = require("../config/database");
   const { isGameLive } = require("../config/socketServer");
-  const stillExpired = { status: "LOBBY", lobbyExpiresAt: { lt: now } };
-  const expired = await prisma.game.findMany({
-    where: { ...stillExpired, multiplayerType: { not: "PASS_THE_PHONE" } },
-    select: { id: true },
-  });
+  const passThePhoneSince = new Date(now.getTime() - PASS_THE_PHONE_LOBBY_MS);
+  const stillExpired = {
+    status: "LOBBY",
+    OR: [
+      { multiplayerType: { not: "PASS_THE_PHONE" }, lobbyExpiresAt: { lt: now } },
+      { multiplayerType: "PASS_THE_PHONE", createdAt: { lt: passThePhoneSince } },
+    ],
+  };
+  const expired = await prisma.game.findMany({ where: stillExpired, select: { id: true } });
   const { count } = await prisma.game.updateMany({
     where: { id: { in: expired.map((game) => game.id).filter((id) => !isGameLive(id)) }, ...stillExpired },
     data: { status: "CANCELLED", endedAt: now },

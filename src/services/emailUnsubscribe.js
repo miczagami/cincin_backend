@@ -6,7 +6,7 @@
 const jwt = require("jsonwebtoken");
 const config = require("../config");
 const prisma = require("../config/database");
-const { verifyToken } = require("../utils/tokens");
+const { readToken } = require("../utils/tokens");
 const { SOURCES, recordConsents } = require("./consentService");
 
 // Its own token type, so an unsubscribe link can't sign a player in, refresh a session, or count
@@ -38,15 +38,9 @@ function unsubscribeUrl(userId, list) {
  * that was tampered with, has expired, or isn't an unsubscribe token.
  */
 async function unsubscribe(token, context = {}) {
-  let claims;
-  try {
-    claims = verifyToken(token, TOKEN_TYPE);
-  } catch {
-    return null; // tampered with, expired, or no token at all (jsonwebtoken's errors)
-  }
-  const list = LISTS[claims?.list];
-  if (!list) return null;
-
+  const claims = claimsOf(token);
+  if (!claims) return null;
+  const list = LISTS[claims.list];
   const { userId } = claims;
   await prisma.$transaction(async (tx) => {
     // Turned off only if on, so a link followed twice at once (a mail client's one-click POST and
@@ -63,4 +57,15 @@ async function unsubscribe(token, context = {}) {
   return claims.list;
 }
 
-module.exports = { unsubscribeUrl, unsubscribe };
+/** The claims of a good unsubscribe link's `token`, or null for one that isn't (changes nothing). */
+function claimsOf(token) {
+  const claims = readToken(token, TOKEN_TYPE); // null: tampered with, expired, or no token at all
+  return LISTS[claims?.list] ? claims : null;
+}
+
+/** The list a good unsubscribe link's `token` names, or null: reads it, and changes nothing. */
+function listNamedBy(token) {
+  return claimsOf(token)?.list ?? null;
+}
+
+module.exports = { unsubscribeUrl, unsubscribe, listNamedBy };

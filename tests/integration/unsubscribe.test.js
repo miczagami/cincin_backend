@@ -43,6 +43,18 @@ async function follow(url, method = "GET") {
   return { status: res.status, contentType: res.headers.get("content-type"), text: await res.text() };
 }
 
+/**
+ * Unsubscribe as a player does from the link in an email's footer: open it (a page that changes
+ * nothing yet), then press its Unsubscribe button, which posts the page's form. The page's answer.
+ */
+async function confirm(url, headers = {}) {
+  const opened = await follow(url);
+  expect(opened.status).toBe(200);
+  const action = opened.text.match(/<form method="post" action="([^"]+)"/)[1].replace(/&amp;/g, "&");
+  const res = await fetch(action, { method: "POST", headers });
+  return { status: res.status, contentType: res.headers.get("content-type"), text: await res.text() };
+}
+
 /** The player's notification preferences, as Settings reads them. */
 async function preferencesOf(user) {
   const { body } = await api.get("/users/me", { token: await api.login(user.email) });
@@ -61,11 +73,32 @@ function linkSent(daysAgo, userId, list) {
 }
 
 describe("a notification email's unsubscribe link", () => {
-  test("followed signed out, turns off the player's email notifications and nothing else", async () => {
+  // Mail security scanners and link previews open every link in an email: opening it can't unsubscribe
+  // (RFC 8058: a GET of a List-Unsubscribe URL must change nothing)
+  test.each([["GET"], ["HEAD"]])("opened (%s), as a mail scanner would, changes nothing", async (method) => {
     const user = await createUser();
     const before = await preferencesOf(user);
 
+    const res = await fetch(unsubscribeUrl(user.id, "service"), { method });
+
+    expect(res.status).toBe(200);
+    expect(await preferencesOf(user)).toEqual(before);
+  });
+
+  test("opened, asks the player to confirm with one button", async () => {
+    const user = await createUser();
+
     const res = await follow(unsubscribeUrl(user.id, "service"));
+
+    expect(res.contentType).toMatch(/text\/html/);
+    expect(res.text).toMatch(/<form method="post" action="[^"]+"><button type="submit"[^>]*>Unsubscribe<\/button><\/form>/);
+  });
+
+  test("confirmed signed out, turns off the player's email notifications and nothing else", async () => {
+    const user = await createUser();
+    const before = await preferencesOf(user);
+
+    const res = await confirm(unsubscribeUrl(user.id, "service"));
 
     expect(res.status).toBe(200);
     expect(res.contentType).toMatch(/text\/html/);
@@ -88,7 +121,7 @@ describe("a notification email's unsubscribe link", () => {
     const link = unsubscribeUrl(user.id, "service");
 
     await follow(link, "POST");
-    const again = await follow(link);
+    const again = await confirm(link);
 
     expect(again.status).toBe(200);
     expect((await preferencesOf(user)).notifEmail).toBe(false);
@@ -97,7 +130,7 @@ describe("a notification email's unsubscribe link", () => {
   test("still works 89 days after the email was sent", async () => {
     const user = await createUser();
 
-    const res = await follow(linkSent(89, user.id, "service"));
+    const res = await confirm(linkSent(89, user.id, "service"));
 
     expect(res.status).toBe(200);
     expect((await preferencesOf(user)).notifEmail).toBe(false);
@@ -107,7 +140,7 @@ describe("a notification email's unsubscribe link", () => {
     const user = await createUser();
     const other = await createUser();
 
-    await follow(unsubscribeUrl(user.id, "service"));
+    await confirm(unsubscribeUrl(user.id, "service"));
 
     expect((await preferencesOf(other)).notifEmail).toBe(true);
   });
@@ -123,12 +156,12 @@ describe("the unsubscribe link in a notification email", () => {
     return sgMail.send.mock.calls.at(-1)?.[0] ?? null;
   }
 
-  test("in its footer, followed, stops the next such email", async () => {
+  test("in its footer, followed and confirmed, stops the next such email", async () => {
     const user = await createUser();
     const email = await emailed(user, SEASON_ENDED);
     const footerLink = email.html.match(/<a href="([^"]+)"[^>]*>Unsubscribe<\/a>/)[1];
 
-    expect((await follow(footerLink)).status).toBe(200);
+    expect((await confirm(footerLink)).status).toBe(200);
 
     expect(await emailed(user, SEASON_ENDED)).toBeNull();
   });
@@ -167,11 +200,11 @@ describe("the unsubscribe link in a marketing email", () => {
   const marketingRecordsOf = (user) =>
     prisma.consentRecord.findMany({ where: { userId: user.id, type: "marketing_email" }, orderBy: { createdAt: "asc" } });
 
-  test("followed, stops marketing email; service email and push stay as they were", async () => {
+  test("confirmed, stops marketing email; service email and push stay as they were", async () => {
     const user = await optedIn();
     const before = await preferencesOf(user);
 
-    expect((await follow(await linkInOfferTo(user))).status).toBe(200);
+    expect((await confirm(await linkInOfferTo(user))).status).toBe(200);
 
     expect(await preferencesOf(user)).toEqual({ ...before, notifMarketingEmail: false });
     expect((await notificationService.createNotification(user.id, OFFER)).emailSent).toBe(false);
@@ -182,7 +215,7 @@ describe("the unsubscribe link in a marketing email", () => {
     const user = await optedIn();
     const link = await linkInOfferTo(user);
 
-    await fetch(link, { headers: { "user-agent": "MailClient/2.0" } });
+    await confirm(link, { "user-agent": "MailClient/2.0" });
 
     expect((await marketingRecordsOf(user)).at(-1)).toMatchObject({
       type: "marketing_email",
@@ -198,10 +231,21 @@ describe("the unsubscribe link in a marketing email", () => {
     const link = await linkInOfferTo(user);
     const recordsBefore = (await marketingRecordsOf(user)).length;
 
-    await Promise.all([follow(link, "POST"), follow(link)]);
-    await follow(link);
+    await Promise.all([follow(link, "POST"), confirm(link)]);
+    await confirm(link);
 
     expect((await marketingRecordsOf(user)).length).toBe(recordsBefore + 1);
+  });
+
+  test("opened by a mail scanner, records nothing and leaves the player opted in", async () => {
+    const user = await optedIn();
+    const link = await linkInOfferTo(user);
+    const recordsBefore = (await marketingRecordsOf(user)).length;
+
+    await Promise.all([fetch(link), fetch(link, { method: "HEAD" })]);
+
+    expect((await preferencesOf(user)).notifMarketingEmail).toBe(true);
+    expect((await marketingRecordsOf(user)).length).toBe(recordsBefore);
   });
 
   test("tampered with, records nothing and leaves the player opted in", async () => {

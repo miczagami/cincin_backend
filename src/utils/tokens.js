@@ -2,9 +2,9 @@ const jwt = require("jsonwebtoken");
 const config = require("../config");
 
 /**
- * The claims of a token we signed for `type` ("access", "refresh" or "email_verify"), or null when
- * we signed it for another use. All our tokens share one secret and name their player, so the
- * signature alone doesn't say what a token may be used for.
+ * The claims of a token we signed for `type` ("access", "refresh", "email_verify" or "social_signup"),
+ * or null when we signed it for another use. All our tokens share one secret, and most name their
+ * player, so the signature alone doesn't say what a token may be used for.
  * Throws jsonwebtoken's errors for a token we didn't sign or one that has expired.
  */
 function verifyToken(token, type) {

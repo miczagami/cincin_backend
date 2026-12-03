@@ -345,6 +345,7 @@ async function handleWebhookEvent(event) {
 async function handleCheckoutCompleted(session) {
   const userId = session.metadata?.userId;
   if (!userId) return;
+  if (await endedForDeletedAccount(userId, session.subscription)) return;
 
   await prisma.user.update({
     where: { id: userId },
@@ -353,6 +354,19 @@ async function handleCheckoutCompleted(session) {
       subscriptionPlan: session.metadata.plan || "monthly",
     },
   });
+}
+
+/**
+ * A Checkout session stays open for a day, so a player can pay after deleting their account. A
+ * deleted player must never be billed (#38): the subscription that payment started is canceled at
+ * once, and not taken up. Resolves to whether it was.
+ */
+async function endedForDeletedAccount(userId, subscriptionId) {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { deletedAt: true } });
+  if (!user?.deletedAt) return false;
+  await cancelInStripe(getStripe(), subscriptionId);
+  console.log(`[Subscription] Canceled subscription ${subscriptionId} started after user ${userId} deleted their account`);
+  return true;
 }
 
 async function handleSubscriptionCreated(subscription) {
@@ -434,6 +448,7 @@ async function handlePaymentFailed(invoice) {
  * Activate a subscription for a user.
  */
 async function activateSubscription(userId, subscription) {
+  if (await endedForDeletedAccount(userId, subscription.id)) return;
   const isTrial = subscription.status === "trialing";
 
   await prisma.user.update({

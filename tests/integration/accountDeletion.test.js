@@ -259,3 +259,43 @@ test("a deleted player still in a club is sent nothing, in the app or by email, 
   // season_ended is one of the types also emailed: no send was even tried
   expect(run.output()).not.toMatch(new RegExp(`\\[Email[^\\]]*\\].*user ${player.id}`));
 });
+
+/** A player who opened Stripe Checkout (valid for a day) and then deleted their account. */
+async function deletedMidCheckout() {
+  const player = await createUser();
+  const stripe = { stripeCustomerId: `cus_${player.id}`, newSubscriptionId: `sub_new_${player.id}` };
+  await prisma.user.update({ where: { id: player.id }, data: { stripeCustomerId: stripe.stripeCustomerId } });
+  expect((await api.delete("/users/me", { token: await api.login(player.email) })).status).toBe(200);
+  mockStripeApi.subscriptions.cancel.mockResolvedValue({ id: stripe.newSubscriptionId, status: "canceled" });
+  return { ...player, ...stripe };
+}
+
+const proDetailsOf = (id) => prisma.user.findUnique({
+  where: { id }, select: { subscriptionTier: true, subscriptionId: true },
+});
+
+test("a checkout the player completes after deleting their account is canceled in Stripe at once, not taken up", async () => {
+  const player = await deletedMidCheckout();
+
+  const res = await stripeSends("checkout.session.completed", {
+    id: "cs_test_late", object: "checkout.session", customer: player.stripeCustomerId,
+    subscription: player.newSubscriptionId, metadata: { userId: player.id, plan: "monthly" },
+  });
+
+  expect(res.status).toBe(200);
+  expect(mockStripeApi.subscriptions.cancel).toHaveBeenCalledWith(player.newSubscriptionId);
+  expect(await proDetailsOf(player.id)).toEqual({ subscriptionTier: "FREE", subscriptionId: null });
+});
+
+test("a subscription Stripe starts for a deleted account is canceled at once, and doesn't make the account Pro", async () => {
+  const player = await deletedMidCheckout();
+
+  const res = await stripeSends("customer.subscription.created", {
+    id: player.newSubscriptionId, object: "subscription", customer: player.stripeCustomerId, status: "active",
+    current_period_end: Math.floor(Date.now() / 1000) + 30 * 24 * 3600, metadata: {},
+  });
+
+  expect(res.status).toBe(200);
+  expect(mockStripeApi.subscriptions.cancel).toHaveBeenCalledWith(player.newSubscriptionId);
+  expect(await proDetailsOf(player.id)).toEqual({ subscriptionTier: "FREE", subscriptionId: null });
+});

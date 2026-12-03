@@ -12,7 +12,7 @@ const prisma = require("../config/database");
 const { AppError } = require("../utils/helpers");
 const subscriptionService = require("./subscriptionService");
 const { leaveEveryClub } = require("./cellarClubService");
-const { erasureDeadline } = require("./accountPurgeService");
+const { erasureDeadline, graceEndedFor } = require("./accountPurgeService");
 const { SOURCES, marketingConsents, recordConsents } = require("./consentService");
 
 // ═══════════════════════════════════════════
@@ -378,6 +378,40 @@ async function deleteAccount(userId) {
   };
 }
 
+/**
+ * Undo a deletion, for support (owner decision, 2026-12-03; scripts/restore-account.js), while the
+ * account is within its grace period. `who` is its email, in any letter case, or its user ID.
+ * Only the deletion is undone: the player signs in again, and what deleting the account ended
+ * (their subscription, their clubs) stays ended. Resolves to the account's { id, email, displayName }.
+ */
+async function restoreDeletedAccount(who) {
+  const matches = await prisma.user.findMany({
+    where: { OR: [{ id: who }, { email: { equals: who, mode: "insensitive" } }] },
+    select: { id: true, email: true, displayName: true, deletedAt: true, purgedAt: true },
+  });
+  if (matches.length === 0) throw new AppError(`No account has the email or user ID ${who}.`, 404);
+  // Emails are unique only as typed: two accounts can differ by letter case alone
+  if (matches.length > 1) {
+    throw new AppError(`${matches.length} accounts have that email in some letter case. Give the user ID instead.`, 409);
+  }
+  const [user] = matches;
+  if (user.purgedAt) {
+    throw new AppError(`Account ${user.id} was already erased by the purge; it can't be restored.`, 409);
+  }
+  if (!user.deletedAt) throw new AppError(`Account ${user.id} isn't deleted; there is nothing to restore.`, 409);
+
+  // Only within the grace period, checked in the same write: past it, the purge may be erasing the
+  // account at this moment
+  const { count } = await prisma.user.updateMany({
+    where: { id: user.id, purgedAt: null, deletedAt: { gt: graceEndedFor() } },
+    data: { deletedAt: null },
+  });
+  if (count === 0) {
+    throw new AppError(`Account ${user.id} is past its grace period and due to be erased; it can't be restored.`, 409);
+  }
+  return { id: user.id, email: user.email, displayName: user.displayName };
+}
+
 // ═══════════════════════════════════════════
 //  B2B DATA OPT-IN (Phase 4 — Section 8.5)
 // ═══════════════════════════════════════════
@@ -441,6 +475,7 @@ module.exports = {
   // Data privacy
   anonymiseData,
   deleteAccount,
+  restoreDeletedAccount,
   // B2B consent
   updateB2BConsent,
 };

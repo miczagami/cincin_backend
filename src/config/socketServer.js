@@ -792,6 +792,15 @@ function sendToSocket(socketId, event, data) {
 }
 
 /**
+ * Whether any player's socket is in the game's room on this server. Its round timers and
+ * reconnect windows run here too, so the game is still being run, however long since it last
+ * changed. Rooms are held in this process: the API runs as one instance.
+ */
+function isGameLive(gameId) {
+  return Boolean(io?.sockets.adapter.rooms.get(`game:${gameId}`)?.size);
+}
+
+/**
  * Get the Socket.io instance.
  */
 function getIO() {
@@ -806,4 +815,5 @@ module.exports = {
   sendToSocket,
   getIO,
   getLobbyState,
+  isGameLive,
 };

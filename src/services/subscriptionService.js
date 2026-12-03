@@ -378,6 +378,10 @@ async function handleSubscriptionDeleted(subscription) {
     },
   });
 
+  // A deleted account's subscription ends because the player deleted it (#38), not as a downgrade:
+  // what becomes of its clubs is the purge's business, and the player is owed no notice
+  if (user.deletedAt) return;
+
   // Handle club membership reduction (Section 8.2: downgrade to 1 club)
   await handleDowngradeClubMemberships(user.id);
 }

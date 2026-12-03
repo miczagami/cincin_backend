@@ -120,19 +120,10 @@ test("without Stripe (development), deleting an account with a stand-in subscrip
   }
 });
 
-test("Stripe's later customer.subscription.deleted webhook for the deleted account is accepted", async () => {
-  const player = await subscriber();
-  const token = await api.login(player.email);
-  mockStripeApi.subscriptions.cancel.mockResolvedValue({ id: player.subscriptionId, status: "canceled" });
-  expect((await api.delete("/users/me", { token })).status).toBe(200);
-  const payload = JSON.stringify({
-    id: "evt_deleted_account",
-    object: "event",
-    type: "customer.subscription.deleted",
-    data: { object: { id: player.subscriptionId, object: "subscription", customer: player.stripeCustomerId, status: "canceled" } },
-  });
-
-  const res = await fetch(`${server.url}/api/subscription/webhook`, {
+/** Stripe sends the API a signed webhook event of `type` about `object`. */
+function stripeSends(type, object) {
+  const payload = JSON.stringify({ id: `evt_${type}`, object: "event", type, data: { object } });
+  return fetch(`${server.url}/api/subscription/webhook`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -140,6 +131,50 @@ test("Stripe's later customer.subscription.deleted webhook for the deleted accou
     },
     body: payload,
   });
+}
+
+/** The player deletes their account, Stripe cancelling the subscription as asked. */
+async function deleteAccountOf(player) {
+  mockStripeApi.subscriptions.cancel.mockResolvedValue({ id: player.subscriptionId, status: "canceled" });
+  expect((await api.delete("/users/me", { token: await api.login(player.email) })).status).toBe(200);
+}
+
+test("Stripe's later customer.subscription.deleted webhook for the deleted account is accepted", async () => {
+  const player = await subscriber();
+  await deleteAccountOf(player);
+
+  const res = await stripeSends("customer.subscription.deleted", {
+    id: player.subscriptionId, object: "subscription", customer: player.stripeCustomerId, status: "canceled",
+  });
 
   expect(res.status).toBe(200);
+});
+
+/** Clubs the player (a Pro subscriber, so allowed several) joined, run by another player. */
+async function clubsJoinedBy(player, count) {
+  const adminToken = await api.login((await createUser({ tier: "PRO" })).email);
+  const token = await api.login(player.email);
+  const clubIds = [];
+  for (let i = 0; i < count; i += 1) {
+    const { body: club } = await api.post("/clubs", { name: `Club ${i}`, seasonType: "ROLLING" }, { token: adminToken });
+    expect((await api.post("/clubs/join", { inviteCode: club.inviteCode }, { token })).status).toBe(200);
+    clubIds.push(club.id);
+  }
+  return clubIds;
+}
+
+test("the subscription ending for a deleted account doesn't take the player out of clubs or send them a downgrade notice", async () => {
+  const player = await subscriber();
+  const clubIds = await clubsJoinedBy(player, 2);
+  await deleteAccountOf(player);
+
+  const res = await stripeSends("customer.subscription.deleted", {
+    id: player.subscriptionId, object: "subscription", customer: player.stripeCustomerId, status: "canceled",
+  });
+
+  expect(res.status).toBe(200);
+  // Whether a deleted player stays in their clubs is the owner's call (#39), not a billing downgrade's
+  const memberships = await prisma.cellarMember.findMany({ where: { userId: player.id }, select: { clubId: true, leftAt: true } });
+  expect(memberships).toEqual(expect.arrayContaining(clubIds.map((clubId) => ({ clubId, leftAt: null }))));
+  expect(await prisma.notification.count({ where: { userId: player.id, type: "club_membership_reduced" } })).toBe(0);
 });

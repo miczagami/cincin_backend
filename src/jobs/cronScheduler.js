@@ -10,7 +10,8 @@ const { monitorCronJob, reportError } = require("../monitoring");
 //    3. Generate Quarterly Summaries (1st of Jan/Apr/Jul/Oct)
 //    4. Send weekly Cellar Club standings digest (Mondays)
 //    5. Send season-ending-soon reminders (daily)
-//    6. Expire multi-device games left idle in progress (hourly)
+//    6. Expire multi-device games left idle in progress, and cancel
+//       expired lobbies (hourly)
 //    7. Purge deleted accounts past the grace period (daily)
 //
 //  Uses node-cron for scheduling. Each run checks in to a Sentry
@@ -78,14 +79,17 @@ const JOBS = [
     },
   },
   {
-    // 6. Expire idle games — hourly, at half past, clear of the jobs that run on the hour
+    // 6. Expire idle games and cancel expired lobbies — hourly, at half past, clear of the jobs
+    // that run on the hour
     name: "expire-idle-games",
     schedule: "30 * * * *",
-    starting: "Checking for idle games...",
+    starting: "Checking for idle games and expired lobbies...",
     label: "Idle game check",
     run: async () => {
-      const count = await expireIdleGames();
-      if (count > 0) console.log(`[Cron] Expired ${count} idle game(s)`);
+      const expired = await expireIdleGames();
+      if (expired > 0) console.log(`[Cron] Expired ${expired} idle game(s)`);
+      const cancelled = await cancelExpiredLobbies();
+      if (cancelled > 0) console.log(`[Cron] Cancelled ${cancelled} expired lobby/lobbies`);
     },
   },
   {
@@ -441,4 +445,25 @@ async function expireIdleGames({ now = new Date() } = {}) {
   return count;
 }
 
-module.exports = { initCronJobs, sendSeasonEndingReminders, expireIdleGames };
+/**
+ * Cancel the lobbies whose lobbyExpiresAt has passed by `now` (owner decision on #36). Nobody can
+ * join a lobby once it has expired (gameService.joinGame), and nothing else moves it out of the
+ * lobby, so it would stay there for good. A lobby with no expiry is left. As in expireIdleGames, a
+ * lobby with players in its room on this server is left: they can still start it. So nobody is in
+ * the room of a lobby cancelled here, and there is no one to tell; GET /state shows it cancelled.
+ * A cancelled lobby was never played: it gets no results, scores or palate stats, which count
+ * completed games. Resolves to how many lobbies were cancelled.
+ */
+async function cancelExpiredLobbies({ now = new Date() } = {}) {
+  const prisma = require("../config/database");
+  const { isGameLive } = require("../config/socketServer");
+  const stillExpired = { status: "LOBBY", lobbyExpiresAt: { lt: now } };
+  const expired = await prisma.game.findMany({ where: stillExpired, select: { id: true } });
+  const { count } = await prisma.game.updateMany({
+    where: { id: { in: expired.map((game) => game.id).filter((id) => !isGameLive(id)) }, ...stillExpired },
+    data: { status: "CANCELLED", endedAt: now },
+  });
+  return count;
+}
+
+module.exports = { initCronJobs, sendSeasonEndingReminders, expireIdleGames, cancelExpiredLobbies };

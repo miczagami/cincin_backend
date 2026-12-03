@@ -7,18 +7,19 @@ const { AppError } = require("../utils/helpers");
 const { appLink } = require("./appLinks");
 const { verifyIdToken } = require("./socialAuthService");
 const notificationService = require("./notificationService");
-const { recordConsents } = require("./consentService");
+const { recordConsents, requireDocumentsAgreed } = require("./consentService");
 
 const SALT_ROUNDS = 12;
 
 /**
  * Register a new user with email + password (Section 7.1).
  */
-async function signUp({ email, password, displayName, consents = [] }, context = {}) {
+async function signUp({ email, password, displayName, consents }, context = {}) {
   const existing = await prisma.user.findUnique({ where: { email } });
   if (existing) {
     throw new AppError("Email already registered", 409);
   }
+  requireDocumentsAgreed(consents);
 
   const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
 
@@ -40,7 +41,7 @@ async function signUp({ email, password, displayName, consents = [] }, context =
         emailVerified: true,
       },
     });
-    await recordConsents(tx, created.id, consents, { ...context, source: "signup" });
+    await recordConsents(tx, created.id, consents ?? [], { ...context, source: "signup" });
     return created;
   });
 

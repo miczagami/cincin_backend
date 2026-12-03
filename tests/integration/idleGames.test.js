@@ -302,6 +302,17 @@ describe("expired lobbies", () => {
     expect(await statusOf(game)).toBe("LOBBY");
   });
 
+  // Its players share one phone, so it never has a room to show it is still in use, and its host
+  // can start it however long after it expired
+  test("a pass-the-phone lobby is left in the lobby, however long ago it expired, and can still be started", async () => {
+    const game = await lobby({ multiplayerType: "PASS_THE_PHONE", lobbyExpiresAt: new Date(Date.now() - 60 * MINUTE) });
+
+    await sweepLobbiesAfter(game, 59 * MINUTE);
+
+    expect(await statusOf(game)).toBe("LOBBY");
+    expect((await api.post(`/games/${game.gameId}/start`, undefined, { token: game.token })).status).toBe(200);
+  });
+
   test("a lobby with no expiry is left in the lobby", async () => {
     const game = await lobby({ lobbyExpiresAt: null });
 

@@ -329,4 +329,48 @@ describe("expired lobbies", () => {
       socket.close();
     }
   });
+
+  const hostStart = ({ gameId, token }) => api.post(`/games/${gameId}/start`, undefined, { token });
+
+  // The host's start has locked the lobby, but not yet committed, when the sweep comes to cancel it
+  test("a lobby its host is starting when the sweep cancels lobbies keeps the host's start", async () => {
+    const game = await lobby();
+    const release = await holdWrites({
+      op: "UPDATE", table: "games", where: `NEW.id = '${game.gameId}' AND NEW.status = 'IN_PROGRESS'`,
+    });
+    let starting;
+    let sweep;
+    try {
+      starting = hostStart(game);
+      await faultedWriteStarted();
+      sweep = sweepLobbiesAfter(game, 1000);
+      await writeWaitingForRow();
+    } finally {
+      await release();
+      await clearWriteFault();
+    }
+
+    expect(await sweep).toBe(0);
+    expect((await starting).status).toBe(200);
+    expect(await statusOf(game)).toBe("IN_PROGRESS");
+  });
+
+  // The sweep has found the lobby expired, and the host starts it before the sweep cancels it
+  test("a lobby its host starts after the sweep found it expired keeps the host's start", async () => {
+    const game = await lobby();
+    const updateMany = prisma.game.updateMany.bind(prisma.game);
+    let starting;
+    const cancel = jest.spyOn(prisma.game, "updateMany").mockImplementationOnce(async (args) => {
+      starting = await hostStart(game);
+      return updateMany(args);
+    });
+    try {
+      expect(await sweepLobbiesAfter(game, 1000)).toBe(0);
+    } finally {
+      cancel.mockRestore();
+    }
+
+    expect(starting.status).toBe(200);
+    expect(await statusOf(game)).toBe("IN_PROGRESS");
+  });
 });

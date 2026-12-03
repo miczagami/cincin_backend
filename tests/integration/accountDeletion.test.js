@@ -360,6 +360,20 @@ test("a club the deleted player runs passes to its longest-standing member, and 
   expect(await prisma.clubActivity.count({ where: { clubId: club.id, type: "MEMBER_LEFT", actorId: player.id } })).toBe(1);
 });
 
+test("a club the deleted player still runs though a downgrade took her out of it is handed over too", async () => {
+  const player = await subscriber();
+  const sam = await createUser();
+  const club = await clubRunBy(player, [{ member: sam, joinedAt: new Date("2025-01-01") }]);
+  // As a downgrade to Free ends every membership but the oldest, whatever role it has
+  await prisma.cellarMember.update({ where: { clubId_userId: { clubId: club.id, userId: player.id } }, data: { leftAt: new Date() } });
+
+  await deleteAccountOf(player);
+
+  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).adminId).toBe(sam.id);
+  expect(await membershipOf(club.id, sam.id)).toEqual({ role: "ADMIN", leftAt: null });
+  expect(await membershipOf(club.id, player.id)).toEqual({ role: "MEMBER", leftAt: expect.any(Date) });
+});
+
 /** Mark the account deleted as deleting one did before 2026-12-03: its memberships untouched (as the purge leaves them too). */
 const deletedBeforeHandOvers = (member) => prisma.user.update({ where: { id: member.id }, data: { deletedAt: new Date("2026-11-15") } });
 
@@ -453,19 +467,19 @@ test("when handing her club over fails, neither the club nor the account changes
   expect(await prisma.clubActivity.count({ where: { clubId: club.id, type: "MEMBER_LEFT", actorId: player.id } })).toBe(1);
 });
 
-test("when stepping down from the club she archived fails, a retry doesn't archive it again", async () => {
+test("when stepping down from the club she runs alone fails, it isn't archived, and a retry archives it once", async () => {
   const player = await subscriber();
   const club = await clubRunBy(player);
   const token = await api.login(player.email);
   mockStripeApi.subscriptions.cancel.mockResolvedValue({ id: player.subscriptionId, status: "canceled" });
   await steppingDownFailsOnceFor(player);
   expect((await api.delete("/users/me", { token })).status).toBe(500);
-  const { archivedAt } = await prisma.cellarClub.findUnique({ where: { id: club.id } });
-  expect(archivedAt).toEqual(expect.any(Date));
+  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).archivedAt).toBeNull();
+  expect(await prisma.season.findMany({ where: { clubId: club.id }, select: { status: true } })).toEqual([{ status: "ACTIVE" }]);
 
   expect((await api.delete("/users/me", { token })).status).toBe(200);
 
-  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).archivedAt).toEqual(archivedAt);
+  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).archivedAt).toEqual(expect.any(Date));
   expect(await prisma.clubActivity.count({ where: { clubId: club.id, type: "SEASON_ENDED" } })).toBe(1);
   expect((await membershipOf(club.id, player.id)).leftAt).toEqual(expect.any(Date));
 });

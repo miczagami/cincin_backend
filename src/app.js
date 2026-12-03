@@ -3,7 +3,7 @@ const cors = require("cors");
 const helmet = require("helmet");
 const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
 const config = require("./config");
-const { verifyToken } = require("./utils/tokens");
+const { readToken } = require("./utils/tokens");
 const { errorHandler, notFoundHandler } = require("./middleware/errorHandler");
 const { clientIp } = require("./utils/clientIp");
 
@@ -50,11 +50,7 @@ const isRefresh = (req) => requestPath(req) === "/api/auth/refresh";
  * whose session has ended still names the player it was signed for.
  */
 function playerNamedBy(token, type) {
-  try {
-    return verifyToken(token, type)?.userId ?? null;
-  } catch {
-    return null;
-  }
+  return readToken(token, type)?.userId ?? null;
 }
 
 /**

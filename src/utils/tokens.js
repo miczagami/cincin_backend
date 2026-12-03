@@ -12,4 +12,13 @@ function verifyToken(token, type) {
   return claims.type === type ? claims : null;
 }
 
-module.exports = { verifyToken };
+/** verifyToken, but null in place of its errors: the claims of a good token of `type`, or null. */
+function readToken(token, type) {
+  try {
+    return verifyToken(token, type);
+  } catch {
+    return null; // not ours, expired, or no token at all
+  }
+}
+
+module.exports = { verifyToken, readToken };

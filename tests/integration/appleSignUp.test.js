@@ -277,6 +277,31 @@ describe("the sign-up token", () => {
     expect(await prisma.user.count({ where: { email } })).toBe(1);
   });
 
+  // As above, but the two finish at once: the tablet's account write comes while the phone's is held
+  test("of an Apple account finished on two devices at once signs the second into the account the first created", async () => {
+    const email = newEmail("appletwoatonce");
+    const phone = await startAppleSignUp(email);
+    const tablet = await startAppleSignUp(email);
+    const release = await holdWrites({ op: "INSERT", table: "users", where: `NEW.email = '${email}'` });
+    let results;
+    try {
+      const first = api.post("/auth/social/complete", { signupToken: phone, consents: agreed() });
+      await faultedWriteStarted();
+      const second = api.post("/auth/social/complete", { signupToken: tablet, consents: agreed() });
+      await writesWaiting(2);
+      await release();
+      results = await Promise.all([first, second]);
+    } finally {
+      await clearWriteFault();
+    }
+
+    expect(results.map((r) => r.status)).toEqual([200, 200]);
+    expect(results[1].body.user.id).toBe(results[0].body.user.id);
+    expect(await prisma.user.count({ where: { email } })).toBe(1);
+    // The tablet's token was used up signing in: it can't be used again
+    expect((await api.post("/auth/social/complete", { signupToken: tablet, consents: agreed() })).status).toBe(401);
+  });
+
   test("of an Apple account deleted since it was issued gets 401", async () => {
     const email = newEmail("appledeleted");
     const phone = await startAppleSignUp(email);

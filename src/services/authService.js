@@ -8,7 +8,7 @@ const { appLink } = require("./appLinks");
 const { verifyIdToken } = require("./socialAuthService");
 const notificationService = require("./notificationService");
 const { createWithConsents, requireDocumentsAgreed } = require("./consentService");
-const { verifyToken } = require("../utils/tokens");
+const { readToken } = require("../utils/tokens");
 
 const SALT_ROUNDS = 12;
 
@@ -210,18 +210,30 @@ async function completeSocialSignUp({ signupToken, displayName, consents }, cont
 
   // The identity got its account since the token was issued (a sign-up finished on another
   // device): sign that account in, as a sign-in with the provider would
-  let user = await findSocialAccount(claims.provider, identity);
-  if (user) {
-    if (user.deletedAt) throw new AppError("This account has been deleted", 401);
-    await useSignUpToken(prisma, claims);
-    return signInSocialAccount(user);
-  }
+  const existing = await findSocialAccount(claims.provider, identity);
+  if (existing) return signInWithSignUpToken(existing, claims);
 
   requireDocumentsAgreed(consents ?? []);
-  // The token is used up in the account's transaction: a sign-up that fails leaves it to try again
-  user = await createSocialAccount(claims.provider, identity, displayName, consents, context,
-    { first: (tx) => useSignUpToken(tx, claims) });
+  let user;
+  try {
+    // The token is used up in the account's transaction: a sign-up that fails leaves it to try again
+    user = await createSocialAccount(claims.provider, identity, displayName, consents, context,
+      { first: (tx) => useSignUpToken(tx, claims) });
+  } catch (err) {
+    // The other device's sign-up created the account while this one was creating it too (the
+    // account's email or provider ID is taken): sign in to that one, as when it came first
+    const raced = err.code === "P2002" && await findSocialAccount(claims.provider, identity);
+    if (!raced) throw err;
+    return signInWithSignUpToken(raced, claims);
+  }
 
+  return signInSocialAccount(user);
+}
+
+/** Sign in, with a sign-up token, to the account its identity got meanwhile, using the token up. */
+async function signInWithSignUpToken(user, claims) {
+  if (user.deletedAt) throw new AppError("This account has been deleted", 401);
+  await useSignUpToken(prisma, claims);
   return signInSocialAccount(user);
 }
 
@@ -229,12 +241,7 @@ const SIGNUP_TOKEN_INVALID = "This sign-up has expired. Please sign in again.";
 
 /** The claims of a sign-up token we signed and that hasn't expired; 401 for anything else. */
 function readSignUpToken(token) {
-  let claims = null;
-  try {
-    claims = verifyToken(token, "social_signup");
-  } catch {
-    // not ours, or expired
-  }
+  const claims = readToken(token, "social_signup");
   if (!claims) throw new AppError(SIGNUP_TOKEN_INVALID, 401);
   return claims;
 }

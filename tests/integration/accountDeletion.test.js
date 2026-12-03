@@ -318,6 +318,9 @@ test("deleting an account takes the player out of every club they were in, as le
     expect(club.members.map(({ userId }) => userId)).not.toContain(player.id);
     // The feed says she left, as it does when a player leaves; the purge later hides her name there
     expect(await prisma.clubActivity.count({ where: { clubId, type: "MEMBER_LEFT", actorId: player.id } })).toBe(1);
+    // A club she was only a member of keeps its admin, and stays open
+    expect(club.isAdmin).toBe(true);
+    expect(club.archivedAt).toBeNull();
   }
 });
 
@@ -355,6 +358,20 @@ test("a club the deleted player runs passes to its longest-standing member, and 
   expect(asAlex.isAdmin).toBe(true);
   expect(asAlex.members.map(({ userId }) => userId)).not.toContain(player.id);
   expect(await prisma.clubActivity.count({ where: { clubId: club.id, type: "MEMBER_LEFT", actorId: player.id } })).toBe(1);
+});
+
+test("between members who joined the club at the same moment, the deleted admin's club goes to the same one every time", async () => {
+  const player = await subscriber();
+  const [sam, alex] = [await createUser(), await createUser()];
+  const sameMoment = new Date("2025-06-01");
+  const club = await clubRunBy(player, [{ member: sam, joinedAt: sameMoment }, { member: alex, joinedAt: sameMoment }]);
+  const [first] = await prisma.cellarMember.findMany({
+    where: { clubId: club.id, userId: { in: [sam.id, alex.id] } }, orderBy: { id: "asc" }, take: 1,
+  });
+
+  await deleteAccountOf(player);
+
+  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).adminId).toBe(first.userId);
 });
 
 test("a club the deleted player runs alone is archived, as archiving it does, and she leaves it", async () => {

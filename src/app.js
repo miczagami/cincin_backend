@@ -81,9 +81,10 @@ const playerLimiter = rateLimit({
   },
 });
 
-// A strict per-IP limit on the routes that take credentials or send email, against guessing
-// passwords and codes. Refreshing a token and polling the age check aren't among them: a player
-// does those all the time, and is limited per player like any other request.
+// A strict per-IP limit on the routes that take credentials, send email or call the age check
+// provider, against guessing passwords and codes and running up provider bills. Refreshing a token
+// and polling the age check aren't among them: a player does those all the time, and is limited
+// per player like any other request.
 const CREDENTIAL_PATHS = [
   "/api/auth/signup",
   "/api/auth/login",
@@ -91,6 +92,10 @@ const CREDENTIAL_PATHS = [
   "/api/auth/password-reset", // and /password-reset/request
   "/api/auth/verify-email", // and /verify-email/resend
   "/api/auth/change-password",
+  // Starting and submitting an age check each call the provider, and a submitted check is billed
+  "/api/auth/age-verify/initiate",
+  "/api/auth/age-verify/submit",
+  "/api/auth/age-verify/manual", // as before this limit was narrowed; it is dev-only anyway
 ];
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,

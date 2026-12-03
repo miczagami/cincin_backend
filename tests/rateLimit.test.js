@@ -101,6 +101,32 @@ test("login attempts from one IP past the credential limit are refused, though n
   expect(await login(newIp())).toBe(400);
 });
 
+/** The status of one request to `path` from `ip`, with no token and an empty JSON body. */
+async function send(ip, method, path) {
+  const res = await fetch(`${server.base}${path}`, {
+    method,
+    headers: { "cf-connecting-ip": ip, ...(method !== "GET" && { "content-type": "application/json" }) },
+    ...(method !== "GET" && { body: "{}" }),
+  });
+  return res.status;
+}
+
+// Each request is refused before any lookup (a bad body or no token), so none reaches the database
+// or a provider. Past the credential limit the IP is refused, though the per-IP limit has room.
+test.each([
+  // Starting an age check, and submitting it, each call the provider (submitting is a billed check)
+  ["POST", "/api/auth/age-verify/initiate"],
+  ["POST", "/api/auth/age-verify/submit"],
+  ["POST", "/api/auth/age-verify/manual"],
+])("%s %s from one IP past the credential limit is refused", async (method, path) => {
+  const ip = newIp();
+
+  const sent = await statuses(3, () => send(ip, method, path));
+
+  expect(sent.slice(0, 2)).not.toContain(429);
+  expect(sent[2]).toBe(429);
+});
+
 // The age check page polls its status every few seconds while the provider checks the player
 test("a signed-in player polling their age check status isn't held to the credential limit", async () => {
   const token = signIn(prisma, { id: "player-poll", ageVerified: false });

@@ -1,9 +1,9 @@
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
-const jwt = require("jsonwebtoken");
 const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
 const config = require("./config");
+const { verifyToken } = require("./utils/tokens");
 const { errorHandler, notFoundHandler } = require("./middleware/errorHandler");
 
 const app = express();
@@ -42,26 +42,26 @@ const ipLimiter = rateLimit({
 app.use("/api/", ipLimiter);
 
 /**
- * The player a token we signed names, or null. Only its signature is checked, not its session:
- * a lookup on every request would cost more than the limit saves, and a token whose session has
- * ended still names the player it was signed for.
+ * The player a token we signed for `type` names, or null. Only its signature and use are checked,
+ * not its session: a lookup on every request would cost more than the limit saves, and a token
+ * whose session has ended still names the player it was signed for.
  */
-function playerOf(token) {
+function playerNamedBy(token, type) {
   try {
-    return jwt.verify(token, config.jwt.secret).userId ?? null;
+    return verifyToken(token, type)?.userId ?? null;
   } catch {
     return null;
   }
 }
 
 /**
- * The token that names the request's player: its access token, or for a token refresh, which has
- * none (it is how the app gets a new one), the refresh token in its body.
+ * The request's player: the one its access token names, or for a token refresh, which has none
+ * (it is how the app gets a new one), the one the refresh token in its body names.
  */
-function playerTokenOf(req) {
+function playerOf(req) {
   const authorization = req.get("authorization");
-  if (authorization?.startsWith("Bearer ")) return authorization.slice(7);
-  if (req.originalUrl.split("?")[0] === "/api/auth/refresh") return req.body?.refreshToken;
+  if (authorization?.startsWith("Bearer ")) return playerNamedBy(authorization.slice(7), "access");
+  if (req.originalUrl.split("?")[0] === "/api/auth/refresh") return playerNamedBy(req.body?.refreshToken, "refresh");
   return null;
 }
 
@@ -76,7 +76,7 @@ const playerLimiter = rateLimit({
   message: { error: "Too many requests. Please try again later." },
   ...limitOptions,
   keyGenerator: (req) => {
-    const player = playerOf(playerTokenOf(req));
+    const player = playerOf(req);
     return player ? `user:${player}` : limitOptions.keyGenerator(req);
   },
 });

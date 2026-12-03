@@ -56,6 +56,15 @@ test("two signed-in players behind one IP each get their own limit", async () =>
   expect(await probe(ip, { token: second })).toBe(404);
 });
 
+test("a player signed in on two devices has one limit across both", async () => {
+  const phone = jwt.sign({ userId: "player-j", sid: "session-phone", type: "access" }, config.jwt.secret);
+  const tablet = jwt.sign({ userId: "player-j", sid: "session-tablet", type: "access" }, config.jwt.secret);
+
+  expect(await statuses(2, () => probe(newIp(), { token: phone }))).toEqual([404, 404]);
+
+  expect(await statuses(2, () => probe(newIp(), { token: tablet }))).toEqual([404, 429]);
+});
+
 test("requests without a token are limited per IP", async () => {
   const ip = newIp();
 
@@ -70,6 +79,16 @@ test("requests with a token we didn't sign are limited per IP, whoever it names"
   const forgedToken = () => jwt.sign({ userId: `forged-${(forged += 1)}`, type: "access" }, "not-our-secret");
 
   expect(await statuses(4, () => probe(ip, { token: forgedToken() }))).toEqual([404, 404, 404, 429]);
+});
+
+// We sign other tokens with the same secret, naming the player too. An email verification link's
+// lasts a day and travels by email: sent from many addresses, it must not spend its owner's limit.
+test("a token that isn't an access token doesn't count against the player it names", async () => {
+  const emailToken = jwt.sign({ userId: "player-h", type: "email_verify" }, config.jwt.secret);
+
+  for (let i = 0; i < 4; i += 1) await probe(newIp(), { token: emailToken });
+
+  expect(await probe(newIp(), { token: accessToken("player-h") })).toBe(404);
 });
 
 test("one IP sending for many accounts is still stopped by the per-IP limit", async () => {
@@ -177,6 +196,14 @@ test("token refreshes count against the player the refresh token names, not agai
   expect(await statuses(4, () => refresh(ip, refreshToken("player-d")))).toEqual([401, 401, 401, 429]);
 
   expect(await refresh(ip, refreshToken("player-e"))).toBe(401);
+});
+
+test("a refresh carrying a token that isn't a refresh token doesn't count against the player it names", async () => {
+  const emailToken = jwt.sign({ userId: "player-i", type: "email_verify" }, config.jwt.secret);
+
+  for (let i = 0; i < 4; i += 1) await refresh(newIp(), emailToken);
+
+  expect(await probe(newIp(), { token: accessToken("player-i") })).toBe(404);
 });
 
 // The app, and the runbook's check that CLIENT_IP_HEADER arrives, read how many requests are left

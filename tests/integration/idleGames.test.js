@@ -395,4 +395,17 @@ describe("expired lobbies", () => {
     expect(await statusOf(game)).toBe("CANCELLED");
     expect(await prisma.round.count({ where: { gameId: game.gameId } })).toBe(0);
   });
+
+  // As before the sweep cancelled it: the lobby has expired, not started
+  test("joining or starting a lobby the sweep cancelled is refused as an expired lobby", async () => {
+    const game = await lobby();
+    await sweepLobbiesAfter(game, 1000);
+    const joinerToken = await api.login((await createUser()).email);
+
+    const joined = await api.post("/games/join", { gameCode: game.gameCode }, { token: joinerToken });
+    const started = await hostStart(game);
+
+    expect([joined.status, joined.body.error]).toEqual([400, "This game lobby has expired."]);
+    expect([started.status, started.body.error]).toEqual([400, "This game lobby has expired."]);
+  });
 });

@@ -135,10 +135,11 @@ async function joinGame(userId, gameCode) {
   });
 
   if (!game) throw new AppError("Game not found. Check the code and try again.", 404);
+  // A lobby is cancelled only once it has expired (cronScheduler.cancelExpiredLobbies)
+  const lobbyExpired = new AppError("This game lobby has expired.", 400);
+  if (game.status === "CANCELLED") throw lobbyExpired;
   if (game.status !== "LOBBY") throw new AppError("This game has already started.", 400);
-  if (game.lobbyExpiresAt && game.lobbyExpiresAt < new Date()) {
-    throw new AppError("This game lobby has expired.", 400);
-  }
+  if (game.lobbyExpiresAt && game.lobbyExpiresAt < new Date()) throw lobbyExpired;
 
   const existing = game.players.find(p => p.userId === userId);
   if (existing) return game;
@@ -219,7 +220,7 @@ async function startGame(gameId, hostId) {
 
   if (!game) throw new AppError("Game not found", 404);
   if (game.hostId !== hostId) throw new AppError("Only the host can start the game", 403);
-  if (game.status !== "LOBBY") throw new AppError("Game already started", 400);
+  if (game.status !== "LOBBY") throw notStartable(game.status);
 
   const totalPlayers = game.players.length + game.guestPlayers.length;
   if (totalPlayers < 2) throw new AppError("Need at least 2 players to start", 400);

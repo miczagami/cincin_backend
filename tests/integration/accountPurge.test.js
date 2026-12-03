@@ -40,6 +40,29 @@ beforeEach(() => {
   mockStripeApi.customers.del.mockImplementation(async (id) => ({ id, object: "customer", deleted: true }));
 });
 
+test("deleting an account tells the player when its personal data will be erased: by the purge run after the grace period", async () => {
+  const player = await createUser();
+  const token = await api.login(player.email);
+
+  const res = await api.delete("/users/me", { token });
+
+  expect(res.status).toBe(200);
+  // 30 days' grace, then up to a day until the daily purge runs
+  expect(Math.abs(Date.parse(res.body.erasedBy) - (Date.now() + 31 * DAY))).toBeLessThan(60 * 1000);
+  expect(res.body.message).toContain("within 31 days");
+});
+
+test("with no grace period, deleting an account says its data is erased within a day", async () => {
+  const player = await createUser();
+  const token = await api.login(player.email);
+  const { graceDays } = config.accountDeletion;
+  config.accountDeletion.graceDays = 0;
+
+  const res = await api.delete("/users/me", { token }).finally(() => { config.accountDeletion.graceDays = graceDays; });
+
+  expect(res.body.message).toContain("within 1 day.");
+});
+
 /** A player with a full profile who deleted their account `daysAgo` days ago. */
 async function deletedPlayer({ daysAgo }) {
   const player = await createUser({ name: "Jane Doe" });
@@ -267,13 +290,14 @@ test("the job deletes the player's Stripe customer", async () => {
 test("running the job again is harmless: nothing more is asked of Stripe, and the account stays erased", async () => {
   const player = await deleteAccountOf(await formerSubscriber(), { daysAgo: 31 });
   await purgeDeletedAccounts();
-  const erased = await profileOf(player.id);
+  const erased = await prisma.user.findUnique({ where: { id: player.id } });
   jest.clearAllMocks();
 
   await purgeDeletedAccounts();
 
   expect(mockStripeApi.customers.del).not.toHaveBeenCalled();
-  expect(await profileOf(player.id)).toEqual(erased);
+  // Left alone: not even written again
+  expect(await prisma.user.findUnique({ where: { id: player.id } })).toEqual(erased);
 });
 
 test("when Stripe fails, the account is still erased, and the next run deletes the customer", async () => {
@@ -360,6 +384,14 @@ describe("with Onfido checking ages", () => {
     await purgeDeletedAccounts();
 
     expect(onfidoCalls()).toEqual([`DELETE ${ONFIDO}/applicants/${player.ageVerifyRef}`]);
+  });
+
+  test("an account whose age Onfido never checked isn't sent to Onfido", async () => {
+    await deletedPlayer({ daysAgo: 31 });
+
+    await purgeDeletedAccounts();
+
+    expect(onfido).not.toHaveBeenCalled();
   });
 
   test("when Onfido fails, the account is still erased, the next run deletes the applicant, and later runs leave it be", async () => {

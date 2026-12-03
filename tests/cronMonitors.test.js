@@ -11,6 +11,7 @@ jest.mock("../src/config/database", () => ({
   season: { findMany: jest.fn(), findUnique: jest.fn() },
   user: { findMany: jest.fn(), findUnique: jest.fn() },
   gamePlayer: { count: jest.fn() },
+  $transaction: jest.fn(),
 }));
 
 const prisma = require("../src/config/database");
@@ -37,6 +38,7 @@ const SCHEDULE = [
   { name: "quarterly-summary", expression: "0 7 1 1,4,7,10 *" },
   { name: "weekly-standings", expression: "0 9 * * 1" },
   { name: "season-reminders", expression: "0 10 * * *" },
+  { name: "purge-deleted-accounts", expression: "0 3 * * *" },
 ];
 
 let cron;
@@ -55,7 +57,7 @@ afterEach(() => {
 });
 afterAll(() => sentry.stop());
 
-test("the five jobs are scheduled as named jobs, on their production schedules", () => {
+test("the six jobs are scheduled as named jobs, on their production schedules", () => {
   expect(cron.jobs.map(({ name, expression }) => ({ name, expression }))).toEqual(SCHEDULE);
 });
 
@@ -117,6 +119,10 @@ test.each([
     prisma.season.findMany.mockResolvedValue([{ id: "season-1", clubId: "club-1", club: { name: "Vine St", members: [] } }]);
     prisma.season.findUnique.mockRejectedValue(new Error("Item failed")); // its leaderboard
   }, {}],
+  ["purge-deleted-accounts", "a deleted account", () => {
+    prisma.user.findMany.mockResolvedValue([{ id: "user-7f3a", stripeCustomerId: null, ageVerifyRef: null }]);
+    prisma.$transaction.mockRejectedValue(new Error("Item failed")); // erasing its data
+  }, { user: { id: "user-7f3a" } }],
 ])("in %s, a failure for %s is reported, tagged with the job, while the run carries on", async (job, _item, arrange, extra) => {
   arrange();
 

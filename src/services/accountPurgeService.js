@@ -18,6 +18,15 @@ const PLACEHOLDER_NAME = "Deleted player";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
+ * The latest a deleted account's personal data is erased: the grace period, then up to a day until
+ * the daily purge runs. Also the number of days that is, for telling the player.
+ */
+function erasureDeadline(deletedAt) {
+  const days = config.accountDeletion.graceDays + 1;
+  return { erasedBy: new Date(deletedAt.getTime() + days * DAY_MS), days };
+}
+
+/**
  * Erase the personal data of every deleted account past the grace period.
  */
 async function purgeDeletedAccounts() {
@@ -32,7 +41,12 @@ async function purgeDeletedAccounts() {
   });
 
   for (const account of accounts) {
-    await eraseLocalData(account.id); // again, harmlessly, for an account with a step to retry
+    try {
+      await eraseLocalData(account.id); // again, harmlessly, for an account with a step to retry
+    } catch (err) {
+      // Left for the next run (purgedAt is still unset); the other accounts carry on
+      failed(account.id, "Personal data not erased", err);
+    }
     await tellProcessors(account);
   }
 }
@@ -62,9 +76,13 @@ async function processorStep(userId, what, step) {
     await step();
     console.log(`[AccountPurge] ${what} deleted for user ${userId}`);
   } catch (err) {
-    console.error(`[AccountPurge] ${what} not deleted for user ${userId}, retrying next run: ${err.message}`);
-    reportError(err, { userId, tags: { cron: "purge-deleted-accounts" } });
+    failed(userId, `${what} not deleted`, err);
   }
+}
+
+function failed(userId, what, err) {
+  console.error(`[AccountPurge] ${what} for user ${userId}, retrying next run: ${err.message}`);
+  reportError(err, { userId, tags: { cron: "purge-deleted-accounts" } });
 }
 
 /**
@@ -144,4 +162,4 @@ function deidentified(value, userId) {
   return { ...copy, displayName: PLACEHOLDER_NAME, avatarUrl: null };
 }
 
-module.exports = { purgeDeletedAccounts };
+module.exports = { purgeDeletedAccounts, erasureDeadline };

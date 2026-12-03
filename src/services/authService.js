@@ -7,7 +7,7 @@ const { AppError } = require("../utils/helpers");
 const { appLink } = require("./appLinks");
 const { verifyIdToken } = require("./socialAuthService");
 const notificationService = require("./notificationService");
-const { recordConsents, requireDocumentsAgreed } = require("./consentService");
+const { recordSignUpConsents, requireDocumentsAgreed } = require("./consentService");
 
 const SALT_ROUNDS = 12;
 
@@ -41,7 +41,7 @@ async function signUp({ email, password, displayName, consents }, context = {}) 
         emailVerified: true,
       },
     });
-    await recordConsents(tx, created.id, consents ?? [], { ...context, source: "signup" });
+    await recordSignUpConsents(tx, created.id, consents, context);
     return created;
   });
 
@@ -205,7 +205,7 @@ async function socialLogin({ provider, token, displayName, consents }, context =
           emailVerifiedAt: new Date(),
         },
       });
-      await recordConsents(tx, created.id, consents ?? [], { ...context, source: "signup" });
+      await recordSignUpConsents(tx, created.id, consents, context);
       return created;
     });
   } else if (user.deletedAt) {

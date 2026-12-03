@@ -41,6 +41,18 @@ async function recordConsents(db, userId, consents, { source, ip, userAgent }) {
 }
 
 /**
+ * Store the consents a sign-up sent (`consents` undefined: an app from before the agreement step,
+ * which offered none). The form always offers the marketing email box, unticked, so a sign-up that
+ * leaves it out still records it as declined: the proof it was offered and not ticked.
+ */
+async function recordSignUpConsents(db, userId, consents, context) {
+  if (!consents) return;
+  const marketingEmailOffered = { type: "marketing_email", version: config.consent.versions.marketing_email, granted: false };
+  const offered = consents.some((c) => c.type === "marketing_email") ? consents : [...consents, marketingEmailOffered];
+  await recordConsents(db, userId, offered, { ...context, source: "signup" });
+}
+
+/**
  * Refuse a sign-up that hasn't agreed to every document (`consents` undefined: none sent). The 409 names what to show again, so the
  * app can put the player back on the agreement step.
  */
@@ -88,5 +100,5 @@ async function eraseConsentPersonalData(tx, userId) {
 }
 
 module.exports = {
-  requestContext, recordConsents, requireDocumentsAgreed, documentsToAccept, marketingConsents, eraseConsentPersonalData,
+  requestContext, recordConsents, recordSignUpConsents, requireDocumentsAgreed, documentsToAccept, marketingConsents, eraseConsentPersonalData,
 };

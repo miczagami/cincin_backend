@@ -56,6 +56,19 @@ describe("email sign-up", () => {
     expect(records.map(({ provider, region }) => ({ provider, region }))).toEqual(Array(3).fill({ provider: null, region: null }));
   });
 
+  // The form always offers the marketing box: an app that leaves out an unticked box still offered it
+  test("a sign-up that leaves out marketing email records it as offered and declined", async () => {
+    const consents = agreed().filter((c) => c.type !== "marketing_email");
+    const res = await api.post("/auth/signup", { email: newEmail("nomarketing"), password: PASSWORD, displayName: "No Box", consents });
+    expect(res.status).toBe(201);
+
+    const records = await recordsOf(res.body.user.id);
+    expect(records.map(({ type, version, granted, source }) => ({ type, version, granted, source }))).toEqual(expect.arrayContaining([
+      { type: "marketing_email", version: config.consent.versions.marketing_email, granted: false, source: "signup" },
+    ]));
+    expect(records).toHaveLength(3);
+  });
+
   test("keeps the wording the app showed with the consent", async () => {
     const wording = "Send me news and offers by email. You can unsubscribe at any time.";
     const consents = agreed().map((c) => (c.type === "marketing_email" ? { ...c, wording } : c));
@@ -142,6 +155,8 @@ describe("email sign-up", () => {
   test("until consent is required, a sign-up from an app that sends no consents still creates the account", async () => {
     const res = await api.post("/auth/signup", { email: newEmail("oldapp"), password: PASSWORD, displayName: "Old App" });
     expect(res.status).toBe(201);
+    // That app showed no marketing box, so there is nothing to prove was offered
+    expect(await recordsOf(res.body.user.id)).toEqual([]);
   });
 
   test.each([
@@ -557,6 +572,15 @@ describe("Apple and Google sign-up", () => {
     ]));
     expect(records).toHaveLength(3);
     expect((await api.get("/users/me", { token: res.body.accessToken })).status).toBe(200);
+  });
+
+  test("a Google sign-up that leaves out marketing email records it as offered and declined", async () => {
+    const consents = agreed().filter((c) => c.type !== "marketing_email");
+    const res = await api.post("/auth/social", { provider: "GOOGLE", token: await googleToken(newEmail("googlenobox")), consents });
+    expect(res.status).toBe(200);
+
+    const records = await recordsOf(res.body.user.id);
+    expect(records.find((r) => r.type === "marketing_email")).toMatchObject({ granted: false, source: "signup" });
   });
 
   test("if the consents can't be stored, no Google account is created", async () => {

@@ -58,6 +58,18 @@ test("the email can be given in any letter case", async () => {
   expect((await prisma.user.findUnique({ where: { id: player.id } })).deletedAt).toBeNull();
 });
 
+test("a Gmail account is found by the address the player writes from, dots and +tag included, as sign-up stored it without them", async () => {
+  const player = await createUser();
+  const local = `janedoe${Date.now()}`;
+  // What sign-up stores for Jane.Doe…+cincin@gmail.com: express-validator's normalizeEmail()
+  await prisma.user.update({ where: { id: player.id }, data: { email: `${local}@gmail.com` } });
+  await deleteAccountOf({ ...player, email: `${local}@gmail.com` });
+
+  await restoreDeletedAccount(`Jane.Doe${local.slice("janedoe".length)}+cincin@gmail.com`);
+
+  expect((await prisma.user.findUnique({ where: { id: player.id } })).deletedAt).toBeNull();
+});
+
 test("an email two accounts share but for letter case is refused, asking for the user ID", async () => {
   const player = await deleteAccountOf(await createUser());
   await createUser().then(({ id }) => prisma.user.update({ where: { id }, data: { email: player.email.toUpperCase() } }));

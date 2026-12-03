@@ -15,13 +15,13 @@ On Sevalla: the API application → **Web terminal**, then run
 node scripts/restore-account.js <email or user ID>
 ```
 
-The email can be in any letter case. If two accounts share it but for letter case, the script asks for the user ID instead.
+Give the address the request came from, as the player wrote it: in any letter case, with any dots in a Gmail address, and with any `+tag` at Gmail, Outlook, Yahoo or iCloud. Sign-up stores those addresses without them, and the script matches either way. If it matches two accounts, the script asks for the user ID instead.
 
 The script says either `Restored account <user ID> (<email>).`, or why it restored nothing, and then fails (exit code 1):
 
 | It says | Meaning |
 |---|---|
-| `No account has the email or user ID …` | Check the spelling, or ask the player for the email they signed up with. |
+| `No account has the email or user ID …` | Check the spelling. The player may have signed up with another address (or Apple's private relay address): ask which. |
 | `… isn't deleted; there is nothing to restore.` | The account is open. If the player can't sign in, it's a sign-in problem, not a deletion. |
 | `… is past its grace period and due to be erased` | Too late: the purge erases it on its next daily run. |
 | `… was already erased by the purge` | Too late: the personal data is gone. The player can sign up again as a new player. |

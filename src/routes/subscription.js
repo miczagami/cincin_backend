@@ -1,7 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const subscriptionService = require("../services/subscriptionService");
-const { requireAuth, requireEmailVerified } = require("../middleware/auth");
+const { requireAuth, requireAuthBeforeConsent, requireEmailVerified } = require("../middleware/auth");
 const { validate } = require("../validators/auth");
 const { checkoutRules } = require("../validators/phase4");
 const config = require("../config");
@@ -18,10 +18,13 @@ const config = require("../config");
 //  POST   /api/subscription/reactivate  — Reactivate canceling subscription
 //  GET    /api/subscription/trial       — Check trial eligibility
 //  POST   /api/subscription/webhook     — Stripe webhook handler (no auth)
+//
+//  Seeing, managing and cancelling a subscription stay open to a player behind on the documents
+//  (requireAuthBeforeConsent): a player who won't accept new Terms must still be able to stop paying.
 // ═══════════════════════════════════════════════════════════════
 
 // GET /api/subscription/status
-router.get("/status", requireAuth, async (req, res, next) => {
+router.get("/status", requireAuthBeforeConsent, async (req, res, next) => {
   try {
     const status = await subscriptionService.getSubscriptionStatus(req.user.id);
     res.json(status);
@@ -43,7 +46,7 @@ router.post("/checkout", requireAuth, requireEmailVerified, checkoutRules, valid
 });
 
 // POST /api/subscription/portal
-router.post("/portal", requireAuth, async (req, res, next) => {
+router.post("/portal", requireAuthBeforeConsent, async (req, res, next) => {
   try {
     const session = await subscriptionService.createBillingPortalSession(req.user.id);
     res.json(session);
@@ -53,7 +56,7 @@ router.post("/portal", requireAuth, async (req, res, next) => {
 });
 
 // POST /api/subscription/cancel
-router.post("/cancel", requireAuth, async (req, res, next) => {
+router.post("/cancel", requireAuthBeforeConsent, async (req, res, next) => {
   try {
     const result = await subscriptionService.cancelSubscription(req.user.id);
     res.json(result);

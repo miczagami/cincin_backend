@@ -303,6 +303,64 @@ describe("what a player behind on the documents can still do", () => {
     expect((await api.delete("/users/me", { token })).status).toBe(200);
     expect((await prisma.user.findUnique({ where: { id: user.id } })).deletedAt).not.toBeNull();
   });
+
+  // A player who won't accept new Terms must still be able to stop paying
+  describe("with a subscription", () => {
+    let token;
+    beforeEach(async () => {
+      token = await api.login(user.email);
+      config.consent.required = false; // subscribed before the new Terms were published
+      expect((await api.post("/subscription/checkout", { plan: "monthly" }, { token })).status).toBe(200);
+      config.consent.required = true;
+    });
+
+    test("see their subscription", async () => {
+      const res = await api.get("/subscription/status", { token });
+      expect(res.status).toBe(200);
+    });
+
+    test("cancel their subscription", async () => {
+      expect((await api.post("/subscription/cancel", undefined, { token })).status).toBe(200);
+      expect((await prisma.user.findUnique({ where: { id: user.id } })).subscriptionStatus).toBe("canceled");
+    });
+
+    test("open billing to manage it", async () => {
+      expect((await api.post("/subscription/portal", undefined, { token })).status).toBe(200);
+    });
+  });
+
+  test.each([["/users/me/export"], ["/users/me/export/csv"]])("take a copy of their data from %s", async (path) => {
+    const token = await api.login(user.email);
+    expect((await api.get(path, { token })).status).toBe(200);
+  });
+
+  test("turn marketing off", async () => {
+    await prisma.user.update({ where: { id: user.id }, data: { notifMarketingEmail: true, notifMarketingPush: true } });
+    const token = await api.login(user.email);
+
+    const res = await api.patch("/users/me/notifications", { notifMarketingEmail: false, notifMarketingPush: false }, { token });
+
+    expect(res.status).toBe(200);
+    expect(await prisma.user.findUnique({ where: { id: user.id } }))
+      .toMatchObject({ notifMarketingEmail: false, notifMarketingPush: false });
+  });
+
+  test("anonymise their data", async () => {
+    const token = await api.login(user.email);
+    expect((await api.post("/users/me/anonymise", undefined, { token })).status).toBe(200);
+  });
+
+  test("stop push notifications to a device", async () => {
+    const token = await api.login(user.email);
+    expect((await api.delete("/notifications/push-token", { token, body: { token: "device-token" } })).status).toBe(200);
+  });
+
+  test("stop sharing their data with partners", async () => {
+    await prisma.user.update({ where: { id: user.id }, data: { b2bDataOptIn: true } });
+    const token = await api.login(user.email);
+    expect((await api.patch("/users/me/b2b-consent", { optIn: false }, { token })).status).toBe(200);
+    expect((await prisma.user.findUnique({ where: { id: user.id } })).b2bDataOptIn).toBe(false);
+  });
 });
 
 describe("giving consents when signed in", () => {

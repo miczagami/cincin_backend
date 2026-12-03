@@ -41,6 +41,9 @@ const ipLimiter = rateLimit({
 });
 app.use("/api/", ipLimiter);
 
+// A token refresh carries no access token (it is how the app gets a new one), only a refresh token
+const isRefresh = (req) => req.originalUrl.split("?")[0] === "/api/auth/refresh";
+
 /**
  * The player a token we signed for `type` names, or null. Only its signature and use are checked,
  * not its session: a lookup on every request would cost more than the limit saves, and a token
@@ -61,13 +64,12 @@ function playerNamedBy(token, type) {
 function playerOf(req) {
   const authorization = req.get("authorization");
   if (authorization?.startsWith("Bearer ")) return playerNamedBy(authorization.slice(7), "access");
-  if (req.originalUrl.split("?")[0] === "/api/auth/refresh") return playerNamedBy(req.body?.refreshToken, "refresh");
+  if (isRefresh(req)) return playerNamedBy(req.body?.refreshToken, "refresh");
   return null;
 }
 
 // A signed-in player's requests count against them, wherever they come from: a group on one
 // venue network, or a pass-the-phone game on one phone, would otherwise share one IP's limit.
-// Mounted after body parsing (below), so a refresh's token can be read.
 const playerLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: config.rateLimit.playerMax,
@@ -105,6 +107,10 @@ const authLimiter = rateLimit({
 });
 app.use(CREDENTIAL_PATHS, authLimiter);
 
+// Before body parsing, so a client past its limit is refused before its body is read. A refresh
+// is the exception: its player is named in its body, so it is limited once that is parsed (below).
+app.use("/api/", (req, res, next) => (isRefresh(req) ? next() : playerLimiter(req, res, next)));
+
 // ─── Webhooks need the raw body — mount BEFORE json parsing ───
 // (Stripe and the age-verification provider sign the exact bytes they send)
 app.use(WEBHOOK_PATHS, express.raw({ type: "*/*" }));
@@ -113,7 +119,7 @@ app.use(WEBHOOK_PATHS, express.raw({ type: "*/*" }));
 app.use(express.json({ limit: "10mb" })); // 10mb for image uploads
 app.use(express.urlencoded({ extended: true }));
 
-app.use("/api/", playerLimiter);
+app.use("/api/", (req, res, next) => (isRefresh(req) ? playerLimiter(req, res, next) : next()));
 
 // ─── Health checks ───
 // Liveness: the process is up and serving HTTP. No database call, so a slow or failing

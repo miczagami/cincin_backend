@@ -83,6 +83,21 @@ test("requests with a token we didn't sign are limited per IP, whoever it names"
 
 // We sign other tokens with the same secret, naming the player too. An email verification link's
 // lasts a day and travels by email: sent from many addresses, it must not spend its owner's limit.
+// A body is parsed only for a client the limit lets through: a flood of large bodies is refused
+// before any is read. A body that isn't JSON shows which came first.
+test("a client past its limit is refused before its body is read", async () => {
+  const ip = newIp();
+  await statuses(3, () => probe(ip));
+
+  const res = await fetch(`${server.base}/api/__limit-probe`, {
+    method: "POST",
+    headers: { "cf-connecting-ip": ip, "content-type": "application/json" },
+    body: "{not json",
+  });
+
+  expect(res.status).toBe(429);
+});
+
 test("a token that isn't an access token doesn't count against the player it names", async () => {
   const emailToken = jwt.sign({ userId: "player-h", type: "email_verify" }, config.jwt.secret);
 

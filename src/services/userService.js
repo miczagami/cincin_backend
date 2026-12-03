@@ -12,6 +12,7 @@ const prisma = require("../config/database");
 const { AppError } = require("../utils/helpers");
 const subscriptionService = require("./subscriptionService");
 const { erasureDeadline } = require("./accountPurgeService");
+const { marketingConsents, recordConsents } = require("./consentService");
 
 // ═══════════════════════════════════════════
 //  PROFILE (Section 3.3)
@@ -49,6 +50,8 @@ async function getProfile(userId) {
       notifWeeklyDigests: true,
       notifEmail: true,
       notifPush: true,
+      notifMarketingEmail: true,
+      notifMarketingPush: true,
       createdAt: true,
       _count: {
         select: {
@@ -107,9 +110,11 @@ async function updateProfile(userId, data) {
 // ═══════════════════════════════════════════
 
 /**
- * Update notification preferences (Section 10.3).
+ * Update notification preferences (Section 10.3). A change to a marketing preference is a consent
+ * given or withdrawn, so it also writes a consent record (`context`: { ip, userAgent }). `prefs.source`
+ * is "onboarding" when the change comes from the onboarding screen.
  */
-async function updateNotificationPrefs(userId, prefs) {
+async function updateNotificationPrefs(userId, prefs, context = {}) {
   const allowedPrefs = [
     "notifGameInvites", "notifCellarClubActivity", "notifSeasonReminders",
     "notifPalateUpdates", "notifWeeklyDigests", "notifEmail", "notifPush",
@@ -122,10 +127,16 @@ async function updateNotificationPrefs(userId, prefs) {
     }
   }
 
-  return prisma.user.update({
-    where: { id: userId },
-    data: updateData,
-    select: Object.fromEntries(allowedPrefs.map(k => [k, true])),
+  return prisma.$transaction(async (tx) => {
+    // Sets the marketing preferences along with their records. The onboarding screen says so;
+    // anything else is a change in Settings.
+    const source = prefs.source === "onboarding" ? "onboarding" : "settings";
+    await recordConsents(tx, userId, marketingConsents(prefs), { ...context, source });
+    return tx.user.update({
+      where: { id: userId },
+      data: updateData,
+      select: Object.fromEntries([...allowedPrefs, "notifMarketingEmail", "notifMarketingPush"].map(k => [k, true])),
+    });
   });
 }
 

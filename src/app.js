@@ -5,6 +5,7 @@ const jwt = require("jsonwebtoken");
 const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
 const config = require("./config");
 const { errorHandler, notFoundHandler } = require("./middleware/errorHandler");
+const { clientIp } = require("./utils/clientIp");
 
 const app = express();
 
@@ -22,8 +23,6 @@ const isWebhook = (req) => WEBHOOK_PATHS.includes(req.originalUrl.split("?")[0])
 
 // Behind a proxy every request arrives from the proxy's address, so key on the
 // client IP header it sets — otherwise all users would share one limit
-const clientIp = (req) =>
-  (config.clientIpHeader && req.get(config.clientIpHeader)?.split(",")[0].trim()) || req.ip;
 const limitOptions = {
   keyGenerator: (req) => ipKeyGenerator(clientIp(req)),
   validate: { xForwardedForHeader: !config.clientIpHeader },
@@ -156,6 +155,7 @@ app.use("/api/games", require("./routes/games"));
 app.use("/api/scan", require("./routes/scan"));
 app.use("/api/bottles", require("./routes/bottles"));
 app.use("/api/clubs", require("./routes/cellarClubs"));
+app.use("/api/consents", require("./routes/consents"));                // Terms, Privacy, marketing consents
 
 // ─── API routes (Phase 4 — Profile & Monetisation) ───
 app.use("/api/palate", require("./routes/palateProfile"));         // Palate Profile dashboard

@@ -118,6 +118,24 @@ module.exports = {
   ageVerifyApiKey: process.env.AGE_VERIFY_API_KEY,
   ageVerifyWebhookSecret: process.env.AGE_VERIFY_WEBHOOK_SECRET,
 
+  // Consent records (backend#40). The current version of each document or wording a player agrees
+  // to; bumping the Terms or Privacy Policy version asks every player to accept it again. The
+  // matching documents must stay published at these versions. The defaults are placeholders until
+  // legal review settles the wording (frontend#19).
+  consent: {
+    versions: {
+      terms: process.env.TERMS_VERSION || "terms-draft",
+      privacy_policy: process.env.PRIVACY_POLICY_VERSION || "privacy-draft",
+      marketing_email: process.env.MARKETING_EMAIL_CONSENT_VERSION || "marketing-email-draft",
+      marketing_push: process.env.MARKETING_PUSH_CONSENT_VERSION || "marketing-push-draft",
+      biometric_id_check: process.env.BIOMETRIC_CONSENT_VERSION || "biometric-draft",
+    },
+    // Off until the app can show the acceptance step (frontend#73): while off, a sign-up that sends
+    // no consents is still let in, and a signed-in player behind on the documents is not stopped
+    // with 409 consent_required. Turning it on before the app ships the step locks every player out.
+    required: process.env.CONSENT_REQUIRED === "true",
+  },
+
   // Free tier limits (Section 8.1)
   freeTier: {
     maxScansPerMonth: 5,

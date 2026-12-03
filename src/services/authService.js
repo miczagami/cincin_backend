@@ -7,35 +7,42 @@ const { AppError } = require("../utils/helpers");
 const { appLink } = require("./appLinks");
 const { verifyIdToken } = require("./socialAuthService");
 const notificationService = require("./notificationService");
+const { recordConsents, requireDocumentsAgreed } = require("./consentService");
 
 const SALT_ROUNDS = 12;
 
 /**
  * Register a new user with email + password (Section 7.1).
  */
-async function signUp({ email, password, displayName }) {
+async function signUp({ email, password, displayName, consents }, context = {}) {
   const existing = await prisma.user.findUnique({ where: { email } });
   if (existing) {
     throw new AppError("Email already registered", 409);
   }
+  requireDocumentsAgreed(consents);
 
   const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
 
-  const user = await prisma.user.create({
-    data: {
-      email,
-      passwordHash,
-      displayName,
-      authProvider: "EMAIL",
-    },
-    select: {
-      id: true,
-      email: true,
-      displayName: true,
-      subscriptionTier: true,
-      ageVerified: true,
-      emailVerified: true,
-    },
+  // The account and the proof of what it agreed to are created together, or not at all
+  const user = await prisma.$transaction(async (tx) => {
+    const created = await tx.user.create({
+      data: {
+        email,
+        passwordHash,
+        displayName,
+        authProvider: "EMAIL",
+      },
+      select: {
+        id: true,
+        email: true,
+        displayName: true,
+        subscriptionTier: true,
+        ageVerified: true,
+        emailVerified: true,
+      },
+    });
+    await recordConsents(tx, created.id, consents ?? [], { ...context, source: "signup" });
+    return created;
   });
 
   const tokens = await startSession(user.id);
@@ -167,7 +174,7 @@ async function login({ email, password }) {
  * Identity comes only from the verified provider ID token.
  * Creates an account if none exists, logs in if it does.
  */
-async function socialLogin({ provider, token, displayName }) {
+async function socialLogin({ provider, token, displayName, consents }, context = {}) {
   const identity = await verifyIdToken(provider, token);
 
   // 1. Returning social user
@@ -184,15 +191,22 @@ async function socialLogin({ provider, token, displayName }) {
     if (!identity.email || !identity.emailVerified) {
       throw new AppError("A verified email is required to create an account", 400);
     }
-    user = await prisma.user.create({
-      data: {
-        email: identity.email,
-        displayName: (displayName || identity.name || identity.email.split("@")[0]).slice(0, 50),
-        authProvider: provider,
-        socialProviderId: identity.providerUserId,
-        emailVerified: true, // verified by the provider
-        emailVerifiedAt: new Date(),
-      },
+    // Apple and Google answer before the app's agreement step: a new account is refused with
+    // consent_required, and the app sends the same sign-in again with the consents (decision 1, B)
+    requireDocumentsAgreed(consents);
+    user = await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: {
+          email: identity.email,
+          displayName: (displayName || identity.name || identity.email.split("@")[0]).slice(0, 50),
+          authProvider: provider,
+          socialProviderId: identity.providerUserId,
+          emailVerified: true, // verified by the provider
+          emailVerifiedAt: new Date(),
+        },
+      });
+      await recordConsents(tx, created.id, consents ?? [], { ...context, source: "signup" });
+      return created;
     });
   } else if (user.deletedAt) {
     throw new AppError("This account has been deleted", 401);

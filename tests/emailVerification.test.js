@@ -4,11 +4,17 @@
 const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
 
-jest.mock("../src/config/database", () => ({
-  user: { findUnique: jest.fn(), update: jest.fn(), create: jest.fn() },
-  session: { create: jest.fn(), deleteMany: jest.fn(), findUnique: jest.fn() },
-  passwordReset: { create: jest.fn(), findUnique: jest.fn() },
-}));
+jest.mock("../src/config/database", () => {
+  const db = {
+    user: { findUnique: jest.fn(), update: jest.fn(), create: jest.fn() },
+    session: { create: jest.fn(), deleteMany: jest.fn(), findUnique: jest.fn() },
+    passwordReset: { create: jest.fn(), findUnique: jest.fn() },
+    consentRecord: { createMany: jest.fn() },
+  };
+  // Sign-up creates the account in a transaction: run it against the same mocks
+  db.$transaction = jest.fn((fn) => fn(db));
+  return db;
+});
 jest.mock("../src/services/notificationService", () => ({ sendAccountEmail: jest.fn(async () => true) }));
 
 const prisma = require("../src/config/database");

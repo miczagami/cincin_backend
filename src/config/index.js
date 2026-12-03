@@ -31,6 +31,9 @@ module.exports = {
   port: parseInt(process.env.PORT, 10) || 4000,
   // The app's public URL, used in emails, push links and Stripe returns. Local dev sets APP_URL (see .env.example).
   appUrl: process.env.APP_URL || "https://app.playcincin.com",
+  // The API's own public URL, without /api: links that must reach the API itself, such as the
+  // unsubscribe link in emails (#41). Local dev sets API_URL (see .env.example).
+  apiUrl: process.env.API_URL || "https://api.playcincin.com",
   corsOrigin: process.env.CORS_ORIGIN
   ? process.env.CORS_ORIGIN.split(',').map(s => s.trim())
   : 'http://localhost:3000',

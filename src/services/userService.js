@@ -10,6 +10,7 @@
 
 const prisma = require("../config/database");
 const { AppError } = require("../utils/helpers");
+const subscriptionService = require("./subscriptionService");
 
 // ═══════════════════════════════════════════
 //  PROFILE (Section 3.3)
@@ -334,6 +335,10 @@ async function anonymiseData(userId) {
  * Permanently delete account and all associated data (Section 3.8).
  */
 async function deleteAccount(userId) {
+  // Stop the billing before the account goes: a deleted player can't sign in to cancel. If Stripe
+  // fails, this throws and the account stays, so the player can try again (no silent half-delete).
+  await subscriptionService.cancelSubscriptionNow(userId);
+
   // Soft delete — mark as deleted, then a background job handles hard deletion
   await prisma.user.update({
     where: { id: userId },

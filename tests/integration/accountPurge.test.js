@@ -8,15 +8,7 @@ process.env.STRIPE_SECRET_KEY = "sk_test_cincinAccountPurge";
 const mockStripeApi = {
   customers: { del: jest.fn() },
 };
-jest.mock("stripe", () => {
-  const Actual = jest.requireActual("stripe");
-  // The real SDK (errors), with the calls that reach Stripe's servers mocked
-  function Stripe(...args) {
-    return Object.assign(new Actual(...args), mockStripeApi);
-  }
-  Stripe.errors = Actual.errors;
-  return Stripe;
-});
+jest.mock("stripe", () => require("./helpers").stripeWithMockedCalls(mockStripeApi));
 
 const { errors: StripeErrors } = jest.requireActual("stripe");
 const config = require("../../src/config");
@@ -153,6 +145,7 @@ async function ownRecords(player) {
   });
   await prisma.offlineSyncQueue.create({ data: { userId, gamePayload: { localId: "l1" } } });
   await prisma.affiliateClick.create({ data: { userId, affiliateLinkId: link.id, bottleId: BOTTLE_ID, partner: "Cellar Co" } });
+  await prisma.sponsoredBonus.create({ data: { userId, bottleId: BOTTLE_ID, gameId: game.id, points: 10 } });
 }
 
 /** How many records of each kind in ownRecords are left that are the player's. */
@@ -168,6 +161,7 @@ async function ownRecordsLeft(userId) {
     engagementSummaries: await prisma.engagementSummary.count(where),
     offlineSyncs: await prisma.offlineSyncQueue.count(where),
     affiliateClicks: await prisma.affiliateClick.count(where),
+    sponsoredBonuses: await prisma.sponsoredBonus.count(where),
   };
 }
 
@@ -187,6 +181,7 @@ test("an account past the grace period has none of its own records left after th
     engagementSummaries: 0,
     offlineSyncs: 0,
     affiliateClicks: 0,
+    sponsoredBonuses: 0,
   });
 });
 
@@ -225,6 +220,38 @@ test("an account past the grace period has no age-check, taste or billing detail
     subscriptionCurrentPeriodEnd: null,
     trialStartedAt: null,
     trialEndsAt: null,
+  });
+});
+
+test("an account past the grace period keeps no consent, notification settings, email verification or subscriber standing after the job runs", async () => {
+  const player = await deletedPlayer({ daysAgo: 31 });
+  await prisma.user.update({
+    where: { id: player.id },
+    data: { b2bDataOptIn: true, notifPalateUpdates: true, notifWeeklyDigests: true, subscriptionTier: "PRO", subscriptionStatus: "canceled" },
+  });
+
+  await purgeDeletedAccounts();
+
+  expect(await prisma.user.findUnique({
+    where: { id: player.id },
+    select: {
+      b2bDataOptIn: true, emailVerified: true, emailVerifiedAt: true, notifGameInvites: true, notifCellarClubActivity: true,
+      notifSeasonReminders: true, notifPalateUpdates: true, notifWeeklyDigests: true, notifEmail: true, notifPush: true,
+      subscriptionTier: true, subscriptionStatus: true,
+    },
+  })).toEqual({
+    b2bDataOptIn: false,
+    emailVerified: false,
+    emailVerifiedAt: null,
+    notifGameInvites: false,
+    notifCellarClubActivity: false,
+    notifSeasonReminders: false,
+    notifPalateUpdates: false,
+    notifWeeklyDigests: false,
+    notifEmail: false,
+    notifPush: false,
+    subscriptionTier: "FREE",
+    subscriptionStatus: null,
   });
 });
 
@@ -271,6 +298,248 @@ test("a club's ended season still shows its standings and awards, the deleted pl
   expect(JSON.stringify(ended)).not.toMatch(/Jane Doe|jane\.png/);
 });
 
+/**
+ * Jane Doe's season in a club Sam Lee runs, played through the API: she joins, hosts a game with
+ * Sam, submits it, Sam approves it and ends the season (Jane winning), then removes her. Then she
+ * deletes her account. What the club recorded about her, and what Sam was told, names her.
+ */
+async function janesSeason() {
+  const admin = await createUser({ name: "Sam Lee" });
+  const adminToken = await api.login(admin.email);
+  const player = await createUser({ name: "Jane Doe" });
+  const token = await api.login(player.email);
+  const { body: club } = await api.post("/clubs", { name: "Friday Pours", seasonType: "ROLLING" }, { token: adminToken });
+  expect((await api.post("/clubs/join", { inviteCode: club.inviteCode }, { token })).status).toBe(200);
+  const game = await playedGame([player, admin]);
+  await prisma.game.update({ where: { id: game.id }, data: { endedAt: new Date() } });
+  expect((await api.post(`/clubs/${club.id}/games/${game.id}/tag`, undefined, { token })).status).toBe(200);
+  expect((await api.post(`/clubs/${club.id}/games/${game.id}/approve`, undefined, { token: adminToken })).status).toBe(200);
+  const { body: detail } = await api.get(`/clubs/${club.id}`, { token: adminToken });
+  expect((await api.post(`/clubs/${club.id}/seasons/${detail.activeSeason.id}/end`, undefined, { token: adminToken })).status).toBe(200);
+  expect((await api.delete(`/clubs/${club.id}/members/${player.id}`, { token: adminToken })).status).toBe(200);
+  await deleteAccountOf(player, { daysAgo: 31 });
+  return { player, admin, adminToken, club };
+}
+
+/** The club's activity feed as its admin sees it: the entry of each type, in order. */
+async function activityFeed(clubId, adminToken) {
+  const res = await api.get(`/clubs/${clubId}/activity?limit=50`, { token: adminToken });
+  expect(res.status).toBe(200);
+  return res.body.activities;
+}
+const activityOf = (feed, type) => feed.filter((activity) => activity.type === type).map((activity) => activity.data);
+
+test("the club activity feed shows the deleted player joining under a neutral placeholder", async () => {
+  const { club, adminToken } = await janesSeason();
+
+  await purgeDeletedAccounts();
+
+  expect(activityOf(await activityFeed(club.id, adminToken), "MEMBER_JOINED")).toEqual([{ displayName: "Deleted player" }]);
+});
+
+test("the club activity feed shows the game the deleted player submitted under a neutral placeholder", async () => {
+  const { club, adminToken } = await janesSeason();
+
+  await purgeDeletedAccounts();
+
+  expect(activityOf(await activityFeed(club.id, adminToken), "GAME_SUBMITTED")).toEqual([
+    expect.objectContaining({ displayName: "Deleted player" }),
+  ]);
+});
+
+test("the club activity feed shows the deleted player being removed under a neutral placeholder", async () => {
+  const { club, adminToken, player } = await janesSeason();
+
+  await purgeDeletedAccounts();
+
+  expect(activityOf(await activityFeed(club.id, adminToken), "MEMBER_REMOVED")).toEqual([
+    { displayName: "Deleted player", targetUserId: player.id },
+  ]);
+});
+
+test("the club activity feed shows the deleted player's leaderboard moves under a neutral placeholder", async () => {
+  const { club, adminToken, player, admin } = await janesSeason();
+
+  await purgeDeletedAccounts();
+
+  const moves = activityOf(await activityFeed(club.id, adminToken), "LEADERBOARD_CHANGE");
+  expect(moves.map(({ userId, displayName }) => ({ userId, displayName }))).toEqual(expect.arrayContaining([
+    { userId: player.id, displayName: "Deleted player" },
+    { userId: admin.id, displayName: "Sam Lee" },
+  ]));
+});
+
+test("the club activity feed shows the game the deleted player hosted being approved under a neutral placeholder", async () => {
+  const { club, adminToken } = await janesSeason();
+
+  await purgeDeletedAccounts();
+
+  expect(activityOf(await activityFeed(club.id, adminToken), "GAME_APPROVED")).toEqual([
+    expect.objectContaining({ hostName: "Deleted player" }),
+  ]);
+});
+
+test("the club activity feed shows the deleted player winning the season under a neutral placeholder", async () => {
+  const { club, adminToken } = await janesSeason();
+
+  await purgeDeletedAccounts();
+
+  expect(activityOf(await activityFeed(club.id, adminToken), "SEASON_ENDED")).toEqual([
+    expect.objectContaining({ winner: "Deleted player" }),
+  ]);
+});
+
+/** A club Sam Lee runs, with Jane Doe in it: { admin, adminToken, player, club }. */
+async function clubWithJane() {
+  const admin = await createUser({ name: "Sam Lee" });
+  const adminToken = await api.login(admin.email);
+  const player = await createUser({ name: "Jane Doe" });
+  const { body: club } = await api.post("/clubs", { name: "Friday Pours", seasonType: "ROLLING" }, { token: adminToken });
+  expect((await api.post("/clubs/join", { inviteCode: club.inviteCode }, { token: await api.login(player.email) })).status).toBe(200);
+  return { admin, adminToken, player, club };
+}
+
+test("the club activity feed shows the deleted player leaving under a neutral placeholder", async () => {
+  const { adminToken, player, club } = await clubWithJane();
+  expect((await api.post(`/clubs/${club.id}/leave`, undefined, { token: await api.login(player.email) })).status).toBe(200);
+  await deleteAccountOf(player, { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  expect(activityOf(await activityFeed(club.id, adminToken), "MEMBER_LEFT")).toEqual([{ displayName: "Deleted player" }]);
+});
+
+test("when the deleted player was the admin who removed someone, the feed keeps the removed player's name", async () => {
+  // Sam, who runs the club, removes Jane, then deletes his own account
+  const { admin: sam, adminToken, player: jane, club } = await clubWithJane();
+  expect((await api.delete(`/clubs/${club.id}/members/${jane.id}`, { token: adminToken })).status).toBe(200);
+  const member = await createUser({ name: "Alex Kim" });
+  expect((await api.post("/clubs/join", { inviteCode: club.inviteCode }, { token: await api.login(member.email) })).status).toBe(200);
+  await deleteAccountOf(sam, { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  const res = await api.get(`/clubs/${club.id}/activity`, { token: await api.login(member.email) });
+  expect(activityOf(res.body.activities, "MEMBER_REMOVED")).toEqual([{ displayName: "Jane Doe", targetUserId: jane.id }]);
+});
+
+/** The bodies of the notifications the player was sent, of the given type. */
+async function notified(player, type) {
+  const res = await api.get("/notifications?limit=100", { token: await api.login(player.email) });
+  expect(res.status).toBe(200);
+  return res.body.notifications.filter((n) => n.type === type).map((n) => n.body).sort();
+}
+
+test("the admin's notice that the deleted player joined their club names her with the placeholder, other members by name", async () => {
+  const { admin, player, club } = await clubWithJane();
+  const member = await createUser({ name: "Alex Kim" });
+  expect((await api.post("/clubs/join", { inviteCode: club.inviteCode }, { token: await api.login(member.email) })).status).toBe(200);
+  await deleteAccountOf(player, { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  expect(await notified(admin, "club_member_joined")).toEqual(["Alex Kim joined Friday Pours", "Deleted player joined Friday Pours"]);
+});
+
+test("the admin's notice of the game the deleted player submitted names her with the placeholder", async () => {
+  const { admin } = await janesSeason();
+
+  await purgeDeletedAccounts();
+
+  expect(await notified(admin, "club_game_submitted")).toEqual([
+    "Deleted player submitted a Penfolds Bin 389 Cabernet Shiraz for Friday Pours",
+  ]);
+});
+
+test("the club's notice that the deleted player won the season names her with the placeholder", async () => {
+  const { admin } = await janesSeason();
+
+  await purgeDeletedAccounts();
+
+  expect(await notified(admin, "season_ended")).toEqual(["Deleted player wins with 10 points!"]);
+});
+
+test("a weekly standings notice that named the deleted player as leader names her with the placeholder", async () => {
+  const { admin, player, club } = await clubWithJane();
+  // As the weekly digest (cronScheduler) words it
+  await prisma.notification.create({
+    data: {
+      userId: admin.id, type: "weekly_standings", title: "Friday Pours Weekly Update",
+      body: "Jane Doe leads with 10 pts. You're #2 with 9 pts.", data: { clubId: club.id },
+    },
+  });
+  await deleteAccountOf(player, { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  expect(await notified(admin, "weekly_standings")).toEqual(["Deleted player leads with 10 pts. You're #2 with 9 pts."]);
+});
+
+test("a season won by the deleted player in a club she never joined (she played in its games) names her with the placeholder", async () => {
+  const admin = await createUser({ name: "Sam Lee" });
+  const adminToken = await api.login(admin.email);
+  const player = await createUser({ name: "Jane Doe" });
+  const { body: club } = await api.post("/clubs", { name: "Friday Pours", seasonType: "ROLLING" }, { token: adminToken });
+  const game = await playedGame([player, admin]); // Jane scores more
+  await prisma.game.update({ where: { id: game.id }, data: { endedAt: new Date() } });
+  expect((await api.post(`/clubs/${club.id}/games/${game.id}/tag`, undefined, { token: adminToken })).status).toBe(200);
+  expect((await api.post(`/clubs/${club.id}/games/${game.id}/approve`, undefined, { token: adminToken })).status).toBe(200);
+  const { body: detail } = await api.get(`/clubs/${club.id}`, { token: adminToken });
+  expect((await api.post(`/clubs/${club.id}/seasons/${detail.activeSeason.id}/end`, undefined, { token: adminToken })).status).toBe(200);
+  await deleteAccountOf(player, { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  expect(await notified(admin, "season_ended")).toEqual(["Deleted player wins with 10 points!"]);
+});
+
+test("a notice naming the deleted player by a name she used before renaming herself names her with the placeholder", async () => {
+  const { admin, player } = await clubWithJane();
+  const renamed = await api.patch("/users/me", { displayName: "J. Doe" }, { token: await api.login(player.email) });
+  expect(renamed.status).toBe(200);
+  await deleteAccountOf(player, { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  expect(await notified(admin, "club_member_joined")).toEqual(["Deleted player joined Friday Pours"]);
+});
+
+test("notices naming other players stay as they were, even one with the deleted player's name in a club she had nothing to do with", async () => {
+  const { admin, adminToken, player, club } = await clubWithJane();
+  const join = async (name, inviteCode) => {
+    const other = await createUser({ name });
+    expect((await api.post("/clubs/join", { inviteCode }, { token: await api.login(other.email) })).status).toBe(200);
+  };
+  await join("Jane Doeson", club.inviteCode);
+  await prisma.user.update({ where: { id: admin.id }, data: { subscriptionTier: "PRO" } }); // to run a second club
+  const { body: otherClub } = await api.post("/clubs", { name: "Sunday Sips", seasonType: "ROLLING" }, { token: adminToken });
+  await join("Jane Doe", otherClub.inviteCode); // someone else of the same name
+  await deleteAccountOf(player, { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  expect(await notified(admin, "club_member_joined")).toEqual([
+    "Deleted player joined Friday Pours", "Jane Doe joined Sunday Sips", "Jane Doeson joined Friday Pours",
+  ]);
+});
+
+test("a notice naming the deleted player by the name she renamed herself to names her with the placeholder", async () => {
+  const { admin, player, club } = await clubWithJane();
+  const renamed = await api.patch("/users/me", { displayName: "J. Doe" }, { token: await api.login(player.email) });
+  expect(renamed.status).toBe(200);
+  await prisma.notification.create({
+    data: {
+      userId: admin.id, type: "weekly_standings", title: "Friday Pours Weekly Update",
+      body: "J. Doe leads with 10 pts. You're #2 with 9 pts.", data: { clubId: club.id },
+    },
+  });
+  await deleteAccountOf(player, { daysAgo: 31 });
+
+  await purgeDeletedAccounts();
+
+  expect(await notified(admin, "weekly_standings")).toEqual(["Deleted player leads with 10 pts. You're #2 with 9 pts."]);
+});
+
 /** A player who paid through Stripe once (their subscription long since ended). */
 async function formerSubscriber() {
   const player = await createUser({ name: "Jane Doe" });
@@ -287,6 +556,24 @@ test("the job deletes the player's Stripe customer", async () => {
   expect(mockStripeApi.customers.del).toHaveBeenCalledWith(player.stripeCustomerId);
 });
 
+// The purge works through every deleted account in the shared database, other tests' too, so each
+// test asks only about its own player's customer and applicant, and fails only those.
+
+/** How many times Stripe was asked to delete this customer. */
+const deletionsAskedOf = (customerId) => mockStripeApi.customers.del.mock.calls.filter(([id]) => id === customerId).length;
+
+/** Stripe answers deleting this customer with `error`: the first `times` it is asked, or every time. */
+function stripeRefusesToDelete(customerId, error, times = Infinity) {
+  let refused = 0;
+  mockStripeApi.customers.del.mockImplementation(async (id) => {
+    if (id === customerId && refused < times) {
+      refused += 1;
+      throw error;
+    }
+    return { id, object: "customer", deleted: true };
+  });
+}
+
 test("running the job again is harmless: nothing more is asked of Stripe, and the account stays erased", async () => {
   const player = await deleteAccountOf(await formerSubscriber(), { daysAgo: 31 });
   await purgeDeletedAccounts();
@@ -295,29 +582,25 @@ test("running the job again is harmless: nothing more is asked of Stripe, and th
 
   await purgeDeletedAccounts();
 
-  expect(mockStripeApi.customers.del).not.toHaveBeenCalled();
+  expect(mockStripeApi.customers.del).not.toHaveBeenCalledWith(player.stripeCustomerId);
   // Left alone: not even written again
   expect(await prisma.user.findUnique({ where: { id: player.id } })).toEqual(erased);
 });
 
 test("when Stripe fails, the account is still erased, and the next run deletes the customer", async () => {
   const player = await deleteAccountOf(await formerSubscriber(), { daysAgo: 31 });
-  mockStripeApi.customers.del.mockRejectedValueOnce(
-    StripeErrors.StripeError.generate({ type: "api_error", message: "Stripe is having a moment" })
-  );
+  stripeRefusesToDelete(player.stripeCustomerId, StripeErrors.StripeError.generate({ type: "api_error", message: "Stripe is having a moment" }), 1);
   await purgeDeletedAccounts();
   expect((await profileOf(player.id)).displayName).toBe("Deleted player");
 
   await purgeDeletedAccounts();
 
-  expect(mockStripeApi.customers.del.mock.calls).toEqual([[player.stripeCustomerId], [player.stripeCustomerId]]);
+  expect(deletionsAskedOf(player.stripeCustomerId)).toBe(2);
 });
 
 test("each processor step's outcome is logged by the player's user ID, never their email", async () => {
   const player = await deleteAccountOf(await formerSubscriber(), { daysAgo: 31 });
-  mockStripeApi.customers.del.mockRejectedValueOnce(
-    StripeErrors.StripeError.generate({ type: "api_error", message: "Stripe is having a moment" })
-  );
+  stripeRefusesToDelete(player.stripeCustomerId, StripeErrors.StripeError.generate({ type: "api_error", message: "Stripe is having a moment" }), 1);
   const failedRun = captureConsole();
   await purgeDeletedAccounts().finally(failedRun.restore);
   const retriedRun = captureConsole();
@@ -333,19 +616,20 @@ test("an account that never paid through Stripe isn't sent to Stripe", async () 
 
   await purgeDeletedAccounts();
 
-  expect(mockStripeApi.customers.del).not.toHaveBeenCalled();
+  // Every customer Stripe was asked to delete was one: none for a player without
+  expect(mockStripeApi.customers.del.mock.calls.filter(([id]) => !id)).toEqual([]);
 });
 
 test("a customer Stripe no longer has (deleted by hand in its dashboard) counts as deleted, and isn't asked for again", async () => {
-  await deleteAccountOf(await formerSubscriber(), { daysAgo: 31 });
-  mockStripeApi.customers.del.mockRejectedValue(StripeErrors.StripeError.generate({
-    type: "invalid_request_error", code: "resource_missing", message: "No such customer: 'cus_gone'",
+  const player = await deleteAccountOf(await formerSubscriber(), { daysAgo: 31 });
+  stripeRefusesToDelete(player.stripeCustomerId, StripeErrors.StripeError.generate({
+    type: "invalid_request_error", code: "resource_missing", message: `No such customer: '${player.stripeCustomerId}'`,
   }));
   await purgeDeletedAccounts();
 
   await purgeDeletedAccounts();
 
-  expect(mockStripeApi.customers.del).toHaveBeenCalledTimes(1);
+  expect(deletionsAskedOf(player.stripeCustomerId)).toBe(1);
 });
 
 describe("with Onfido checking ages", () => {
@@ -355,6 +639,19 @@ describe("with Onfido checking ages", () => {
   // Onfido's API, mocked: answers what each test says. Every other request (to the API under test) is real.
   const onfido = jest.fn();
   const onfidoCalls = () => onfido.mock.calls.map(([url, { method }]) => `${method} ${url}`);
+  // Only this test's applicant: the purge also reaches other tests' deleted accounts
+  const onfidoCallsFor = (ref) => onfidoCalls().filter((call) => call.endsWith(`/applicants/${ref}`));
+  /** Onfido answers requests about this applicant with `response()`: the first `times`, or every one. */
+  function onfidoAnswers(ref, response, times = Infinity) {
+    let answered = 0;
+    onfido.mockImplementation(async (url) => {
+      if (url.endsWith(`/applicants/${ref}`) && answered < times) {
+        answered += 1;
+        return response();
+      }
+      return new Response(null, { status: 204 });
+    });
+  }
 
   beforeAll(() => {
     config.ageVerifyProvider = "onfido";
@@ -383,7 +680,7 @@ describe("with Onfido checking ages", () => {
 
     await purgeDeletedAccounts();
 
-    expect(onfidoCalls()).toEqual([`DELETE ${ONFIDO}/applicants/${player.ageVerifyRef}`]);
+    expect(onfidoCallsFor(player.ageVerifyRef)).toEqual([`DELETE ${ONFIDO}/applicants/${player.ageVerifyRef}`]);
   });
 
   test("an account whose age Onfido never checked isn't sent to Onfido", async () => {
@@ -391,12 +688,13 @@ describe("with Onfido checking ages", () => {
 
     await purgeDeletedAccounts();
 
-    expect(onfido).not.toHaveBeenCalled();
+    // Every applicant Onfido was asked to delete was one: none for a player without
+    expect(onfidoCalls().filter((call) => /\/applicants\/(null|undefined)?$/.test(call))).toEqual([]);
   });
 
   test("when Onfido fails, the account is still erased, the next run deletes the applicant, and later runs leave it be", async () => {
     const player = await deleteAccountOf(await ageChecked(), { daysAgo: 31 });
-    onfido.mockImplementationOnce(async () => new Response('{"error":{"type":"internal_server_error"}}', { status: 500 }));
+    onfidoAnswers(player.ageVerifyRef, () => new Response('{"error":{"type":"internal_server_error"}}', { status: 500 }), 1);
     await purgeDeletedAccounts();
     expect((await profileOf(player.id)).displayName).toBe("Deleted player");
 
@@ -404,16 +702,16 @@ describe("with Onfido checking ages", () => {
     await purgeDeletedAccounts();
 
     const deleteApplicant = `DELETE ${ONFIDO}/applicants/${player.ageVerifyRef}`;
-    expect(onfidoCalls()).toEqual([deleteApplicant, deleteApplicant]);
+    expect(onfidoCallsFor(player.ageVerifyRef)).toEqual([deleteApplicant, deleteApplicant]);
   });
 
   test("an applicant Onfido no longer has counts as deleted, and isn't asked for again", async () => {
-    await deleteAccountOf(await ageChecked(), { daysAgo: 31 });
-    onfido.mockImplementation(async () => new Response('{"error":{"type":"resource_not_found"}}', { status: 404 }));
+    const player = await deleteAccountOf(await ageChecked(), { daysAgo: 31 });
+    onfidoAnswers(player.ageVerifyRef, () => new Response('{"error":{"type":"resource_not_found"}}', { status: 404 }));
     await purgeDeletedAccounts();
 
     await purgeDeletedAccounts();
 
-    expect(onfido).toHaveBeenCalledTimes(1);
+    expect(onfidoCallsFor(player.ageVerifyRef)).toHaveLength(1);
   });
 });

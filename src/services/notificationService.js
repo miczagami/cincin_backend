@@ -199,6 +199,7 @@ async function createNotification(
       notifMarketingEmail: true,
       notifMarketingPush: true,
       email: true,
+      deletedAt: true,
     },
   });
 
@@ -206,6 +207,9 @@ async function createNotification(
     console.warn(`[Notification] User ${userId} not found — skipping`);
     return null;
   }
+  // A deleted account (#38) has no one to tell: not in the app, nor by push or email, which would
+  // reach a player who asked to be gone. A club they are still in, say, notifies its members.
+  if (user.deletedAt) return null;
 
   // Check category-level opt-in
   const prefField = CATEGORY_PREF_MAP[type];

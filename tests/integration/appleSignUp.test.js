@@ -301,3 +301,20 @@ describe("the sign-up token", () => {
     expect(await prisma.usedSignUpToken.count()).toBeGreaterThan(0);
   });
 });
+
+describe("the sign-up token is only for finishing a sign-up", () => {
+  test("it doesn't authenticate a request as an access token", async () => {
+    const signupToken = await startAppleSignUp(newEmail("appleasaccess"));
+
+    expect((await api.get("/users/me", { token: signupToken })).status).toBe(401);
+  });
+
+  test("it can't be refreshed into a session", async () => {
+    const signupToken = await startAppleSignUp(newEmail("appleasrefresh"));
+
+    const res = await api.post("/auth/refresh", { refreshToken: signupToken });
+
+    expect(res.status).toBe(401);
+    expect(res.body.accessToken).toBeUndefined();
+  });
+});

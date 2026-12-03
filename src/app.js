@@ -88,7 +88,7 @@ const playerLimiter = rateLimit({
 const CREDENTIAL_PATHS = [
   "/api/auth/signup",
   "/api/auth/login",
-  "/api/auth/social",
+  "/api/auth/social", // and /social/complete, which finishes an Apple sign-up
   "/api/auth/password-reset", // and /password-reset/request
   "/api/auth/verify-email", // and /verify-email/resend
   "/api/auth/change-password",

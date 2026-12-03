@@ -4,6 +4,7 @@
  * changes them, to erase what they hold about a deleted player (eraseConsentPersonalData).
  */
 const config = require("../config");
+const prisma = require("../config/database");
 const { AppError } = require("../utils/helpers");
 const { clientIp } = require("../utils/clientIp");
 
@@ -13,6 +14,17 @@ const DOCUMENTS = ["terms", "privacy_policy"];
 const ACCEPTED_VERSION_FIELD = { terms: "termsVersion", privacy_policy: "privacyVersion" };
 // The preference each marketing consent turns on or off
 const MARKETING_PREFERENCE = { marketing_email: "notifMarketingEmail", marketing_push: "notifMarketingPush" };
+
+// Where in the app a consent was given, stored as each record's source
+const SOURCES = {
+  signup: "signup", // the sign-up form, or the agreement step finishing an Apple/Google sign-up
+  consentStep: "consent_step", // the agreement step a signed-in player is sent back to
+  ageCheck: "age_check", // the age check's consent screen
+  onboarding: "onboarding", // the notifications screen in onboarding
+  settings: "settings", // Settings
+};
+// The sources a signed-in player may name when giving consents (POST /api/consents)
+const GIVEN_SOURCES = [SOURCES.consentStep, SOURCES.ageCheck];
 
 /** Where a consent was given and from what device, stored with every record. */
 function requestContext(req) {
@@ -43,6 +55,26 @@ async function recordConsents(db, userId, consents, { source, ip, userAgent }) {
 }
 
 /**
+ * A signed-in player gives or withdraws consents, from the agreement step (`source` consent_step)
+ * or the age check's consent screen: the records and their effect on the player, together or not at all.
+ */
+function giveConsents(userId, consents, { source = SOURCES.consentStep, ...context }) {
+  return prisma.$transaction((tx) => recordConsents(tx, userId, consents, { ...context, source }));
+}
+
+/**
+ * Create an account (`data`, answering `select`) together with the consents its sign-up sent: the
+ * account and the proof of what it agreed to exist together, or not at all.
+ */
+function createWithConsents({ data, select }, consents, context) {
+  return prisma.$transaction(async (tx) => {
+    const created = await tx.user.create({ data, select });
+    await recordSignUpConsents(tx, created.id, consents, context);
+    return created;
+  });
+}
+
+/**
  * Store the consents a sign-up sent (`consents` undefined: an app from before the agreement step,
  * which offered none). The form always offers the marketing email box, unticked, so a sign-up that
  * leaves it out still records it as declined: the proof it was offered and not ticked.
@@ -51,7 +83,7 @@ async function recordSignUpConsents(db, userId, consents, context) {
   if (!consents) return;
   const marketingEmailOffered = { type: "marketing_email", version: config.consent.versions.marketing_email, granted: false };
   const offered = consents.some((c) => c.type === "marketing_email") ? consents : [...consents, marketingEmailOffered];
-  await recordConsents(db, userId, offered, { ...context, source: "signup" });
+  await recordConsents(db, userId, offered, { ...context, source: SOURCES.signup });
 }
 
 /**
@@ -102,5 +134,6 @@ async function eraseConsentPersonalData(tx, userId) {
 }
 
 module.exports = {
-  requestContext, recordConsents, recordSignUpConsents, requireDocumentsAgreed, documentsToAccept, marketingConsents, eraseConsentPersonalData,
+  SOURCES, GIVEN_SOURCES, requestContext, recordConsents, giveConsents, createWithConsents,
+  requireDocumentsAgreed, documentsToAccept, marketingConsents, eraseConsentPersonalData,
 };

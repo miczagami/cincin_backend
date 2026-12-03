@@ -12,7 +12,7 @@ const prisma = require("../config/database");
 const { AppError } = require("../utils/helpers");
 const subscriptionService = require("./subscriptionService");
 const { erasureDeadline } = require("./accountPurgeService");
-const { marketingConsents, recordConsents } = require("./consentService");
+const { SOURCES, marketingConsents, recordConsents } = require("./consentService");
 
 // ═══════════════════════════════════════════
 //  PROFILE (Section 3.3)
@@ -130,7 +130,7 @@ async function updateNotificationPrefs(userId, prefs, context = {}) {
   return prisma.$transaction(async (tx) => {
     // Sets the marketing preferences along with their records. The onboarding screen says so;
     // anything else is a change in Settings.
-    const source = prefs.source === "onboarding" ? "onboarding" : "settings";
+    const source = prefs.source === SOURCES.onboarding ? SOURCES.onboarding : SOURCES.settings;
     const current = await tx.user.findUnique({
       where: { id: userId }, select: { notifMarketingEmail: true, notifMarketingPush: true },
     });

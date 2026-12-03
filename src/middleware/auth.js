@@ -41,32 +41,50 @@ async function authenticateAccessToken(token) {
 }
 
 /**
+ * Authenticate a request from its bearer token. Answers 401 itself and returns null when it can't,
+ * so a caller stops there; otherwise attaches req.user (full user record) and req.sessionId and
+ * returns the user. Faults other than a bad token are thrown.
+ */
+async function authenticateRequest(req, res) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    res.status(401).json({ error: "Authentication required" });
+    return null;
+  }
+
+  let auth;
+  try {
+    auth = await authenticateAccessToken(authHeader.split(" ")[1]);
+  } catch (err) {
+    if (err.name === "TokenExpiredError") {
+      res.status(401).json({ error: "Token expired" });
+      return null;
+    }
+    if (err.name === "JsonWebTokenError") {
+      res.status(401).json({ error: "Invalid token" });
+      return null;
+    }
+    throw err;
+  }
+  if (!auth) {
+    res.status(401).json({ error: "Session expired. Please log in again." });
+    return null;
+  }
+
+  req.user = auth.user;
+  req.sessionId = auth.sessionId;
+  return auth.user;
+}
+
+/**
  * Require authentication, without asking for the current documents: for the routes a player
- * behind on them still needs (accept them, sign out, delete the account).
- * Attaches req.user (full user record) and req.sessionId.
+ * behind on them still needs (accept them, sign out, stop paying or being contacted, take their
+ * data, leave). Attaches req.user (full user record) and req.sessionId.
  */
 async function requireAuthBeforeConsent(req, res, next) {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      return res.status(401).json({ error: "Authentication required" });
-    }
-
-    const auth = await authenticateAccessToken(authHeader.split(" ")[1]);
-    if (!auth) {
-      return res.status(401).json({ error: "Session expired. Please log in again." });
-    }
-
-    req.user = auth.user;
-    req.sessionId = auth.sessionId;
-    next();
+    if (await authenticateRequest(req, res)) next();
   } catch (err) {
-    if (err.name === "TokenExpiredError") {
-      return res.status(401).json({ error: "Token expired" });
-    }
-    if (err.name === "JsonWebTokenError") {
-      return res.status(401).json({ error: "Invalid token" });
-    }
     next(err);
   }
 }
@@ -77,15 +95,18 @@ async function requireAuthBeforeConsent(req, res, next) {
  * app shows the agreement step again.
  */
 async function requireAuth(req, res, next) {
-  let signedIn = false;
-  await requireAuthBeforeConsent(req, res, (err) => (err ? next(err) : (signedIn = true)));
-  if (!signedIn) return;
+  try {
+    const user = await authenticateRequest(req, res);
+    if (!user) return;
 
-  if (config.consent.required) {
-    const required = documentsToAccept(req.user);
-    if (required.length) return res.status(409).json({ error: "consent_required", details: { required } });
+    if (config.consent.required) {
+      const required = documentsToAccept(user);
+      if (required.length) return res.status(409).json({ error: "consent_required", details: { required } });
+    }
+    next();
+  } catch (err) {
+    next(err);
   }
-  next();
 }
 
 /**

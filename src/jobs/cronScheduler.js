@@ -10,6 +10,7 @@ const { monitorCronJob, reportError } = require("../monitoring");
 //    3. Generate Quarterly Summaries (1st of Jan/Apr/Jul/Oct)
 //    4. Send weekly Cellar Club standings digest (Mondays)
 //    5. Send season-ending-soon reminders (daily)
+//    6. Expire multi-device games left idle in progress (hourly)
 //
 //  Uses node-cron for scheduling. Each run checks in to a Sentry
 //  cron monitor; a failure is logged and reported, and doesn't
@@ -73,6 +74,17 @@ const JOBS = [
     run: async () => {
       const count = await sendSeasonEndingReminders();
       console.log(`[Cron] Sent ${count} season-ending reminder(s)`);
+    },
+  },
+  {
+    // 6. Expire idle games — hourly, at half past, clear of the jobs that run on the hour
+    name: "expire-idle-games",
+    schedule: "30 * * * *",
+    starting: "Checking for idle games...",
+    label: "Idle game check",
+    run: async () => {
+      const count = await expireIdleGames();
+      if (count > 0) console.log(`[Cron] Expired ${count} idle game(s)`);
     },
   },
 ];

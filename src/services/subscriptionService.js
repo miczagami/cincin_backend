@@ -234,9 +234,14 @@ async function cancelSubscriptionNow(userId) {
   });
   if (!user?.subscriptionId || user.subscriptionStatus === "canceled") return;
 
-  // Mock mode's stand-in subscription lives only here, so recording it canceled ends it
+  // Mock mode's stand-in subscription lives only here: it ends as cancelling one does, but without
+  // the downgrade, as with Stripe (handleSubscriptionDeleted): a deleted account is no Free player
   const stripe = getStripe();
-  if (stripe) await stripe.subscriptions.cancel(user.subscriptionId);
+  if (!stripe) {
+    await endMockSubscription(userId);
+    return;
+  }
+  await stripe.subscriptions.cancel(user.subscriptionId);
 
   // Recorded at once, apart from the deletion: if the deletion then fails, the player's retry
   // finds it canceled and doesn't ask Stripe to cancel it a second time
@@ -538,6 +543,13 @@ async function createMockCheckoutSession(userId, plan) {
 }
 
 async function cancelMockSubscription(userId) {
+  await endMockSubscription(userId);
+  await handleDowngradeClubMemberships(userId);
+  return { message: "Mock subscription canceled." };
+}
+
+/** End a mock-mode stand-in subscription: the player is Free, with nothing left to cancel. */
+async function endMockSubscription(userId) {
   await prisma.user.update({
     where: { id: userId },
     data: {
@@ -546,9 +558,6 @@ async function cancelMockSubscription(userId) {
       subscriptionId: null,
     },
   });
-
-  await handleDowngradeClubMemberships(userId);
-  return { message: "Mock subscription canceled." };
 }
 
 module.exports = {

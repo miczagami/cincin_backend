@@ -104,21 +104,43 @@ test("a deletion retried after the database failed doesn't cancel the subscripti
   expect(mockStripeApi.subscriptions.cancel).toHaveBeenCalledTimes(1);
 });
 
-test("without Stripe (development), deleting an account with a stand-in subscription succeeds", async () => {
-  const player = await subscriber();
-  const token = await api.login(player.email);
+/** Run `fn` as in development, with no Stripe key: subscriptions are stand-ins, kept only here. */
+async function withoutStripe(fn) {
   const { secretKey } = config.stripe;
   config.stripe.secretKey = null;
   jest.spyOn(console, "warn").mockImplementation(() => {});
-
   try {
-    const res = await api.delete("/users/me", { token });
-
-    expect(res.status).toBe(200);
+    return await fn();
   } finally {
     config.stripe.secretKey = secretKey;
     console.warn.mockRestore();
   }
+}
+
+test("without Stripe (development), deleting an account ends its stand-in subscription, as cancelling one does", async () => {
+  const player = await subscriber();
+  const token = await api.login(player.email);
+
+  const res = await withoutStripe(() => api.delete("/users/me", { token }));
+
+  expect(res.status).toBe(200);
+  expect(await prisma.user.findUnique({
+    where: { id: player.id },
+    select: { subscriptionTier: true, subscriptionStatus: true, subscriptionId: true },
+  })).toEqual({ subscriptionTier: "FREE", subscriptionStatus: "canceled", subscriptionId: null });
+});
+
+test("without Stripe (development), deleting an account doesn't take the player out of clubs or send them a downgrade notice", async () => {
+  const player = await subscriber();
+  const { clubIds } = await clubsJoinedBy(player, 2);
+  const token = await api.login(player.email);
+
+  const res = await withoutStripe(() => api.delete("/users/me", { token }));
+
+  expect(res.status).toBe(200);
+  const memberships = await prisma.cellarMember.findMany({ where: { userId: player.id }, select: { clubId: true, leftAt: true } });
+  expect(memberships).toEqual(expect.arrayContaining(clubIds.map((clubId) => ({ clubId, leftAt: null }))));
+  expect(await prisma.notification.count({ where: { userId: player.id, type: "club_membership_reduced" } })).toBe(0);
 });
 
 /** Stripe sends the API a signed webhook event of `type` about `object`. */

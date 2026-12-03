@@ -93,3 +93,61 @@ describe("marketing push", () => {
     expect(mockFcmSend).not.toHaveBeenCalled();
   });
 });
+
+// Account, security, age-check and billing messages stay always on (backend#40): a player who turned
+// email or push off still hears that a payment failed
+describe("always-on messages", () => {
+  const PAYMENT_FAILED = { type: "payment_failed", title: "Payment failed", body: "Update your card to keep Pro." };
+
+  test("a failed payment is emailed to a player who turned email notifications off", async () => {
+    prisma.user.findUnique.mockResolvedValue(player({ notifEmail: false }));
+    const result = await notificationService.createNotification("user-1", PAYMENT_FAILED);
+    expect(result.emailSent).toBe(true);
+  });
+
+  test("a failed payment is pushed to a player who turned push notifications off", async () => {
+    prisma.user.findUnique.mockResolvedValue(player({ notifPush: false }));
+    const result = await notificationService.createNotification("user-1", PAYMENT_FAILED);
+    expect(result.pushSent).toBe(true);
+  });
+
+  test("losing club memberships with the plan is emailed to a player who turned email notifications off", async () => {
+    prisma.user.findUnique.mockResolvedValue(player({ notifEmail: false }));
+    const result = await notificationService.createNotification("user-1", {
+      type: "club_membership_reduced", title: "Club memberships updated", body: "You've been removed from 1 club(s).",
+    });
+    expect(result.emailSent).toBe(true);
+  });
+});
+
+describe("service messages", () => {
+  const SEASON_ENDED = { type: "season_ended", title: "Season over", body: "See the final standings." };
+
+  test("service push arrives for a player who hasn't opted in to marketing push", async () => {
+    prisma.user.findUnique.mockResolvedValue(player({ notifPush: true, notifMarketingPush: false }));
+    const result = await notificationService.createNotification("user-1", SEASON_ENDED);
+    expect(result.pushSent).toBe(true);
+  });
+
+  test("a player who turned email notifications off gets no service email", async () => {
+    prisma.user.findUnique.mockResolvedValue(player({ notifEmail: false, notifMarketingEmail: true }));
+    const result = await notificationService.createNotification("user-1", SEASON_ENDED);
+    expect(result.emailSent).toBe(false);
+  });
+
+  test("a player who turned push notifications off gets no service push", async () => {
+    prisma.user.findUnique.mockResolvedValue(player({ notifPush: false, notifMarketingPush: true }));
+    const result = await notificationService.createNotification("user-1", SEASON_ENDED);
+    expect(result.pushSent).toBe(false);
+  });
+});
+
+// A new type must be placed as always-on, service or marketing: guessing "service" could send
+// marketing without the opt-in
+test("a notification of a type that isn't tagged is refused, and nothing is sent", async () => {
+  prisma.user.findUnique.mockResolvedValue(player({ notifMarketingEmail: true, notifMarketingPush: true }));
+  await expect(notificationService.createNotification("user-1", { type: "brand_new_offer", title: "Hi", body: "New!" }))
+    .rejects.toThrow(/brand_new_offer/);
+  expect(prisma.notification.create).not.toHaveBeenCalled();
+  expect(mockFcmSend).not.toHaveBeenCalled();
+});

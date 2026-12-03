@@ -57,3 +57,66 @@ describe("tracking", () => {
     expect(msg.trackingSettings).toEqual({ clickTracking: { enable: false }, openTracking: { enable: false } });
   });
 });
+
+/** The href of the email's "Unsubscribe" link, or undefined when it has none. */
+const unsubscribeLinkIn = (html) => html.match(/<a href="([^"]+)"[^>]*>Unsubscribe<\/a>/)?.[1];
+const UNSUBSCRIBE_LINK = /^https:\/\/api\.test\/api\/unsubscribe\?token=[\w-]+\.[\w-]+\.[\w-]+$/;
+
+describe("unsubscribing", () => {
+  const originalApiUrl = config.apiUrl;
+  beforeEach(() => { config.apiUrl = "https://api.test"; });
+  afterEach(() => { config.apiUrl = originalApiUrl; });
+
+  test("a notification email carries an unsubscribe link to the API in its footer", async () => {
+    const msg = await emailFor(SERVICE_EMAIL);
+    expect(unsubscribeLinkIn(msg.html)).toMatch(UNSUBSCRIBE_LINK);
+  });
+
+  test("a notification email carries List-Unsubscribe headers for one-click unsubscribe, to the same link", async () => {
+    const msg = await emailFor(SERVICE_EMAIL);
+    expect(msg.headers).toEqual({
+      "List-Unsubscribe": `<${unsubscribeLinkIn(msg.html)}>`,
+      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+    });
+  });
+
+  test("a notification email sent with a SendGrid template gives the template the unsubscribe link", async () => {
+    process.env.SG_TEMPLATE_MONTHLY_WRAPPED = "d-wrapped";
+    try {
+      const msg = await emailFor(SERVICE_EMAIL);
+      expect(msg.templateId).toBe("d-wrapped");
+      expect(msg.dynamicTemplateData.unsubscribeUrl).toMatch(UNSUBSCRIBE_LINK);
+      expect(msg.headers["List-Unsubscribe"]).toBe(`<${msg.dynamicTemplateData.unsubscribeUrl}>`);
+    } finally {
+      delete process.env.SG_TEMPLATE_MONTHLY_WRAPPED;
+    }
+  });
+
+  // Billing and account messages reach the player whatever their settings, so there's nothing to
+  // unsubscribe from
+  test("an always-on email has no unsubscribe link and no List-Unsubscribe headers", async () => {
+    const msg = await emailFor(ALWAYS_ON_EMAIL);
+    expect(unsubscribeLinkIn(msg.html)).toBeUndefined();
+    expect(msg.headers).toBeUndefined();
+  });
+
+  test("an always-on email sent with a SendGrid template gives it no unsubscribe link", async () => {
+    process.env.SG_TEMPLATE_PAYMENT_FAILED = "d-payment";
+    try {
+      const msg = await emailFor(ALWAYS_ON_EMAIL);
+      expect(msg.dynamicTemplateData).not.toHaveProperty("unsubscribeUrl");
+    } finally {
+      delete process.env.SG_TEMPLATE_PAYMENT_FAILED;
+    }
+  });
+
+  test("an account email has no unsubscribe link and no List-Unsubscribe headers", async () => {
+    await notificationService.sendAccountEmail("taster@example.com", {
+      userId: "user-1", type: "password_reset", subject: "Reset your password", heading: "Reset your password",
+      body: "Tap the button below.", actionUrl: "https://app.test/auth/forgot-password?token=abc", actionLabel: "Reset password",
+    });
+    const msg = mockSend.mock.calls.at(-1)[0];
+    expect(unsubscribeLinkIn(msg.html)).toBeUndefined();
+    expect(msg.headers).toBeUndefined();
+  });
+});

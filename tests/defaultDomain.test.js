@@ -7,7 +7,7 @@ jest.mock("dotenv", () => ({ config: jest.fn() })); // a local .env must not lea
 const mockSend = jest.fn(async () => [{ statusCode: 202 }]);
 jest.mock("@sendgrid/mail", () => ({ setApiKey: jest.fn(), send: mockSend }));
 
-const UNSET = ["APP_URL", "EMAIL_FROM_ADDRESS", "EMAIL_FROM_NAME", "APNS_BUNDLE_ID"];
+const UNSET = ["APP_URL", "API_URL", "EMAIL_FROM_ADDRESS", "EMAIL_FROM_NAME", "APNS_BUNDLE_ID"];
 
 /** Load the notification service against config built with none of the domain settings set. */
 function loadWithDefaults() {
@@ -51,6 +51,16 @@ test("an email's links open the app on playcincin.com by default", () => {
   const html = notificationService.buildEmailHtml("payment_failed", { title: "Payment failed", body: "Update your card.", data: {} });
 
   expect(html).toContain('href="https://app.playcincin.com/settings"');
+});
+
+test("an email's unsubscribe link goes to the API on playcincin.com by default", async () => {
+  const { notificationService } = loadWithDefaults();
+
+  await notificationService.sendEmailNotification("taster@example.com", {
+    userId: "u1", title: "Season over", body: "See the final standings.", data: {}, type: "season_ended",
+  });
+
+  expect(mockSend.mock.calls.at(-1)[0].headers["List-Unsubscribe"]).toMatch(/^<https:\/\/api\.playcincin\.com\/api\/unsubscribe\?token=/);
 });
 
 test("iOS pushes go to the playcincin.com app by default", () => {

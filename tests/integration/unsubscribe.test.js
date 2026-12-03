@@ -3,21 +3,28 @@
  * email off at once. A link that was tampered with, has expired, or isn't an unsubscribe link
  * changes nothing.
  */
+jest.mock("@sendgrid/mail", () => ({ setApiKey: jest.fn(), send: jest.fn(async () => [{ statusCode: 202 }]) }));
+
+const sgMail = require("@sendgrid/mail");
 const { startServer, client, createUser } = require("./helpers");
 const config = require("../../src/config");
+const notificationService = require("../../src/services/notificationService");
 const { unsubscribeUrl } = require("../../src/services/emailUnsubscribe");
 
 let server;
 let api;
 const originalApiUrl = config.apiUrl;
+const originalKey = config.email.sendgridApiKey;
 
 beforeAll(async () => {
   server = await startServer();
   api = client(server.url);
   config.apiUrl = server.url; // links point at the API under test
+  config.email.sendgridApiKey = "SG.test"; // send through the (mocked) SendGrid client
 });
 afterAll(() => {
   config.apiUrl = originalApiUrl;
+  config.email.sendgridApiKey = originalKey;
   return server.close();
 });
 
@@ -103,6 +110,37 @@ describe("a notification email's unsubscribe link", () => {
     await follow(unsubscribeUrl(user.id, "service"));
 
     expect((await preferencesOf(other)).notifEmail).toBe(true);
+  });
+});
+
+describe("the unsubscribe link in a notification email", () => {
+  const SEASON_ENDED = { type: "season_ended", title: "Season over", body: "See the final standings." };
+
+  /** Email `user` a notification, and return what SendGrid was asked to send (null: nothing). */
+  async function emailed(user, notification) {
+    sgMail.send.mockClear();
+    await notificationService.createNotification(user.id, notification);
+    return sgMail.send.mock.calls.at(-1)?.[0] ?? null;
+  }
+
+  test("in its footer, followed, stops the next such email", async () => {
+    const user = await createUser();
+    const email = await emailed(user, SEASON_ENDED);
+    const footerLink = email.html.match(/<a href="([^"]+)"[^>]*>Unsubscribe<\/a>/)[1];
+
+    expect((await follow(footerLink)).status).toBe(200);
+
+    expect(await emailed(user, SEASON_ENDED)).toBeNull();
+  });
+
+  test("in its List-Unsubscribe header, posted in one click, stops the next such email", async () => {
+    const user = await createUser();
+    const email = await emailed(user, SEASON_ENDED);
+    const headerLink = email.headers["List-Unsubscribe"].slice(1, -1); // <url>
+
+    expect((await follow(headerLink, "POST")).status).toBe(200);
+
+    expect(await emailed(user, SEASON_ENDED)).toBeNull();
   });
 });
 

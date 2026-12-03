@@ -63,6 +63,14 @@ model User {
   notifWeeklyDigests      Boolean @default(false)
   notifEmail              Boolean @default(true)
   notifPush               Boolean @default(true)
+  // Marketing needs its own unticked opt-in (Spam Act): notifEmail / notifPush never cover it
+  notifMarketingEmail     Boolean @default(false)
+  notifMarketingPush      Boolean @default(false)
+
+  // The Terms and Privacy Policy versions the player last accepted (config.consent.versions holds
+  // the current ones). Null until they accept: players from before consent records are asked once.
+  termsVersion      String?
+  privacyVersion    String?
 
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
@@ -83,6 +91,7 @@ model User {
   sponsoredBonuses      SponsoredBonus[]    // the flat bonus, once per sponsored bottle
   engagementSummaries   EngagementSummary[] // Phase 4: monthly/quarterly summaries
   affiliateClicks       AffiliateClick[]    // Phase 4: click tracking
+  consentRecords        ConsentRecord[]     // proof of each consent given or declined
 
   @@index([email])
   @@index([subscriptionTier])
@@ -117,6 +126,36 @@ model PasswordReset {
   @@index([token])
   @@index([userId])
   @@map("password_resets")
+}
+
+// What a player agreed to or declined, and when: the proof for the Spam Act and the Privacy Act.
+// Append-only — rows are never updated, and deleted only with the account.
+model ConsentRecord {
+  id        String      @id @default(cuid())
+  userId    String
+  type      ConsentType
+  version   String      // the version of the document or wording the player was shown
+  granted   Boolean     // false is kept too: it proves a box was offered unticked
+  source    String      // where it was given: signup, consent_step, onboarding, settings, age_check
+  wording   String?     // the exact text shown, when the app sends it
+  provider  String?     // biometric_id_check: the age-check provider
+  region    String?     // biometric_id_check: the region the check is for
+  ip        String?
+  userAgent String?
+  createdAt DateTime    @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type, createdAt])
+  @@map("consent_records")
+}
+
+enum ConsentType {
+  terms
+  privacy_policy
+  marketing_email
+  marketing_push
+  biometric_id_check
 }
 
 enum AuthProvider {

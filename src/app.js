@@ -4,6 +4,7 @@ const helmet = require("helmet");
 const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
 const config = require("./config");
 const { errorHandler, notFoundHandler } = require("./middleware/errorHandler");
+const { clientIp } = require("./utils/clientIp");
 
 const app = express();
 
@@ -21,8 +22,6 @@ const isWebhook = (req) => WEBHOOK_PATHS.includes(req.originalUrl.split("?")[0])
 
 // Behind a proxy every request arrives from the proxy's address, so key on the
 // client IP header it sets — otherwise all users would share one limit
-const clientIp = (req) =>
-  (config.clientIpHeader && req.get(config.clientIpHeader)?.split(",")[0].trim()) || req.ip;
 const limitOptions = {
   keyGenerator: (req) => ipKeyGenerator(clientIp(req)),
   validate: { xForwardedForHeader: !config.clientIpHeader },

@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const authService = require("../services/authService");
 const { requireAuth } = require("../middleware/auth");
+const { requestContext } = require("../services/consentService");
 const {
   validate, signUpRules, loginRules, socialLoginRules,
   passwordResetRequestRules, passwordResetRules, changePasswordRules,
@@ -10,7 +11,7 @@ const {
 // POST /api/auth/signup
 router.post("/signup", signUpRules, validate, async (req, res, next) => {
   try {
-    const result = await authService.signUp(req.body);
+    const result = await authService.signUp(req.body, requestContext(req));
     res.status(201).json(result);
   } catch (err) { next(err); }
 });

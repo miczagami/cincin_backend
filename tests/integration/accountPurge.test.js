@@ -564,6 +564,24 @@ test("the job deletes the player's Stripe customer", async () => {
   expect(mockStripeApi.customers.del).toHaveBeenCalledWith(player.stripeCustomerId);
 });
 
+// The purge works through every deleted account in the shared database, other tests' too, so each
+// test asks only about its own player's customer and applicant, and fails only those.
+
+/** How many times Stripe was asked to delete this customer. */
+const deletionsAskedOf = (customerId) => mockStripeApi.customers.del.mock.calls.filter(([id]) => id === customerId).length;
+
+/** Stripe answers deleting this customer with `error`: the first `times` it is asked, or every time. */
+function stripeRefusesToDelete(customerId, error, times = Infinity) {
+  let refused = 0;
+  mockStripeApi.customers.del.mockImplementation(async (id) => {
+    if (id === customerId && refused < times) {
+      refused += 1;
+      throw error;
+    }
+    return { id, object: "customer", deleted: true };
+  });
+}
+
 test("running the job again is harmless: nothing more is asked of Stripe, and the account stays erased", async () => {
   const player = await deleteAccountOf(await formerSubscriber(), { daysAgo: 31 });
   await purgeDeletedAccounts();
@@ -572,29 +590,25 @@ test("running the job again is harmless: nothing more is asked of Stripe, and th
 
   await purgeDeletedAccounts();
 
-  expect(mockStripeApi.customers.del).not.toHaveBeenCalled();
+  expect(mockStripeApi.customers.del).not.toHaveBeenCalledWith(player.stripeCustomerId);
   // Left alone: not even written again
   expect(await prisma.user.findUnique({ where: { id: player.id } })).toEqual(erased);
 });
 
 test("when Stripe fails, the account is still erased, and the next run deletes the customer", async () => {
   const player = await deleteAccountOf(await formerSubscriber(), { daysAgo: 31 });
-  mockStripeApi.customers.del.mockRejectedValueOnce(
-    StripeErrors.StripeError.generate({ type: "api_error", message: "Stripe is having a moment" })
-  );
+  stripeRefusesToDelete(player.stripeCustomerId, StripeErrors.StripeError.generate({ type: "api_error", message: "Stripe is having a moment" }), 1);
   await purgeDeletedAccounts();
   expect((await profileOf(player.id)).displayName).toBe("Deleted player");
 
   await purgeDeletedAccounts();
 
-  expect(mockStripeApi.customers.del.mock.calls).toEqual([[player.stripeCustomerId], [player.stripeCustomerId]]);
+  expect(deletionsAskedOf(player.stripeCustomerId)).toBe(2);
 });
 
 test("each processor step's outcome is logged by the player's user ID, never their email", async () => {
   const player = await deleteAccountOf(await formerSubscriber(), { daysAgo: 31 });
-  mockStripeApi.customers.del.mockRejectedValueOnce(
-    StripeErrors.StripeError.generate({ type: "api_error", message: "Stripe is having a moment" })
-  );
+  stripeRefusesToDelete(player.stripeCustomerId, StripeErrors.StripeError.generate({ type: "api_error", message: "Stripe is having a moment" }), 1);
   const failedRun = captureConsole();
   await purgeDeletedAccounts().finally(failedRun.restore);
   const retriedRun = captureConsole();
@@ -610,19 +624,20 @@ test("an account that never paid through Stripe isn't sent to Stripe", async () 
 
   await purgeDeletedAccounts();
 
-  expect(mockStripeApi.customers.del).not.toHaveBeenCalled();
+  // Every customer Stripe was asked to delete was one: none for a player without
+  expect(mockStripeApi.customers.del.mock.calls.filter(([id]) => !id)).toEqual([]);
 });
 
 test("a customer Stripe no longer has (deleted by hand in its dashboard) counts as deleted, and isn't asked for again", async () => {
-  await deleteAccountOf(await formerSubscriber(), { daysAgo: 31 });
-  mockStripeApi.customers.del.mockRejectedValue(StripeErrors.StripeError.generate({
-    type: "invalid_request_error", code: "resource_missing", message: "No such customer: 'cus_gone'",
+  const player = await deleteAccountOf(await formerSubscriber(), { daysAgo: 31 });
+  stripeRefusesToDelete(player.stripeCustomerId, StripeErrors.StripeError.generate({
+    type: "invalid_request_error", code: "resource_missing", message: `No such customer: '${player.stripeCustomerId}'`,
   }));
   await purgeDeletedAccounts();
 
   await purgeDeletedAccounts();
 
-  expect(mockStripeApi.customers.del).toHaveBeenCalledTimes(1);
+  expect(deletionsAskedOf(player.stripeCustomerId)).toBe(1);
 });
 
 describe("with Onfido checking ages", () => {
@@ -632,6 +647,19 @@ describe("with Onfido checking ages", () => {
   // Onfido's API, mocked: answers what each test says. Every other request (to the API under test) is real.
   const onfido = jest.fn();
   const onfidoCalls = () => onfido.mock.calls.map(([url, { method }]) => `${method} ${url}`);
+  // Only this test's applicant: the purge also reaches other tests' deleted accounts
+  const onfidoCallsFor = (ref) => onfidoCalls().filter((call) => call.endsWith(`/applicants/${ref}`));
+  /** Onfido answers requests about this applicant with `response()`: the first `times`, or every one. */
+  function onfidoAnswers(ref, response, times = Infinity) {
+    let answered = 0;
+    onfido.mockImplementation(async (url) => {
+      if (url.endsWith(`/applicants/${ref}`) && answered < times) {
+        answered += 1;
+        return response();
+      }
+      return new Response(null, { status: 204 });
+    });
+  }
 
   beforeAll(() => {
     config.ageVerifyProvider = "onfido";
@@ -660,7 +688,7 @@ describe("with Onfido checking ages", () => {
 
     await purgeDeletedAccounts();
 
-    expect(onfidoCalls()).toEqual([`DELETE ${ONFIDO}/applicants/${player.ageVerifyRef}`]);
+    expect(onfidoCallsFor(player.ageVerifyRef)).toEqual([`DELETE ${ONFIDO}/applicants/${player.ageVerifyRef}`]);
   });
 
   test("an account whose age Onfido never checked isn't sent to Onfido", async () => {
@@ -668,12 +696,13 @@ describe("with Onfido checking ages", () => {
 
     await purgeDeletedAccounts();
 
-    expect(onfido).not.toHaveBeenCalled();
+    // Every applicant Onfido was asked to delete was one: none for a player without
+    expect(onfidoCalls().filter((call) => /\/applicants\/(null|undefined)?$/.test(call))).toEqual([]);
   });
 
   test("when Onfido fails, the account is still erased, the next run deletes the applicant, and later runs leave it be", async () => {
     const player = await deleteAccountOf(await ageChecked(), { daysAgo: 31 });
-    onfido.mockImplementationOnce(async () => new Response('{"error":{"type":"internal_server_error"}}', { status: 500 }));
+    onfidoAnswers(player.ageVerifyRef, () => new Response('{"error":{"type":"internal_server_error"}}', { status: 500 }), 1);
     await purgeDeletedAccounts();
     expect((await profileOf(player.id)).displayName).toBe("Deleted player");
 
@@ -681,16 +710,16 @@ describe("with Onfido checking ages", () => {
     await purgeDeletedAccounts();
 
     const deleteApplicant = `DELETE ${ONFIDO}/applicants/${player.ageVerifyRef}`;
-    expect(onfidoCalls()).toEqual([deleteApplicant, deleteApplicant]);
+    expect(onfidoCallsFor(player.ageVerifyRef)).toEqual([deleteApplicant, deleteApplicant]);
   });
 
   test("an applicant Onfido no longer has counts as deleted, and isn't asked for again", async () => {
-    await deleteAccountOf(await ageChecked(), { daysAgo: 31 });
-    onfido.mockImplementation(async () => new Response('{"error":{"type":"resource_not_found"}}', { status: 404 }));
+    const player = await deleteAccountOf(await ageChecked(), { daysAgo: 31 });
+    onfidoAnswers(player.ageVerifyRef, () => new Response('{"error":{"type":"resource_not_found"}}', { status: 404 }));
     await purgeDeletedAccounts();
 
     await purgeDeletedAccounts();
 
-    expect(onfido).toHaveBeenCalledTimes(1);
+    expect(onfidoCallsFor(player.ageVerifyRef)).toHaveLength(1);
   });
 });

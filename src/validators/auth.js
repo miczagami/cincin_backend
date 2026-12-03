@@ -64,6 +64,7 @@ const socialLoginRules = [
     .optional()
     .trim()
     .isLength({ min: 1, max: 50 }),
+  ...consentsRules,
 ];
 
 const updateProfileRules = [

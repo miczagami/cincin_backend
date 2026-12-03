@@ -27,7 +27,7 @@ router.post("/login", loginRules, validate, async (req, res, next) => {
 // POST /api/auth/social
 router.post("/social", socialLoginRules, validate, async (req, res, next) => {
   try {
-    const result = await authService.socialLogin(req.body);
+    const result = await authService.socialLogin(req.body, requestContext(req));
     res.json(result);
   } catch (err) { next(err); }
 });

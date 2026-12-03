@@ -3,10 +3,16 @@
  */
 const { generateKeyPair, exportJWK, SignJWT, createLocalJWKSet } = require("jose");
 
-jest.mock("../src/config/database", () => ({
-  user: { findFirst: jest.fn(), findUnique: jest.fn(), create: jest.fn() },
-  session: { create: jest.fn(), deleteMany: jest.fn() },
-}));
+jest.mock("../src/config/database", () => {
+  const db = {
+    user: { findFirst: jest.fn(), findUnique: jest.fn(), create: jest.fn() },
+    session: { create: jest.fn(), deleteMany: jest.fn() },
+    consentRecord: { createMany: jest.fn() },
+  };
+  // A new account is created in a transaction: run it against the same mocks
+  db.$transaction = jest.fn((fn) => fn(db));
+  return db;
+});
 
 const prisma = require("../src/config/database");
 const config = require("../src/config");

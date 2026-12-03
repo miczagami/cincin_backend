@@ -3,7 +3,9 @@
  * Policy versions they have accepted, and their marketing opt-ins.
  */
 const { startServer, client, createUser, prisma, PASSWORD } = require("./helpers");
+const { generateKeyPair, exportJWK, SignJWT, createLocalJWKSet } = require("jose");
 const config = require("../../src/config");
+const { PROVIDERS } = require("../../src/services/socialAuthService");
 
 let server;
 let api;
@@ -235,5 +237,87 @@ describe("giving consents when signed in", () => {
     const user = await createUser();
     const token = await api.login(user.email);
     expect((await api.post("/consents", {}, { token })).status).toBe(400);
+  });
+});
+
+describe("Apple and Google sign-up", () => {
+  const GOOGLE_CLIENT = "google-consent-test";
+  let key;
+  const originalJwks = PROVIDERS.GOOGLE.jwks;
+  const originalClients = config.social.googleClientIds;
+
+  beforeAll(async () => {
+    key = await generateKeyPair("RS256");
+    const jwk = { ...(await exportJWK(key.publicKey)), kid: "consent-test", alg: "RS256" };
+    PROVIDERS.GOOGLE.jwks = createLocalJWKSet({ keys: [jwk] });
+    config.social.googleClientIds = [GOOGLE_CLIENT];
+  });
+  afterAll(() => {
+    PROVIDERS.GOOGLE.jwks = originalJwks;
+    config.social.googleClientIds = originalClients;
+  });
+
+  /** A Google ID token for a new Google account, as the app gets it from Google. */
+  function googleToken(email, sub = `google-${email}`) {
+    return new SignJWT({ email, email_verified: true, name: "Google Taster" })
+      .setProtectedHeader({ alg: "RS256", kid: "consent-test" })
+      .setSubject(sub)
+      .setIssuer("https://accounts.google.com")
+      .setAudience(GOOGLE_CLIENT)
+      .setIssuedAt()
+      .setExpirationTime("1h")
+      .sign(key.privateKey);
+  }
+
+  test("while consent is required, a new Google account that sends no consents is answered consent_required and not created", async () => {
+    config.consent.required = true;
+    const email = newEmail("google");
+    const res = await api.post("/auth/social", { provider: "GOOGLE", token: await googleToken(email) });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe("consent_required");
+    expect(res.body.accessToken).toBeUndefined();
+    expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
+  });
+
+  test("signing in again with the same Google token and the consents creates the account and records them", async () => {
+    config.consent.required = true;
+    const email = newEmail("google");
+    const token = await googleToken(email);
+    await api.post("/auth/social", { provider: "GOOGLE", token });
+
+    const res = await api.post("/auth/social", { provider: "GOOGLE", token, consents: agreed() },
+      { headers: { "user-agent": "CinCinTest/1.0" } });
+    expect(res.status).toBe(200);
+
+    const records = await recordsOf(res.body.user.id);
+    expect(records.map(({ type, granted, source }) => ({ type, granted, source }))).toEqual(expect.arrayContaining([
+      { type: "terms", granted: true, source: "signup" },
+      { type: "privacy_policy", granted: true, source: "signup" },
+      { type: "marketing_email", granted: false, source: "signup" },
+    ]));
+    expect(records).toHaveLength(3);
+    expect((await api.get("/users/me", { token: res.body.accessToken })).status).toBe(200);
+  });
+
+  test("a returning Google player signs in without sending consents", async () => {
+    const email = newEmail("returning");
+    const token = await googleToken(email);
+    expect((await api.post("/auth/social", { provider: "GOOGLE", token, consents: agreed() })).status).toBe(200);
+
+    config.consent.required = true;
+    const again = await api.post("/auth/social", { provider: "GOOGLE", token });
+    expect(again.status).toBe(200);
+    expect(again.body.accessToken).toBeDefined();
+  });
+
+  test("a consent of an unknown type is refused as invalid", async () => {
+    const email = newEmail("googleinvalid");
+    const res = await api.post("/auth/social", {
+      provider: "GOOGLE", token: await googleToken(email),
+      consents: [...agreed(), { type: "newsletter", version: "v1", granted: true }],
+    });
+    expect(res.status).toBe(400);
+    expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
   });
 });

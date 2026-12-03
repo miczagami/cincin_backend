@@ -20,7 +20,8 @@ async function main(who) {
     console.log(`Restored account ${id} (${email}).`);
     console.log("The player can sign in again, as before they deleted it.");
     console.log("Not brought back: their subscription, canceled when they deleted the account (they subscribe again in the app);");
-    console.log("the clubs they left then (they join again with an invite code); and their sessions (they sign in again on each device).");
+    console.log("the clubs they left then (they join again with an invite code, as a member: a club they ran went to another member,");
+    console.log("or was archived if nobody else was left); and their sessions (they sign in again on each device).");
     return 0;
   } catch (err) {
     console.error(err.statusCode ? err.message : `Restore failed: ${err.message}`);

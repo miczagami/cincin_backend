@@ -356,9 +356,10 @@ async function deleteAccount(userId) {
   // fails, this throws and the account stays, so the player can try again (no silent half-delete).
   await subscriptionService.cancelSubscriptionNow(userId);
 
-  // A deleted player leaves their clubs now, as leaving one does. Before the account is marked
-  // deleted, so a failure here leaves it undeleted for the player to retry; leaving skips clubs
-  // already left, so a retry picks up where this stopped.
+  // A deleted player leaves their clubs now, as leaving one does; a club they run first passes to
+  // its longest-standing member, or is archived if nobody else is left. Before the account is
+  // marked deleted, so a failure here leaves it undeleted for the player to retry; a retry skips
+  // clubs already left or handed over, so it picks up where this stopped.
   await leaveEveryClub(userId);
 
   // Closed now; the purge job (accountPurgeService) erases its personal data after the grace period

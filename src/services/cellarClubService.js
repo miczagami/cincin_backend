@@ -326,21 +326,55 @@ async function leaveClub(clubId, userId) {
 
 /**
  * Leave every club the player is in, each as leaveClub does: for a player deleting their account.
- * A club they run is left as it is, as leaveClub would refuse it (its admin can't leave). One left
- * some other way meanwhile (a subscription downgrade, say) is left already: nothing to do there.
+ * A club they run first passes to its longest-standing member (owner decision, 2026-12-03), so it
+ * isn't left without a working admin; then they leave it as any member would. One left some other
+ * way meanwhile (a subscription downgrade, say) is left already: nothing to do there.
  */
 async function leaveEveryClub(userId) {
   const memberships = await prisma.cellarMember.findMany({
-    where: { userId, leftAt: null, role: { not: "ADMIN" } },
-    select: { clubId: true },
+    where: { userId, leftAt: null },
+    select: { clubId: true, role: true },
   });
-  for (const { clubId } of memberships) {
+  for (const { clubId, role } of memberships) {
+    if (role === "ADMIN") await handOverClub(clubId, userId);
     try {
       await leaveClub(clubId, userId);
     } catch (err) {
       if (err.statusCode !== 404) throw err; // "Not a member of this club": left meanwhile
     }
   }
+}
+
+/**
+ * Before its admin leaves: make the club's longest-standing other member (the earliest to join of
+ * those still in it; a tie goes to the lower membership id) its admin, and the leaving admin a
+ * plain member, in one write. With nobody else left, archive the club as its admin would, then make
+ * the leaving admin a plain member so they can leave it; a club already archived just gets the
+ * latter. A failure part-way leaves what's done consistent for the deletion to try again: a retry
+ * finds the club archived, or run by its new admin.
+ */
+async function handOverClub(clubId, adminUserId) {
+  const stepDown = () => prisma.cellarMember.update({
+    where: { clubId_userId: { clubId, userId: adminUserId } },
+    data: { role: "MEMBER" },
+  });
+  // An archived club is read-only: nothing for an admin to do, so nothing to hand over
+  const { archivedAt } = await prisma.cellarClub.findUnique({ where: { id: clubId }, select: { archivedAt: true } });
+  if (archivedAt) return stepDown();
+
+  const successor = await prisma.cellarMember.findFirst({
+    where: { clubId, leftAt: null, userId: { not: adminUserId } },
+    orderBy: [{ joinedAt: "asc" }, { id: "asc" }],
+  });
+  if (!successor) {
+    await archiveClub(clubId, adminUserId);
+    return stepDown();
+  }
+  await prisma.$transaction([
+    prisma.cellarClub.update({ where: { id: clubId }, data: { adminId: successor.userId } }),
+    prisma.cellarMember.update({ where: { id: successor.id }, data: { role: "ADMIN" } }),
+    stepDown(),
+  ]);
 }
 
 /**

@@ -114,6 +114,14 @@ async function send(ip, method, path) {
 // Each request is refused before any lookup (a bad body or no token), so none reaches the database
 // or a provider. Past the credential limit the IP is refused, though the per-IP limit has room.
 test.each([
+  ["POST", "/api/auth/signup"],
+  ["POST", "/api/auth/login"],
+  ["POST", "/api/auth/social"],
+  ["POST", "/api/auth/password-reset/request"],
+  ["POST", "/api/auth/password-reset"],
+  ["POST", "/api/auth/verify-email"],
+  ["POST", "/api/auth/verify-email/resend"],
+  ["POST", "/api/auth/change-password"],
   // Starting an age check, and submitting it, each call the provider (submitting is a billed check)
   ["POST", "/api/auth/age-verify/initiate"],
   ["POST", "/api/auth/age-verify/submit"],
@@ -125,6 +133,18 @@ test.each([
 
   expect(sent.slice(0, 2)).not.toContain(429);
   expect(sent[2]).toBe(429);
+});
+
+// A player does these all the time, so they count only against the per-player limit, which a
+// signed-out client spends per IP: one more than the credential limit allows still gets through
+test.each([
+  ["POST", "/api/auth/logout"],
+  ["POST", "/api/auth/refresh"],
+  ["GET", "/api/auth/age-verify/status"],
+])("%s %s isn't held to the credential limit", async (method, path) => {
+  const ip = newIp();
+
+  expect(await statuses(3, () => send(ip, method, path))).not.toContain(429);
 });
 
 // The age check page polls its status every few seconds while the provider checks the player

@@ -228,6 +228,38 @@ test("an account past the grace period has no age-check, taste or billing detail
   });
 });
 
+test("an account past the grace period keeps no consent, notification settings, email verification or subscriber standing after the job runs", async () => {
+  const player = await deletedPlayer({ daysAgo: 31 });
+  await prisma.user.update({
+    where: { id: player.id },
+    data: { b2bDataOptIn: true, notifPalateUpdates: true, notifWeeklyDigests: true, subscriptionTier: "PRO", subscriptionStatus: "canceled" },
+  });
+
+  await purgeDeletedAccounts();
+
+  expect(await prisma.user.findUnique({
+    where: { id: player.id },
+    select: {
+      b2bDataOptIn: true, emailVerified: true, emailVerifiedAt: true, notifGameInvites: true, notifCellarClubActivity: true,
+      notifSeasonReminders: true, notifPalateUpdates: true, notifWeeklyDigests: true, notifEmail: true, notifPush: true,
+      subscriptionTier: true, subscriptionStatus: true,
+    },
+  })).toEqual({
+    b2bDataOptIn: false,
+    emailVerified: false,
+    emailVerifiedAt: null,
+    notifGameInvites: false,
+    notifCellarClubActivity: false,
+    notifSeasonReminders: false,
+    notifPalateUpdates: false,
+    notifWeeklyDigests: false,
+    notifEmail: false,
+    notifPush: false,
+    subscriptionTier: "FREE",
+    subscriptionStatus: null,
+  });
+});
+
 test("a game the deleted player hosted still loads for the other player, showing a neutral placeholder", async () => {
   const deleted = await deletedPlayer({ daysAgo: 31 });
   const friend = await createUser({ name: "Sam Lee" });

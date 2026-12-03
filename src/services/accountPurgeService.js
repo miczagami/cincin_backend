@@ -122,7 +122,21 @@ async function eraseLocalData(userId) {
         ageVerified: false,
         ageVerifiedAt: null,
         ageVerifyRegion: null,
+        // A consent and settings are the player's own choices, with no one left to make them;
+        // the email they verified is gone
+        b2bDataOptIn: false,
+        emailVerified: false,
+        emailVerifiedAt: null,
+        notifGameInvites: false,
+        notifCellarClubActivity: false,
+        notifSeasonReminders: false,
+        notifPalateUpdates: false,
+        notifWeeklyDigests: false,
+        notifEmail: false,
+        notifPush: false,
         // Billing history. The invoices kept for tax are Stripe's, not these columns.
+        subscriptionTier: "FREE",
+        subscriptionStatus: null,
         subscriptionId: null,
         subscriptionPlan: null,
         subscriptionCurrentPeriodEnd: null,

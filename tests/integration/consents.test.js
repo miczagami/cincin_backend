@@ -368,6 +368,35 @@ describe("players behind on the documents", () => {
   });
 });
 
+describe("sharing data with partners", () => {
+  // Sharing data is a new use of it, under Terms the player hasn't accepted; stopping it is not
+  test("while consent is required, a player behind on the documents can't opt in, and is answered consent_required", async () => {
+    config.consent.required = true;
+    const user = await createUser({ tier: "PRO" });
+    const token = await api.login(user.email);
+
+    const res = await api.patch("/users/me/b2b-consent", { optIn: true }, { token });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({
+      error: "consent_required",
+      details: { required: [
+        { type: "terms", version: config.consent.versions.terms },
+        { type: "privacy_policy", version: config.consent.versions.privacy_policy },
+      ] },
+    });
+    expect((await prisma.user.findUnique({ where: { id: user.id } })).b2bDataOptIn).toBe(false);
+  });
+
+  test("until consent is required, a player behind on the documents can still opt in", async () => {
+    const user = await createUser({ tier: "PRO" });
+    const token = await api.login(user.email);
+
+    expect((await api.patch("/users/me/b2b-consent", { optIn: true }, { token })).status).toBe(200);
+    expect((await prisma.user.findUnique({ where: { id: user.id } })).b2bDataOptIn).toBe(true);
+  });
+});
+
 describe("what a player behind on the documents can still do", () => {
   let user;
   beforeEach(async () => {

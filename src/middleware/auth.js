@@ -96,17 +96,23 @@ async function requireAuthBeforeConsent(req, res, next) {
  */
 async function requireAuth(req, res, next) {
   try {
-    const user = await authenticateRequest(req, res);
-    if (!user) return;
-
-    if (config.consent.required) {
-      const required = documentsToAccept(user);
-      if (required.length) return res.status(409).json({ error: "consent_required", details: { required } });
-    }
-    next();
+    if (await authenticateRequest(req, res)) requireDocumentsAccepted(req, res, next);
   } catch (err) {
     next(err);
   }
+}
+
+/**
+ * After requireAuthBeforeConsent: while consent is required, a player who hasn't accepted the
+ * current Terms and Privacy Policy is answered 409 consent_required, naming what to accept. For a
+ * route open to such a player for some requests only.
+ */
+function requireDocumentsAccepted(req, res, next) {
+  if (config.consent.required) {
+    const required = documentsToAccept(req.user);
+    if (required.length) return res.status(409).json({ error: "consent_required", details: { required } });
+  }
+  next();
 }
 
 /**
@@ -173,6 +179,7 @@ module.exports = {
   authenticateAccessToken,
   requireAuth,
   requireAuthBeforeConsent,
+  requireDocumentsAccepted,
   optionalAuth,
   requirePro,
   requireEmailVerified,

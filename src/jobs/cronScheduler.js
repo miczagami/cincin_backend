@@ -453,8 +453,8 @@ const PASS_THE_PHONE_LOBBY_MS = 24 * 60 * 60 * 1000;
  * Cancel the lobbies left by `now` (owner decisions on #36): a multi-device lobby once its
  * lobbyExpiresAt has passed, and a pass-the-phone lobby once it has been in its lobby (since it was
  * made) for more than PASS_THE_PHONE_LOBBY_MS. Nobody can join a lobby once it has expired
- * (gameService.joinGame), but its host can still start it, or end it over a socket; one nobody comes
- * back to would stay in the lobby for good. A multi-device lobby with no expiry is left. As in
+ * (gameService.joinGame), but its host can still start it, or end it over a socket, which cancels it
+ * too (gameService.cancelLobby); one nobody comes back to would stay in the lobby for good. A multi-device lobby with no expiry is left. As in
  * expireIdleGames, a lobby with players in its room on this server is left: they can still start it.
  * So nobody is in the room of a lobby cancelled here, and there is no one to tell; GET /state shows
  * it cancelled. A pass-the-phone lobby's players share one phone, so no room shows it is still in

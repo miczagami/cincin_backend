@@ -312,7 +312,7 @@ test("a fault reading the game as its room is told it ended sends no socket the 
   const ack = await emit("game:end", { gameId: "game-1" });
 
   expect(ack).toEqual({ success: true, ended: true });
-  expect(ends).toEqual([{ gameId: "game-1", reason: "HOST_ENDED", results: null }]);
+  expect(ends).toEqual([{ gameId: "game-1", reason: "HOST_ENDED", status: "COMPLETED", results: null }]);
   const events = await sentry.events();
   expect(events).toHaveLength(1);
   expect(events[0]).toMatchObject({
@@ -338,7 +338,7 @@ test("a fault reading the game the host's end committed tells the host and the r
   const ack = await emit("game:end", { gameId: "game-1" });
 
   expect(ack).toEqual({ success: true, ended: true });
-  expect(ends).toEqual([{ gameId: "game-1", reason: "HOST_ENDED", results: null }]);
+  expect(ends).toEqual([{ gameId: "game-1", reason: "HOST_ENDED", status: "COMPLETED", results: null }]);
   const events = await sentry.events();
   expect(events).toHaveLength(1);
   expect(events[0]).toMatchObject({

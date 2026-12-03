@@ -126,11 +126,12 @@ function marketingConsents(prefs, current) {
 
 /**
  * Erase what a deleted account's consent records hold about the player (account purge, #39): where
- * and on what device each consent was given, and the wording shown. What was agreed to, at which
- * version, and when, stays as proof. The one change records ever get. `tx`: the purge's transaction.
+ * and on what device each consent was given, the wording shown, and the region an ID-check consent
+ * was for. What was agreed to, at which version, with which provider, and when, stays as proof. The
+ * one change records ever get. `tx`: the purge's transaction.
  */
 async function eraseConsentPersonalData(tx, userId) {
-  await tx.consentRecord.updateMany({ where: { userId }, data: { ip: null, userAgent: null, wording: null } });
+  await tx.consentRecord.updateMany({ where: { userId }, data: { ip: null, userAgent: null, wording: null, region: null } });
 }
 
 module.exports = {

@@ -280,7 +280,7 @@ test("an end that waits on an end that can't read the game it ended answers as i
     const events = await sentry.events();
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ exception: { values: [{ value: "Connection refused (both ends)" }] }, tags: { game_end: "HOST_ENDED" } });
-    expect(await room.toldSoFar()).toEqual([["game:ended", { gameId: "game-1", reason: "HOST_ENDED", results: null }]]);
+    expect(await room.toldSoFar()).toEqual([["game:ended", { gameId: "game-1", reason: "HOST_ENDED", status: "COMPLETED", results: null }]]);
   } finally {
     room.close();
   }
@@ -307,7 +307,7 @@ test("an End whose first try commits but loses its answer, and can't read the ga
     const events = await sentry.events();
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ exception: { values: [{ value: "Connection refused (answer lost)" }] }, tags: { game_end: "HOST_ENDED" } });
-    expect(await room.toldSoFar()).toEqual([["game:ended", { gameId: "game-1", reason: "HOST_ENDED", results: null }]]);
+    expect(await room.toldSoFar()).toEqual([["game:ended", { gameId: "game-1", reason: "HOST_ENDED", status: "COMPLETED", results: null }]]);
   } finally {
     room.close();
   }
@@ -338,7 +338,7 @@ test("a late end of a game another end completed, whose first try fails and ever
 // after.
 test.each([
   ["another end, before", () => new Date("2026-11-29T09:30:00Z"), []],
-  ["this end's first try", (tried) => tried.endedAt, [["game:ended", { gameId: "game-1", reason: "ALL_OPTED_OUT", results: null }]]],
+  ["this end's first try", (tried) => tried.endedAt, [["game:ended", { gameId: "game-1", reason: "ALL_OPTED_OUT", status: "COMPLETED", results: null }]]],
 ])("an end whose tries all fail, and finds the game completed by %s, tells the room so", async (_by, endedAt, told) => {
   const firstTry = answerLost("Connection reset by peer");
   prisma.$transaction

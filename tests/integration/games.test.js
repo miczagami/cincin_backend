@@ -191,7 +191,8 @@ describe("the room told a game has ended", () => {
 
     await end(game);
 
-    const { results } = await ended;
+    const { status, results } = await ended;
+    expect(status).toBe("COMPLETED");
     expect(results).toMatchObject({
       game: { id: game.gameId, status: "COMPLETED", endReason: "HOST_ENDED" },
       leaderboard: [{ rank: 1 }, { rank: 2 }],
@@ -240,6 +241,6 @@ describe("the room told a game has ended", () => {
     expect((await api.post(`/games/${gameId}/start`, undefined, { token: hostToken })).status).toBe(200);
     expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(200);
 
-    expect(await goneTold).toEqual({ gameId, reason: "HOST_ENDED", results: null });
+    expect(await goneTold).toEqual({ gameId, reason: "HOST_ENDED", status: "COMPLETED", results: null });
   });
 });

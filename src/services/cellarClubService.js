@@ -365,8 +365,9 @@ async function leaveEveryClub(userId) {
  */
 async function handOverAndLeave(clubId, userId) {
   const { archived, left } = await prisma.$transaction(async (tx) => {
-    // One hand-over of a club at a time; another waits here, then finds it handed over
-    await tx.$queryRaw`SELECT id FROM cellar_clubs WHERE id = ${clubId} FOR UPDATE`;
+    // One hand-over of a club at a time; another waits here, then finds it handed over. Not FOR
+    // UPDATE: that would also hold up activity written for the club (its foreign key) meanwhile
+    await tx.$queryRaw`SELECT id FROM cellar_clubs WHERE id = ${clubId} FOR NO KEY UPDATE`;
     const club = await tx.cellarClub.findUnique({ where: { id: clubId }, select: { adminId: true, archivedAt: true } });
     let archived = false;
     if (club.adminId === userId && !club.archivedAt && !(await handOver(tx, clubId, userId))) {

@@ -8,6 +8,7 @@
  * Timeline: Phases 1–4
  */
 
+const { normalizeEmail } = require("validator");
 const prisma = require("../config/database");
 const { AppError } = require("../utils/helpers");
 const subscriptionService = require("./subscriptionService");
@@ -385,14 +386,18 @@ async function deleteAccount(userId) {
  * (their subscription, their clubs) stays ended. Resolves to the account's { id, email, displayName }.
  */
 async function restoreDeletedAccount(who) {
+  // Sign-up stores an email as express-validator's normalizeEmail() leaves it (default options, as
+  // socialAuthService does too): jane.doe+cincin@gmail.com is stored as janedoe@gmail.com
+  const emails = [who, ...(who.includes("@") && normalizeEmail(who) ? [normalizeEmail(who)] : [])];
   const matches = await prisma.user.findMany({
-    where: { OR: [{ id: who }, { email: { equals: who, mode: "insensitive" } }] },
+    where: { OR: [{ id: who }, ...emails.map((email) => ({ email: { equals: email, mode: "insensitive" } }))] },
     select: { id: true, email: true, displayName: true, deletedAt: true, purgedAt: true },
   });
   if (matches.length === 0) throw new AppError(`No account has the email or user ID ${who}.`, 404);
-  // Emails are unique only as typed: two accounts can differ by letter case alone
+  // Emails are unique only as stored: two accounts can differ by letter case, or one by the dots or
+  // +tag sign-up drops
   if (matches.length > 1) {
-    throw new AppError(`${matches.length} accounts have that email in some letter case. Give the user ID instead.`, 409);
+    throw new AppError(`${matches.length} accounts match that email. Give the user ID instead.`, 409);
   }
   const [user] = matches;
   if (user.purgedAt) {

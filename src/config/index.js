@@ -26,6 +26,13 @@ if (graceDaysSetting !== undefined && !/^\d+$/.test(graceDaysSetting)) {
   throw new Error(`ACCOUNT_DELETION_GRACE_DAYS=${JSON.stringify(graceDaysSetting)} is not a whole number of days. Unset it for the default (30).`);
 }
 
+// Marketing email sent outside its suppression group would ignore the players who unsubscribed in
+// SendGrid, so a group ID that can't be read stops the API rather than going unnoticed
+const marketingGroupSetting = process.env.SENDGRID_MARKETING_UNSUBSCRIBE_GROUP_ID || undefined;
+if (marketingGroupSetting !== undefined && !/^\d+$/.test(marketingGroupSetting)) {
+  throw new Error(`SENDGRID_MARKETING_UNSUBSCRIBE_GROUP_ID=${JSON.stringify(marketingGroupSetting)} is not a SendGrid unsubscribe group ID. Unset it to send marketing email in no group.`);
+}
+
 module.exports = {
   env: process.env.NODE_ENV || "development",
   port: parseInt(process.env.PORT, 10) || 4000,
@@ -216,6 +223,9 @@ module.exports = {
     // signs the player in or resets their password: printed only where NODE_ENV says development,
     // never because NODE_ENV is unset (env defaults to development)
     logsAccountLinks: process.env.NODE_ENV === "development",
+    // The SendGrid unsubscribe group marketing email goes out in (#41), so a player who unsubscribes
+    // through SendGrid gets no more. Created in SendGrid's dashboard; unset: no group.
+    marketingUnsubscribeGroupId: marketingGroupSetting === undefined ? null : Number(marketingGroupSetting),
   },
 
   // ═══════════════════════════════════════════

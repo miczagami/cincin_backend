@@ -621,6 +621,10 @@ async function sendEmailNotification(email, { userId, title, body, data, type })
       // Categories for SendGrid analytics
       categories: ["notification", type],
     };
+    // Marketing goes out in SendGrid's unsubscribe group for it, so SendGrid also holds back
+    // marketing from a player who unsubscribed through SendGrid
+    const groupId = config.email.marketingUnsubscribeGroupId;
+    if (NOTIFICATION_KINDS[type] === KIND.MARKETING && groupId) msg.asm = { groupId };
     // The unsubscribe link, for mail clients to offer and to follow in one click (RFC 8058)
     if (unsubscribeLink) {
       msg.headers = {

@@ -120,3 +120,28 @@ describe("unsubscribing", () => {
     expect(msg.headers).toBeUndefined();
   });
 });
+
+// A player who unsubscribes from marketing in SendGrid (its suppression group) is honoured by
+// SendGrid itself: marketing email goes out in that group once one is configured
+describe("the marketing suppression group", () => {
+  const originalGroup = config.email.marketingUnsubscribeGroupId;
+  afterEach(() => { config.email.marketingUnsubscribeGroupId = originalGroup; });
+
+  test("a marketing email goes out in the configured suppression group", async () => {
+    config.email.marketingUnsubscribeGroupId = 24680;
+    const msg = await emailFor(MARKETING_EMAIL);
+    expect(msg.asm).toEqual({ groupId: 24680 });
+  });
+
+  test("without a configured group, a marketing email goes out in none", async () => {
+    config.email.marketingUnsubscribeGroupId = null;
+    const msg = await emailFor(MARKETING_EMAIL);
+    expect(msg).not.toHaveProperty("asm");
+  });
+
+  test.each([SERVICE_EMAIL, ALWAYS_ON_EMAIL])("a %s email goes out in no suppression group", async (type) => {
+    config.email.marketingUnsubscribeGroupId = 24680;
+    const msg = await emailFor(type);
+    expect(msg).not.toHaveProperty("asm");
+  });
+});

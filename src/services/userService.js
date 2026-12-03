@@ -131,7 +131,10 @@ async function updateNotificationPrefs(userId, prefs, context = {}) {
     // Sets the marketing preferences along with their records. The onboarding screen says so;
     // anything else is a change in Settings.
     const source = prefs.source === "onboarding" ? "onboarding" : "settings";
-    await recordConsents(tx, userId, marketingConsents(prefs), { ...context, source });
+    const current = await tx.user.findUnique({
+      where: { id: userId }, select: { notifMarketingEmail: true, notifMarketingPush: true },
+    });
+    await recordConsents(tx, userId, marketingConsents(prefs, current), { ...context, source });
     return tx.user.update({
       where: { id: userId },
       data: updateData,

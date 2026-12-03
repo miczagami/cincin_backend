@@ -182,6 +182,31 @@ describe("marketing preferences in Settings", () => {
     ]);
     expect(records[0]).toMatchObject({ userAgent: "CinCinTest/1.0", ip: expect.any(String) });
   });
+
+  // Settings sends every preference on each save: a marketing choice the player didn't change is
+  // no new consent, and recording it would stamp it with wording they were never shown
+  test("saving another setting writes no record for marketing left as it was", async () => {
+    const user = await createUser();
+    await prisma.user.update({ where: { id: user.id }, data: { notifMarketingPush: true } });
+    const token = await api.login(user.email);
+
+    const res = await api.patch("/users/me/notifications",
+      { notifGameInvites: false, notifMarketingEmail: false, notifMarketingPush: true }, { token });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ notifGameInvites: false, notifMarketingEmail: false, notifMarketingPush: true });
+    expect(await recordsOf(user.id)).toEqual([]);
+  });
+
+  test("changing one marketing preference records only that one", async () => {
+    const user = await createUser();
+    const token = await api.login(user.email);
+
+    await api.patch("/users/me/notifications", { notifMarketingEmail: false, notifMarketingPush: true }, { token });
+
+    expect((await recordsOf(user.id)).map(({ type, granted }) => ({ type, granted })))
+      .toEqual([{ type: "marketing_push", granted: true }]);
+  });
 });
 
 describe("marketing preferences in onboarding", () => {
@@ -189,11 +214,11 @@ describe("marketing preferences in onboarding", () => {
     const user = await createUser();
     const token = await api.login(user.email);
 
-    await api.patch("/users/me/notifications", { notifMarketingPush: true, notifMarketingEmail: false, source: "onboarding" }, { token });
+    await api.patch("/users/me/notifications", { notifMarketingPush: true, notifMarketingEmail: true, source: "onboarding" }, { token });
 
     const records = await recordsOf(user.id);
     expect(records.map(({ type, granted, source }) => ({ type, granted, source }))).toEqual(expect.arrayContaining([
-      { type: "marketing_email", granted: false, source: "onboarding" },
+      { type: "marketing_email", granted: true, source: "onboarding" },
       { type: "marketing_push", granted: true, source: "onboarding" },
     ]));
     expect(records).toHaveLength(2);

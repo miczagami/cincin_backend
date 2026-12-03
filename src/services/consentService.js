@@ -66,11 +66,14 @@ function documentsToAccept(user) {
 
 /**
  * The marketing consents a change of notification preferences gives or withdraws, at the current
- * wording's version: { notifMarketingEmail: true } is a granted marketing_email consent.
+ * wording's version: { notifMarketingEmail: true } is a granted marketing_email consent. Only a
+ * preference that differs from the player's `current` one is a change: Settings sends every
+ * preference on each save, and re-recording an unchanged choice would stamp it with wording the
+ * player was never shown.
  */
-function marketingConsents(prefs) {
+function marketingConsents(prefs, current) {
   return Object.entries(MARKETING_PREFERENCE)
-    .filter(([, field]) => typeof prefs[field] === "boolean")
+    .filter(([, field]) => typeof prefs[field] === "boolean" && prefs[field] !== current[field])
     .map(([type, field]) => ({ type, version: config.consent.versions[type], granted: prefs[field] }));
 }
 

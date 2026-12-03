@@ -191,6 +191,61 @@ async function faultedWriteStarted(timeoutMs = 10000) {
   }
 }
 
+// The advisory lock holdWrites holds a write on, while the test holds it
+const HOLD_LOCK = 3600036;
+
+/**
+ * Hold each write of `op` to `table` of a row that matches `where` (SQL on NEW) until the returned
+ * release() is called: the write waits with its row locked, so an action sent meanwhile comes while
+ * it is still running, however slow either is. faultedWriteStarted() waits until such a write has
+ * started. Undo with release(), then clearWriteFault().
+ */
+async function holdWrites({ op, table, where }) {
+  let release;
+  const released = new Promise((resolve) => { release = resolve; });
+  let taken;
+  const lockTaken = new Promise((resolve) => { taken = resolve; });
+  // An interactive transaction keeps one connection, which holds the lock until the transaction ends
+  const holding = prisma.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(${HOLD_LOCK})`);
+    taken();
+    await released;
+  }, { timeout: 60000 });
+  await Promise.race([lockTaken, holding]);
+  await prisma.$executeRawUnsafe("CREATE SEQUENCE IF NOT EXISTS test_write_fault_started");
+  await prisma.$executeRawUnsafe(`
+    CREATE OR REPLACE FUNCTION test_write_fault() RETURNS trigger AS $$
+    BEGIN
+      IF ${where} THEN
+        PERFORM nextval('test_write_fault_started');
+        PERFORM pg_advisory_xact_lock_shared(${HOLD_LOCK});
+      END IF;
+      RETURN NEW;
+    END $$ LANGUAGE plpgsql`);
+  await prisma.$executeRawUnsafe(`CREATE TRIGGER test_write_fault BEFORE ${op} ON ${table}
+    FOR EACH ROW EXECUTE FUNCTION test_write_fault()`);
+  faultedTable = table;
+  return async () => {
+    release();
+    await holding;
+  };
+}
+
+/**
+ * Resolves once another write is waiting for a row a held or slowed write has locked, so that
+ * write's transaction decides what the waiting one finds.
+ */
+async function writeWaitingForRow(timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const [{ waiting }] = await prisma.$queryRawUnsafe(`SELECT count(*)::int AS waiting FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event IN ('transactionid', 'tuple')`);
+    if (waiting > 0) return;
+    if (Date.now() > deadline) throw new Error("timed out waiting for a write to wait for a locked row");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 /** Undo faultWrites: the database writes as it should again. */
 async function clearWriteFault() {
   if (faultedTable) await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS test_write_fault ON ${faultedTable}`);
@@ -202,5 +257,5 @@ async function clearWriteFault() {
 
 module.exports = {
   startServer, client, createUser, newGameCode, connectSocket, emitAck, nextEvent, record, faultWrites, faultedWriteStarted,
-  clearWriteFault, prisma, PASSWORD,
+  holdWrites, writeWaitingForRow, clearWriteFault, prisma, PASSWORD,
 };

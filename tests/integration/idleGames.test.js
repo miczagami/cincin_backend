@@ -5,8 +5,8 @@
  * now has been idle for as long as the test says.
  */
 const {
-  startServer, client, createUser, newGameCode, connectSocket, emitAck, faultWrites, faultedWriteStarted,
-  clearWriteFault, prisma,
+  startServer, client, createUser, newGameCode, connectSocket, emitAck, holdWrites, faultedWriteStarted,
+  writeWaitingForRow, clearWriteFault, prisma,
 } = require("./helpers");
 const { expireIdleGames } = require("../../src/jobs/cronScheduler");
 
@@ -138,25 +138,54 @@ test("a game with players in its room on this server is left in progress, howeve
   }
 });
 
-test("a game its host ends while the sweep runs keeps the host's end", async () => {
+/** How the game ended, as its results show it. */
+async function endOf({ gameId, token }) {
+  const { body } = await api.get(`/games/${gameId}/results`, { token });
+  return { status: body.game.status, endReason: body.game.endReason };
+}
+
+const hostEnd = ({ gameId, token }) => api.post(`/games/${gameId}/end`, undefined, { token });
+
+// The host's end has locked the game, but not yet committed, when the sweep comes to expire it
+test("a game its host is ending when the sweep expires games keeps the host's end", async () => {
   const game = await strandedGame();
-  // The host's end is slow to write, so the sweep comes while it is still running
-  await faultWrites({
+  const release = await holdWrites({
     op: "UPDATE", table: "games", where: `NEW.id = '${game.gameId}' AND NEW.status = 'COMPLETED'`,
-    afterSeconds: 1, refuse: false,
   });
+  let ending;
+  let sweep;
   try {
-    const hostEnd = api.post(`/games/${game.gameId}/end`, undefined, { token: game.token });
+    ending = hostEnd(game);
     await faultedWriteStarted();
-
-    await sweepAfter(31 * MINUTE);
-
-    expect((await hostEnd).status).toBe(200);
+    sweep = sweepAfter(31 * MINUTE);
+    await writeWaitingForRow();
   } finally {
+    await release();
     await clearWriteFault();
   }
-  const { body } = await api.get(`/games/${game.gameId}/results`, { token: game.token });
-  expect(body.game).toMatchObject({ status: "COMPLETED", endReason: "HOST_ENDED" });
+
+  expect(await sweep).toBe(0);
+  expect((await ending).status).toBe(200);
+  expect(await endOf(game)).toEqual({ status: "COMPLETED", endReason: "HOST_ENDED" });
+});
+
+// The sweep has found the game idle, and the host ends it before the sweep expires it
+test("a game its host ends after the sweep found it idle keeps the host's end", async () => {
+  const game = await strandedGame();
+  const updateMany = prisma.game.updateMany.bind(prisma.game);
+  let ending;
+  const expire = jest.spyOn(prisma.game, "updateMany").mockImplementationOnce(async (args) => {
+    ending = await hostEnd(game);
+    return updateMany(args);
+  });
+  try {
+    expect(await sweepAfter(31 * MINUTE)).toBe(0);
+  } finally {
+    expire.mockRestore();
+  }
+
+  expect(ending.status).toBe(200);
+  expect(await endOf(game)).toEqual({ status: "COMPLETED", endReason: "HOST_ENDED" });
 });
 
 test("an expired game shows as expired in its players' history, and counts as no game played", async () => {

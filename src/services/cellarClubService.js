@@ -364,25 +364,30 @@ async function leaveEveryClub(userId) {
  * would archive it. A club already archived, or no longer theirs, is only left.
  */
 async function handOverAndLeave(clubId, userId) {
-  const { archived, left } = await prisma.$transaction(async (tx) => {
+  const { archived, left, to } = await prisma.$transaction(async (tx) => {
     // One hand-over of a club at a time; another waits here, then finds it handed over. Not FOR
     // UPDATE: that would also hold up activity written for the club (its foreign key) meanwhile
     await tx.$queryRaw`SELECT id FROM cellar_clubs WHERE id = ${clubId} FOR NO KEY UPDATE`;
     const club = await tx.cellarClub.findUnique({ where: { id: clubId }, select: { adminId: true, archivedAt: true } });
     let archived = false;
-    if (club.adminId === userId && !club.archivedAt && !(await handOver(tx, clubId, userId))) {
-      await archiveWith(tx, clubId, { adminId: userId });
-      archived = true;
+    let to = null;
+    if (club.adminId === userId && !club.archivedAt) {
+      to = await handOver(tx, clubId, userId);
+      if (!to) {
+        await archiveWith(tx, clubId, { adminId: userId });
+        archived = true;
+      }
     }
     await tx.cellarMember.updateMany({ where: { clubId, userId, role: "ADMIN" }, data: { role: "MEMBER" } });
     const { count } = await tx.cellarMember.updateMany({ where: { clubId, userId, leftAt: null }, data: { leftAt: new Date() } });
-    return { archived, left: count === 1 };
+    return { archived, left: count === 1, to };
   });
   if (archived) await createActivity(clubId, "SEASON_ENDED", userId, { reason: "club_archived" });
   if (left) await recordLeaving(clubId, userId);
+  return { archived, to };
 }
 
-/** Make the club's longest-standing member its admin, within `tx`: false when nobody can be. */
+/** Make the club's longest-standing member its admin, within `tx`: their user ID, or null when nobody can be. */
 async function handOver(tx, clubId, fromUserId) {
   for (;;) {
     const successor = await tx.cellarMember.findFirst({
@@ -390,13 +395,36 @@ async function handOver(tx, clubId, fromUserId) {
       where: { clubId, leftAt: null, userId: { not: fromUserId }, user: { deletedAt: null } },
       orderBy: [{ joinedAt: "asc" }, { id: "asc" }],
     });
-    if (!successor) return false;
+    if (!successor) return null;
     await tx.cellarClub.update({ where: { id: clubId }, data: { adminId: successor.userId } });
     // Only if still in it: leaving and this wait on each other's row, and the first wins. One who
     // left meanwhile is passed over for the next; one made admin here can no longer leave.
     const { count } = await tx.cellarMember.updateMany({ where: { id: successor.id, leftAt: null }, data: { role: "ADMIN" } });
-    if (count === 1) return true;
+    if (count === 1) return successor.userId;
   }
+}
+
+/**
+ * Clubs whose admin deleted their account before deleting one handed the club over (2026-12-03):
+ * hand each over, or archive it, as a deletion now does (scripts/hand-over-deleted-admins-clubs.js,
+ * run once by support). Returns { handedOver: [{ clubId, from, to }], archived: [{ clubId, from }] };
+ * with `dryRun`, changes nothing and returns { pending: [{ clubId, name, from }] }.
+ */
+async function handOverClubsOfDeletedAdmins({ dryRun = false } = {}) {
+  const clubs = await prisma.cellarClub.findMany({
+    where: { archivedAt: null, admin: { deletedAt: { not: null } } },
+    select: { id: true, name: true, adminId: true },
+    orderBy: { createdAt: "asc" },
+  });
+  if (dryRun) return { pending: clubs.map(({ id, name, adminId }) => ({ clubId: id, name, from: adminId })) };
+  const handedOver = [];
+  const archived = [];
+  for (const { id: clubId, adminId: from } of clubs) {
+    const result = await handOverAndLeave(clubId, from);
+    if (result.to) handedOver.push({ clubId, from, to: result.to });
+    else if (result.archived) archived.push({ clubId, from });
+  }
+  return { handedOver, archived };
 }
 
 /**
@@ -1215,6 +1243,7 @@ async function createNotification(userId, { type, title, body, data }) {
 // ═══════════════════════════════════════════
 
 module.exports = {
+  handOverClubsOfDeletedAdmins,
   // Club CRUD
   createClub,
   getClub,

@@ -190,6 +190,7 @@ describe("delivering a notification", () => {
     config.env = "production";
     config.email.sendgridApiKey = "SG.test";
     prisma.user.findUnique.mockResolvedValue({ id: USER.id, email: USER.email, notifEmail: true, notifPush: false });
+    prisma.pushToken.findMany.mockResolvedValue([]); // a failed payment is pushed too, whatever notifPush says
 
     const result = await notificationService.createNotification(USER.id, NOTIFICATION_EMAIL);
 

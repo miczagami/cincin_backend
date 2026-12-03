@@ -13,6 +13,7 @@ const config = require("./index");
 const prisma = require("./database");
 const { getRedisClient, isRedisConnected } = require("./redis");
 const { authenticateAccessToken } = require("../middleware/auth");
+const { documentsToAccept } = require("../services/consentService");
 const { AppError } = require("../utils/helpers");
 const { reportError } = require("../monitoring");
 const { errorResponse } = require("../utils/errorStatus");
@@ -69,6 +70,14 @@ function initSocketServer(httpServer, { reconnectWindowMs: windowMs = RECONNECT_
 
       if (!user || !user.ageVerified) {
         return next(new Error("Invalid or unverified user"));
+      }
+
+      // The same gate as REST requests (requireAuth): while consent is required, a player behind on
+      // the documents plays nothing until they accept them. `data` names what to accept, as the
+      // REST 409's details do.
+      if (config.consent.required) {
+        const required = documentsToAccept(user);
+        if (required.length) return next(Object.assign(new Error("consent_required"), { data: { required } }));
       }
 
       socket.userId = user.id;

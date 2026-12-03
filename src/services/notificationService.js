@@ -143,12 +143,43 @@ const CATEGORY_PREF_MAP = {
   season_end_report: "notifSeasonReminders",
 };
 
-// Each notification type is either service (the player's own games, clubs, account, age check and
-// billing) or marketing (offers and news). Marketing goes only to a player who opted in to it on
-// that channel (notifMarketingEmail / notifMarketingPush): the Spam Act needs that opt-in, and
-// notifEmail / notifPush never stand in for it. Every type not listed here is service.
-const MARKETING_TYPES = ["marketing", "new_sponsored_tasting"];
-const isMarketing = (type) => MARKETING_TYPES.includes(type);
+// What each notification type is, which decides the preference that lets it through (backend#40):
+//  - ALWAYS_ON: account, security, age-check and billing messages. They reach the player whatever
+//    their notification settings, since missing them costs the player their account or their money.
+//  - SERVICE: the player's own games, clubs and palate; sent while notifEmail / notifPush are on.
+//  - MARKETING: offers and news; sent only to a player who opted in to it on that channel
+//    (notifMarketingEmail / notifMarketingPush). The Spam Act needs that opt-in, and notifEmail /
+//    notifPush never stand in for it.
+// Every type sent must be listed: an unlisted one is refused rather than guessed at.
+const KIND = { ALWAYS_ON: "service-always-on", SERVICE: "service", MARKETING: "marketing" };
+const NOTIFICATION_KINDS = {
+  payment_failed: KIND.ALWAYS_ON,
+  club_membership_reduced: KIND.ALWAYS_ON, // a change to the account the player's plan made
+  game_invite: KIND.SERVICE,
+  club_approval: KIND.SERVICE,
+  club_game_submitted: KIND.SERVICE,
+  club_game_approved: KIND.SERVICE,
+  club_game_rejected: KIND.SERVICE,
+  club_member_joined: KIND.SERVICE,
+  club_removed: KIND.SERVICE,
+  season_ending: KIND.SERVICE,
+  season_ended: KIND.SERVICE,
+  season_end_report: KIND.SERVICE,
+  weekly_standings: KIND.SERVICE,
+  palate_updated: KIND.SERVICE,
+  monthly_palate_wrapped: KIND.SERVICE,
+  quarterly_summary: KIND.SERVICE,
+  activity_feed_update: KIND.SERVICE,
+  marketing: KIND.MARKETING,
+  new_sponsored_tasting: KIND.MARKETING,
+};
+
+/** Whether `user`'s settings let a notification of `kind` through on `channel` ("email" | "push"). */
+function wanted(kind, channel, user) {
+  if (kind === KIND.ALWAYS_ON) return true;
+  if (kind === KIND.MARKETING) return channel === "email" ? user.notifMarketingEmail : user.notifMarketingPush;
+  return channel === "email" ? user.notifEmail : user.notifPush;
+}
 
 // Events that should NOT trigger push notifications (Section 10.2). Marketing pushes only to a
 // player who opted in to marketing push (backend#40).
@@ -184,6 +215,9 @@ async function createNotification(
   { type, title, body, data },
   options = {}
 ) {
+  const kind = NOTIFICATION_KINDS[type];
+  if (!kind) throw new Error(`Notification type "${type}" has no kind: list it in NOTIFICATION_KINDS`);
+
   // Fetch user preferences
   const user = await prisma.user.findUnique({
     where: { id: userId },
@@ -237,9 +271,8 @@ async function createNotification(
 
   // 2. Push notification (if user opted in and type not excluded)
   let pushSent = false;
-  const pushWanted = isMarketing(type) ? user.notifMarketingPush : user.notifPush;
   if (
-    pushWanted &&
+    wanted(kind, "push", user) &&
     !PUSH_EXCLUDED_TYPES.includes(type) &&
     (options.forcePush || true)
   ) {
@@ -254,8 +287,7 @@ async function createNotification(
 
   // 3. Email notification (only for specific types or if forced)
   let emailSent = false;
-  const emailWanted = isMarketing(type) ? user.notifMarketingEmail : user.notifEmail;
-  if (emailWanted && (EMAIL_TYPES.includes(type) || options.forceEmail)) {
+  if (wanted(kind, "email", user) && (EMAIL_TYPES.includes(type) || options.forceEmail)) {
     emailSent = await sendEmailNotification(user.email, {
       userId: user.id,
       title,

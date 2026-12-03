@@ -36,8 +36,9 @@ router.patch("/me", requireAuth, updateProfileRules, validate, async (req, res, 
 //  NOTIFICATION PREFERENCES
 // ═══════════════════════════════════════════
 
-// PATCH /api/users/me/notifications
-router.patch("/me/notifications", requireAuth, async (req, res, next) => {
+// PATCH /api/users/me/notifications — open to a player behind on the documents, so they can still
+// turn marketing off
+router.patch("/me/notifications", requireAuthBeforeConsent, async (req, res, next) => {
   try {
     const updated = await userService.updateNotificationPrefs(req.user.id, req.body, requestContext(req));
     res.json(updated);
@@ -46,10 +47,11 @@ router.patch("/me/notifications", requireAuth, async (req, res, next) => {
 
 // ═══════════════════════════════════════════
 //  DATA EXPORT (Section 3.8 — GDPR/Privacy Act)
+//  Open to a player behind on the documents: taking a copy of their data is their right either way.
 // ═══════════════════════════════════════════
 
 // GET /api/users/me/export — JSON format
-router.get("/me/export", requireAuth, async (req, res, next) => {
+router.get("/me/export", requireAuthBeforeConsent, async (req, res, next) => {
   try {
     const data = await userService.exportData(req.user.id);
     res.json(data);
@@ -57,7 +59,7 @@ router.get("/me/export", requireAuth, async (req, res, next) => {
 });
 
 // GET /api/users/me/export/csv — Phase 4: CSV format
-router.get("/me/export/csv", requireAuth, async (req, res, next) => {
+router.get("/me/export/csv", requireAuthBeforeConsent, async (req, res, next) => {
   try {
     const data = await userService.exportDataCSV(req.user.id);
     res.json(data);
@@ -66,18 +68,19 @@ router.get("/me/export/csv", requireAuth, async (req, res, next) => {
 
 // ═══════════════════════════════════════════
 //  DATA PRIVACY (Section 3.8)
+//  Open to a player behind on the documents: a player who won't accept new Terms must still be able
+//  to leave.
 // ═══════════════════════════════════════════
 
 // POST /api/users/me/anonymise — anonymise data
-router.post("/me/anonymise", requireAuth, async (req, res, next) => {
+router.post("/me/anonymise", requireAuthBeforeConsent, async (req, res, next) => {
   try {
     const result = await userService.anonymiseData(req.user.id);
     res.json(result);
   } catch (err) { next(err); }
 });
 
-// DELETE /api/users/me — delete account. Open to a player behind on the documents: a player who
-// won't accept new Terms must still be able to leave.
+// DELETE /api/users/me — delete account
 router.delete("/me", requireAuthBeforeConsent, async (req, res, next) => {
   try {
     const result = await userService.deleteAccount(req.user.id);
@@ -89,8 +92,9 @@ router.delete("/me", requireAuthBeforeConsent, async (req, res, next) => {
 //  B2B DATA CONSENT (Phase 4 — Section 8.5)
 // ═══════════════════════════════════════════
 
-// PATCH /api/users/me/b2b-consent
-router.patch("/me/b2b-consent", requireAuth, async (req, res, next) => {
+// PATCH /api/users/me/b2b-consent — open to a player behind on the documents, so they can still
+// stop their data being shared
+router.patch("/me/b2b-consent", requireAuthBeforeConsent, async (req, res, next) => {
   try {
     const result = await userService.updateB2BConsent(req.user.id, req.body.optIn === true);
     res.json(result);

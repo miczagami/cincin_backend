@@ -1,7 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const notificationService = require("../services/notificationService");
-const { requireAuth } = require("../middleware/auth");
+const { requireAuth, requireAuthBeforeConsent } = require("../middleware/auth");
 
 // ═══════════════════════════════════════════════════════════════
 //  NOTIFICATION ROUTES — Phase 4
@@ -67,8 +67,9 @@ router.post("/push-token", requireAuth, async (req, res, next) => {
   }
 });
 
-// DELETE /api/notifications/push-token
-router.delete("/push-token", requireAuth, async (req, res, next) => {
+// DELETE /api/notifications/push-token — open to a player behind on the documents, so they can
+// still stop push notifications to a device
+router.delete("/push-token", requireAuthBeforeConsent, async (req, res, next) => {
   try {
     const { token } = req.body;
     const result = await notificationService.removePushToken(req.user.id, token);

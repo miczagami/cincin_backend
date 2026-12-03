@@ -7,7 +7,7 @@ const { AppError } = require("../utils/helpers");
 const { appLink } = require("./appLinks");
 const { verifyIdToken } = require("./socialAuthService");
 const notificationService = require("./notificationService");
-const { recordConsents, requireDocumentsAgreed } = require("./consentService");
+const { createWithConsents, requireDocumentsAgreed } = require("./consentService");
 
 const SALT_ROUNDS = 12;
 
@@ -23,27 +23,22 @@ async function signUp({ email, password, displayName, consents }, context = {}) 
 
   const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
 
-  // The account and the proof of what it agreed to are created together, or not at all
-  const user = await prisma.$transaction(async (tx) => {
-    const created = await tx.user.create({
-      data: {
-        email,
-        passwordHash,
-        displayName,
-        authProvider: "EMAIL",
-      },
-      select: {
-        id: true,
-        email: true,
-        displayName: true,
-        subscriptionTier: true,
-        ageVerified: true,
-        emailVerified: true,
-      },
-    });
-    await recordConsents(tx, created.id, consents ?? [], { ...context, source: "signup" });
-    return created;
-  });
+  const user = await createWithConsents({
+    data: {
+      email,
+      passwordHash,
+      displayName,
+      authProvider: "EMAIL",
+    },
+    select: {
+      id: true,
+      email: true,
+      displayName: true,
+      subscriptionTier: true,
+      ageVerified: true,
+      emailVerified: true,
+    },
+  }, consents, context);
 
   const tokens = await startSession(user.id);
 
@@ -194,20 +189,16 @@ async function socialLogin({ provider, token, displayName, consents }, context =
     // Apple and Google answer before the app's agreement step: a new account is refused with
     // consent_required, and the app sends the same sign-in again with the consents (decision 1, B)
     requireDocumentsAgreed(consents);
-    user = await prisma.$transaction(async (tx) => {
-      const created = await tx.user.create({
-        data: {
-          email: identity.email,
-          displayName: (displayName || identity.name || identity.email.split("@")[0]).slice(0, 50),
-          authProvider: provider,
-          socialProviderId: identity.providerUserId,
-          emailVerified: true, // verified by the provider
-          emailVerifiedAt: new Date(),
-        },
-      });
-      await recordConsents(tx, created.id, consents ?? [], { ...context, source: "signup" });
-      return created;
-    });
+    user = await createWithConsents({
+      data: {
+        email: identity.email,
+        displayName: (displayName || identity.name || identity.email.split("@")[0]).slice(0, 50),
+        authProvider: provider,
+        socialProviderId: identity.providerUserId,
+        emailVerified: true, // verified by the provider
+        emailVerifiedAt: new Date(),
+      },
+    }, consents, context);
   } else if (user.deletedAt) {
     throw new AppError("This account has been deleted", 401);
   }

@@ -2,7 +2,7 @@
  * Consent records (backend#40): what a player agreed to at sign-up, the current Terms and Privacy
  * Policy versions they have accepted, and their marketing opt-ins.
  */
-const { startServer, client, createUser, faultWrites, clearWriteFault, prisma, PASSWORD } = require("./helpers");
+const { startServer, client, createUser, connectSocket, faultWrites, clearWriteFault, prisma, PASSWORD } = require("./helpers");
 const { generateKeyPair, exportJWK, SignJWT, createLocalJWKSet } = require("jose");
 const config = require("../../src/config");
 const { PROVIDERS } = require("../../src/services/socialAuthService");
@@ -54,6 +54,19 @@ describe("email sign-up", () => {
     expect(records[0].ip).toBeTruthy();
     // Only consent to the ID check names a provider and region
     expect(records.map(({ provider, region }) => ({ provider, region }))).toEqual(Array(3).fill({ provider: null, region: null }));
+  });
+
+  // The form always offers the marketing box: an app that leaves out an unticked box still offered it
+  test("a sign-up that leaves out marketing email records it as offered and declined", async () => {
+    const consents = agreed().filter((c) => c.type !== "marketing_email");
+    const res = await api.post("/auth/signup", { email: newEmail("nomarketing"), password: PASSWORD, displayName: "No Box", consents });
+    expect(res.status).toBe(201);
+
+    const records = await recordsOf(res.body.user.id);
+    expect(records.map(({ type, version, granted, source }) => ({ type, version, granted, source }))).toEqual(expect.arrayContaining([
+      { type: "marketing_email", version: config.consent.versions.marketing_email, granted: false, source: "signup" },
+    ]));
+    expect(records).toHaveLength(3);
   });
 
   test("keeps the wording the app showed with the consent", async () => {
@@ -114,8 +127,18 @@ describe("email sign-up", () => {
     const consents = agreed().map((c) => (c.type === "terms" ? { ...c, version: "terms-2020-01-01" } : c));
     const res = await api.post("/auth/signup", { email, password: PASSWORD, displayName: "Stale", consents });
 
-    expect(res.status).toBe(409);
-    expect(res.body.details.required).toEqual([{ type: "terms", version: config.consent.versions.terms }]);
+    expect(res.status).toBe(400);
+    expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
+  });
+
+  // Only the wording at the configured version is published: a record of any other is proof of nothing
+  test("a marketing consent at a version that isn't the current one creates no account", async () => {
+    const email = newEmail("futuremarketing");
+    const consents = agreed().map((c) => (c.type === "marketing_email" ? { ...c, version: "marketing-email-2099-01-01" } : c));
+    const res = await api.post("/auth/signup", { email, password: PASSWORD, displayName: "Future", consents });
+
+    expect(res.status).toBe(400);
+    expect(res.body.details).toEqual([expect.objectContaining({ field: "consents[2].version" })]);
     expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
   });
 
@@ -132,6 +155,8 @@ describe("email sign-up", () => {
   test("until consent is required, a sign-up from an app that sends no consents still creates the account", async () => {
     const res = await api.post("/auth/signup", { email: newEmail("oldapp"), password: PASSWORD, displayName: "Old App" });
     expect(res.status).toBe(201);
+    // That app showed no marketing box, so there is nothing to prove was offered
+    expect(await recordsOf(res.body.user.id)).toEqual([]);
   });
 
   test.each([
@@ -182,6 +207,31 @@ describe("marketing preferences in Settings", () => {
     ]);
     expect(records[0]).toMatchObject({ userAgent: "CinCinTest/1.0", ip: expect.any(String) });
   });
+
+  // Settings sends every preference on each save: a marketing choice the player didn't change is
+  // no new consent, and recording it would stamp it with wording they were never shown
+  test("saving another setting writes no record for marketing left as it was", async () => {
+    const user = await createUser();
+    await prisma.user.update({ where: { id: user.id }, data: { notifMarketingPush: true } });
+    const token = await api.login(user.email);
+
+    const res = await api.patch("/users/me/notifications",
+      { notifGameInvites: false, notifMarketingEmail: false, notifMarketingPush: true }, { token });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ notifGameInvites: false, notifMarketingEmail: false, notifMarketingPush: true });
+    expect(await recordsOf(user.id)).toEqual([]);
+  });
+
+  test("changing one marketing preference records only that one", async () => {
+    const user = await createUser();
+    const token = await api.login(user.email);
+
+    await api.patch("/users/me/notifications", { notifMarketingEmail: false, notifMarketingPush: true }, { token });
+
+    expect((await recordsOf(user.id)).map(({ type, granted }) => ({ type, granted })))
+      .toEqual([{ type: "marketing_push", granted: true }]);
+  });
 });
 
 describe("marketing preferences in onboarding", () => {
@@ -189,11 +239,11 @@ describe("marketing preferences in onboarding", () => {
     const user = await createUser();
     const token = await api.login(user.email);
 
-    await api.patch("/users/me/notifications", { notifMarketingPush: true, notifMarketingEmail: false, source: "onboarding" }, { token });
+    await api.patch("/users/me/notifications", { notifMarketingPush: true, notifMarketingEmail: true, source: "onboarding" }, { token });
 
     const records = await recordsOf(user.id);
     expect(records.map(({ type, granted, source }) => ({ type, granted, source }))).toEqual(expect.arrayContaining([
-      { type: "marketing_email", granted: false, source: "onboarding" },
+      { type: "marketing_email", granted: true, source: "onboarding" },
       { type: "marketing_push", granted: true, source: "onboarding" },
     ]));
     expect(records).toHaveLength(2);
@@ -215,6 +265,31 @@ describe("players behind on the documents", () => {
         { type: "privacy_policy", version: config.consent.versions.privacy_policy },
       ] },
     });
+  });
+
+  test("while consent is required, a player who hasn't accepted the current Terms can't open a live game connection", async () => {
+    config.consent.required = true;
+    const user = await createUser();
+    const token = await api.login(user.email);
+
+    const refused = await connectSocket(server.url, token).then((socket) => socket.close(), (err) => err);
+    expect(refused).toBeInstanceOf(Error);
+    expect(refused.message).toBe("consent_required");
+    expect(refused.data).toEqual({ required: [
+      { type: "terms", version: config.consent.versions.terms },
+      { type: "privacy_policy", version: config.consent.versions.privacy_policy },
+    ] });
+  });
+
+  test("a player who has accepted the current documents opens a live game connection while consent is required", async () => {
+    config.consent.required = true;
+    const signup = await api.post("/auth/signup", {
+      email: newEmail("socket"), password: PASSWORD, displayName: "Socket", consents: agreed(),
+    });
+    await prisma.user.update({ where: { id: signup.body.user.id }, data: { ageVerified: true } });
+
+    const socket = await connectSocket(server.url, signup.body.accessToken);
+    socket.close();
   });
 
   test("a player who signed up agreeing to the current documents is let through", async () => {
@@ -241,6 +316,23 @@ describe("players behind on the documents", () => {
       { type: "privacy_policy", version: config.consent.versions.privacy_policy, granted: true },
     ] }, { token });
     expect(decline.status).toBe(200);
+
+    const res = await api.get("/users/me", { token });
+    expect(res.status).toBe(409);
+    expect(res.body.details.required).toEqual([{ type: "terms", version: config.consent.versions.terms }]);
+  });
+
+  test("withdrawing agreement to the Terms they accepted stops the player again", async () => {
+    config.consent.required = true;
+    const signup = await api.post("/auth/signup", {
+      email: newEmail("withdrawn"), password: PASSWORD, displayName: "Withdrawn", consents: agreed(),
+    });
+    const token = signup.body.accessToken;
+
+    const withdraw = await api.post("/consents", {
+      consents: [{ type: "terms", version: config.consent.versions.terms, granted: false }],
+    }, { token });
+    expect(withdraw.status).toBe(200);
 
     const res = await api.get("/users/me", { token });
     expect(res.status).toBe(409);
@@ -303,6 +395,64 @@ describe("what a player behind on the documents can still do", () => {
     expect((await api.delete("/users/me", { token })).status).toBe(200);
     expect((await prisma.user.findUnique({ where: { id: user.id } })).deletedAt).not.toBeNull();
   });
+
+  // A player who won't accept new Terms must still be able to stop paying
+  describe("with a subscription", () => {
+    let token;
+    beforeEach(async () => {
+      token = await api.login(user.email);
+      config.consent.required = false; // subscribed before the new Terms were published
+      expect((await api.post("/subscription/checkout", { plan: "monthly" }, { token })).status).toBe(200);
+      config.consent.required = true;
+    });
+
+    test("see their subscription", async () => {
+      const res = await api.get("/subscription/status", { token });
+      expect(res.status).toBe(200);
+    });
+
+    test("cancel their subscription", async () => {
+      expect((await api.post("/subscription/cancel", undefined, { token })).status).toBe(200);
+      expect((await prisma.user.findUnique({ where: { id: user.id } })).subscriptionStatus).toBe("canceled");
+    });
+
+    test("open billing to manage it", async () => {
+      expect((await api.post("/subscription/portal", undefined, { token })).status).toBe(200);
+    });
+  });
+
+  test.each([["/users/me/export"], ["/users/me/export/csv"]])("take a copy of their data from %s", async (path) => {
+    const token = await api.login(user.email);
+    expect((await api.get(path, { token })).status).toBe(200);
+  });
+
+  test("turn marketing off", async () => {
+    await prisma.user.update({ where: { id: user.id }, data: { notifMarketingEmail: true, notifMarketingPush: true } });
+    const token = await api.login(user.email);
+
+    const res = await api.patch("/users/me/notifications", { notifMarketingEmail: false, notifMarketingPush: false }, { token });
+
+    expect(res.status).toBe(200);
+    expect(await prisma.user.findUnique({ where: { id: user.id } }))
+      .toMatchObject({ notifMarketingEmail: false, notifMarketingPush: false });
+  });
+
+  test("anonymise their data", async () => {
+    const token = await api.login(user.email);
+    expect((await api.post("/users/me/anonymise", undefined, { token })).status).toBe(200);
+  });
+
+  test("stop push notifications to a device", async () => {
+    const token = await api.login(user.email);
+    expect((await api.delete("/notifications/push-token", { token, body: { token: "device-token" } })).status).toBe(200);
+  });
+
+  test("stop sharing their data with partners", async () => {
+    await prisma.user.update({ where: { id: user.id }, data: { b2bDataOptIn: true } });
+    const token = await api.login(user.email);
+    expect((await api.patch("/users/me/b2b-consent", { optIn: false }, { token })).status).toBe(200);
+    expect((await prisma.user.findUnique({ where: { id: user.id } })).b2bDataOptIn).toBe(false);
+  });
 });
 
 describe("giving consents when signed in", () => {
@@ -352,6 +502,22 @@ describe("giving consents when signed in", () => {
       await clearWriteFault();
     }
     expect(await recordsOf(user.id)).toEqual([]);
+  });
+
+  // Otherwise a player could accept Terms not yet published, and skip them once they are
+  test("accepting a Terms version that isn't the current one is refused, and records nothing", async () => {
+    config.consent.required = true;
+    const user = await createUser();
+    const token = await api.login(user.email);
+
+    const res = await api.post("/consents", {
+      consents: [{ type: "terms", version: "terms-2099-01-01", granted: true }],
+    }, { token });
+
+    expect(res.status).toBe(400);
+    expect(await recordsOf(user.id)).toEqual([]);
+    config.consent.versions.terms = "terms-2099-01-01";
+    expect((await api.get("/users/me", { token })).status).toBe(409);
   });
 
   test("opting in to marketing push turns it on", async () => {
@@ -423,6 +589,15 @@ describe("Apple and Google sign-up", () => {
     ]));
     expect(records).toHaveLength(3);
     expect((await api.get("/users/me", { token: res.body.accessToken })).status).toBe(200);
+  });
+
+  test("a Google sign-up that leaves out marketing email records it as offered and declined", async () => {
+    const consents = agreed().filter((c) => c.type !== "marketing_email");
+    const res = await api.post("/auth/social", { provider: "GOOGLE", token: await googleToken(newEmail("googlenobox")), consents });
+    expect(res.status).toBe(200);
+
+    const records = await recordsOf(res.body.user.id);
+    expect(records.find((r) => r.type === "marketing_email")).toMatchObject({ granted: false, source: "signup" });
   });
 
   test("if the consents can't be stored, no Google account is created", async () => {

@@ -2,6 +2,8 @@
  * Smoke: session revocation — logout, password change/reset, refresh token rotation and reuse.
  */
 const { startServer, client, createUser, connectSocket, PASSWORD } = require("./helpers");
+const jwt = require("jsonwebtoken");
+const config = require("../../src/config");
 const notificationService = require("../../src/services/notificationService");
 
 let server;
@@ -85,4 +87,26 @@ test("sockets reject access tokens from a revoked session", async () => {
 
   await api.post("/auth/logout", undefined, { token: accessToken });
   await expect(connectSocket(server.url, accessToken)).rejects.toThrow();
+});
+
+// The answers a signed-out request gets, on routes behind either gate (requireAuth, and
+// requireAuthBeforeConsent, which a player behind on the documents still reaches)
+describe.each([["/users/me", "get"], ["/auth/logout", "post"]])("a request to %s", (path, method) => {
+  const send = (token) => (method === "get" ? api.get(path, { token }) : api.post(path, undefined, { token }));
+
+  test("without a token is answered 401", async () => {
+    const res = await send();
+    expect(res).toEqual({ status: 401, body: { error: "Authentication required" } });
+  });
+
+  test("with a token CinCin didn't sign is answered 401", async () => {
+    const res = await send(jwt.sign({ userId: "someone", type: "access", sid: "s" }, "not-our-secret"));
+    expect(res).toEqual({ status: 401, body: { error: "Invalid token" } });
+  });
+
+  test("with an expired token is answered 401", async () => {
+    const user = await createUser();
+    const res = await send(jwt.sign({ userId: user.id, type: "access", sid: "s", exp: Math.floor(Date.now() / 1000) - 60 }, config.jwt.secret));
+    expect(res).toEqual({ status: 401, body: { error: "Token expired" } });
+  });
 });

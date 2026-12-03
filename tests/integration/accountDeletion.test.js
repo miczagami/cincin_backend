@@ -15,6 +15,7 @@ const { errors: StripeErrors, webhooks } = jest.requireActual("stripe");
 const config = require("../../src/config");
 const { startServer, client, createUser, prisma, faultWrites, clearWriteFault } = require("./helpers");
 const { captureConsole } = require("../captureConsole");
+const cellarClubService = require("../../src/services/cellarClubService");
 
 let server;
 let api;
@@ -166,7 +167,7 @@ test("without Stripe (development), deleting an account ends its stand-in subscr
   })).toEqual({ subscriptionTier: "FREE", subscriptionStatus: "canceled", subscriptionId: null });
 });
 
-test("without Stripe (development), deleting an account doesn't take the player out of clubs or send them a downgrade notice", async () => {
+test("without Stripe (development), deleting an account leaves every club rather than downgrading the player, and sends no downgrade notice", async () => {
   const player = await subscriber();
   const { clubIds } = await clubsJoinedBy(player, 2);
   const token = await api.login(player.email);
@@ -174,8 +175,7 @@ test("without Stripe (development), deleting an account doesn't take the player 
   const res = await withoutStripe(() => api.delete("/users/me", { token }));
 
   expect(res.status).toBe(200);
-  const memberships = await prisma.cellarMember.findMany({ where: { userId: player.id }, select: { clubId: true, leftAt: true } });
-  expect(memberships).toEqual(expect.arrayContaining(clubIds.map((clubId) => ({ clubId, leftAt: null }))));
+  expect(await clubsLeftBy(player)).toEqual(expect.arrayContaining(clubIds));
   expect(await prisma.notification.count({ where: { userId: player.id, type: "club_membership_reduced" } })).toBe(0);
 });
 
@@ -209,6 +209,14 @@ test("Stripe's later customer.subscription.deleted webhook for the deleted accou
   expect(res.status).toBe(200);
 });
 
+/** The clubs the player left as leaving does (with a "left" entry in the feed), not as a downgrade drops them. */
+async function clubsLeftBy(player) {
+  const left = await prisma.clubActivity.findMany({ where: { actorId: player.id, type: "MEMBER_LEFT" }, select: { clubId: true } });
+  const active = await prisma.cellarMember.count({ where: { userId: player.id, leftAt: null } });
+  expect(active).toBe(0);
+  return left.map(({ clubId }) => clubId);
+}
+
 /** Clubs the player (a Pro subscriber, so allowed several) joined, run by another player: { clubIds, adminToken }. */
 async function clubsJoinedBy(player, count) {
   const adminToken = await api.login((await createUser({ tier: "PRO" })).email);
@@ -222,7 +230,7 @@ async function clubsJoinedBy(player, count) {
   return { clubIds, adminToken };
 }
 
-test("the subscription ending for a deleted account doesn't take the player out of clubs or send them a downgrade notice", async () => {
+test("the subscription ending for a deleted account sends no downgrade notice: the player left their clubs on deleting it", async () => {
   const player = await subscriber();
   const { clubIds } = await clubsJoinedBy(player, 2);
   await deleteAccountOf(player);
@@ -232,23 +240,21 @@ test("the subscription ending for a deleted account doesn't take the player out 
   });
 
   expect(res.status).toBe(200);
-  // Whether a deleted player stays in their clubs is the owner's call (#39), not a billing downgrade's
-  const memberships = await prisma.cellarMember.findMany({ where: { userId: player.id }, select: { clubId: true, leftAt: true } });
-  expect(memberships).toEqual(expect.arrayContaining(clubIds.map((clubId) => ({ clubId, leftAt: null }))));
+  expect(await clubsLeftBy(player)).toEqual(expect.arrayContaining(clubIds));
   expect(await prisma.notification.count({ where: { userId: player.id, type: "club_membership_reduced" } })).toBe(0);
 });
 
-test("a deleted player still in a club is sent nothing, in the app or by email, when its season ends", async () => {
+test("a deleted player still running a club is sent nothing, in the app or by email, when its season ends", async () => {
+  // Only a club's admin is still in it once deleted: leaving one is refused to its admin
   const player = await subscriber();
-  const { clubIds: [clubId], adminToken } = await clubsJoinedBy(player, 1);
+  const token = await api.login(player.email);
+  const { body: club } = await api.post("/clubs", { name: "Her club", seasonType: "ROLLING" }, { token });
   await deleteAccountOf(player);
-  const { body: club } = await api.get(`/clubs/${clubId}`, { token: adminToken });
 
+  // As the scheduled job ends a season: in the admin's name
   const run = captureConsole();
-  const res = await api.post(`/clubs/${clubId}/seasons/${club.activeSeason.id}/end`, undefined, { token: adminToken })
-    .finally(run.restore);
+  await cellarClubService.endSeason(club.id, club.seasons[0].id, player.id).finally(run.restore);
 
-  expect(res.status).toBe(200);
   expect(await prisma.notification.count({ where: { userId: player.id } })).toBe(0);
   // season_ended is one of the types also emailed: no send was even tried
   expect(run.output()).not.toMatch(new RegExp(`\\[Email[^\\]]*\\].*user ${player.id}`));
@@ -292,4 +298,38 @@ test("a subscription Stripe starts for a deleted account is canceled at once, an
   expect(res.status).toBe(200);
   expect(mockStripeApi.subscriptions.cancel).toHaveBeenCalledWith(player.newSubscriptionId);
   expect(await proDetailsOf(player.id)).toEqual({ subscriptionTier: "FREE", subscriptionId: null });
+});
+
+// ─── Leaving clubs at deletion (owner decision, 2026-12-03) ───
+
+test("deleting an account takes the player out of every club they were in, as leaving it would", async () => {
+  const player = await subscriber();
+  const { clubIds, adminToken } = await clubsJoinedBy(player, 2);
+
+  await deleteAccountOf(player);
+
+  for (const clubId of clubIds) {
+    const membership = await prisma.cellarMember.findUnique({ where: { clubId_userId: { clubId, userId: player.id } } });
+    expect(membership.leftAt).toEqual(expect.any(Date));
+    const { body: club } = await api.get(`/clubs/${clubId}`, { token: adminToken });
+    expect(club.members.map(({ userId }) => userId)).not.toContain(player.id);
+    // The feed says she left, as it does when a player leaves; the purge later hides her name there
+    expect(await prisma.clubActivity.count({ where: { clubId, type: "MEMBER_LEFT", actorId: player.id } })).toBe(1);
+  }
+});
+
+test("a club the deleted player runs doesn't stop the deletion: she leaves the others and stays its admin, as leaving can't change", async () => {
+  const player = await subscriber();
+  const { clubIds: [joinedId] } = await clubsJoinedBy(player, 1);
+  const token = await api.login(player.email);
+  const { body: hers } = await api.post("/clubs", { name: "Her club", seasonType: "ROLLING" }, { token });
+
+  await deleteAccountOf(player);
+
+  const memberships = await prisma.cellarMember.findMany({ where: { userId: player.id }, select: { clubId: true, role: true, leftAt: true } });
+  expect(memberships).toEqual(expect.arrayContaining([
+    { clubId: joinedId, role: "MEMBER", leftAt: expect.any(Date) },
+    { clubId: hers.id, role: "ADMIN", leftAt: null },
+  ]));
+  expect((await prisma.cellarClub.findUnique({ where: { id: hers.id } })).adminId).toBe(player.id);
 });

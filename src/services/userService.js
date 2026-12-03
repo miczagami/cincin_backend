@@ -11,6 +11,7 @@
 const prisma = require("../config/database");
 const { AppError } = require("../utils/helpers");
 const subscriptionService = require("./subscriptionService");
+const { leaveEveryClub } = require("./cellarClubService");
 const { erasureDeadline } = require("./accountPurgeService");
 const { SOURCES, marketingConsents, recordConsents } = require("./consentService");
 
@@ -353,6 +354,11 @@ async function deleteAccount(userId) {
   // Stop the billing before the account goes: a deleted player can't sign in to cancel. If Stripe
   // fails, this throws and the account stays, so the player can try again (no silent half-delete).
   await subscriptionService.cancelSubscriptionNow(userId);
+
+  // A deleted player leaves their clubs now, as leaving one does. Before the account is marked
+  // deleted, so a failure here leaves it undeleted for the player to retry; leaving skips clubs
+  // already left, so a retry picks up where this stopped.
+  await leaveEveryClub(userId);
 
   // Closed now; the purge job (accountPurgeService) erases its personal data after the grace period
   const deletedAt = new Date();

@@ -10,6 +10,7 @@ const { monitorCronJob, reportError } = require("../monitoring");
 //    3. Generate Quarterly Summaries (1st of Jan/Apr/Jul/Oct)
 //    4. Send weekly Cellar Club standings digest (Mondays)
 //    5. Send season-ending-soon reminders (daily)
+//    6. Expire multi-device games left idle in progress (hourly)
 //
 //  Uses node-cron for scheduling. Each run checks in to a Sentry
 //  cron monitor; a failure is logged and reported, and doesn't
@@ -73,6 +74,17 @@ const JOBS = [
     run: async () => {
       const count = await sendSeasonEndingReminders();
       console.log(`[Cron] Sent ${count} season-ending reminder(s)`);
+    },
+  },
+  {
+    // 6. Expire idle games — hourly, at half past, clear of the jobs that run on the hour
+    name: "expire-idle-games",
+    schedule: "30 * * * *",
+    starting: "Checking for idle games...",
+    label: "Idle game check",
+    run: async () => {
+      const count = await expireIdleGames();
+      if (count > 0) console.log(`[Cron] Expired ${count} idle game(s)`);
     },
   },
 ];
@@ -377,4 +389,44 @@ async function sendSeasonEndingReminders() {
   return count;
 }
 
-module.exports = { initCronJobs, sendSeasonEndingReminders };
+// How long a game in progress goes with nothing happening in it before the sweep ends it
+const IDLE_GAME_MS = 30 * 60 * 1000;
+
+/**
+ * End the multi-device games left in progress with nothing running them, as EXPIRED (#36). After a
+ * restart, a multi-device game has no round timer, and its players can't rejoin, so it would stay
+ * in progress until its host ended it. A game is idle once nothing has happened in it for
+ * IDLE_GAME_MS before `now`: the game itself not written (a round starting, a guess over a socket),
+ * no round revealed, and no guess (a guess over REST writes only the guess). roundStartedAt is
+ * written with the game, so the game's updatedAt covers it.
+ * A game with players in its room on this server is never idle: its timers run here. Nobody can
+ * be in the room of a game ended here, so there is no one to tell; GET /state shows it expired.
+ * Pass-the-phone games are left: their state is all in the database, so they carry on after a
+ * restart. An expired game gets no results, scores or palate stats: those count completed games.
+ * Resolves to how many games were expired.
+ */
+async function expireIdleGames({ now = new Date() } = {}) {
+  const prisma = require("../config/database");
+  const { isGameLive } = require("../config/socketServer");
+  const idleSince = new Date(now.getTime() - IDLE_GAME_MS);
+  const stillIdle = { status: "IN_PROGRESS", updatedAt: { lt: idleSince } };
+  const idle = await prisma.game.findMany({
+    where: {
+      ...stillIdle,
+      multiplayerType: { not: "PASS_THE_PHONE" },
+      rounds: {
+        none: { OR: [{ endedAt: { gte: idleSince } }, { guesses: { some: { createdAt: { gte: idleSince } } } }] },
+      },
+    },
+    select: { id: true },
+  });
+  // Only a game still in progress, and not written since it was found, is expired, as the other
+  // ends do (gameService.runEnd): a game its host ends meanwhile keeps that end
+  const { count } = await prisma.game.updateMany({
+    where: { id: { in: idle.map((game) => game.id).filter((id) => !isGameLive(id)) }, ...stillIdle },
+    data: { status: "EXPIRED", endedAt: now },
+  });
+  return count;
+}
+
+module.exports = { initCronJobs, sendSeasonEndingReminders, expireIdleGames };

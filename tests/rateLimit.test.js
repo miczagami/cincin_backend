@@ -1,23 +1,146 @@
 /**
- * Rate limits behind a proxy: requests are keyed on the client IP header the proxy sets.
+ * Rate limits (miczagami/cincin_backend#35). A signed-in player's requests count against their own
+ * limit, wherever they come from, so a group on one venue network doesn't share one; everything
+ * else counts against its client IP, read from the header the proxy sets. Credential routes keep a
+ * strict per-IP limit, and a loose per-IP limit backs up the per-player one. The limits are made
+ * small here, so a test reaches them in a few requests.
  */
 process.env.CLIENT_IP_HEADER = "CF-Connecting-IP";
+process.env.PLAYER_RATE_LIMIT_MAX = "3";
+process.env.IP_RATE_LIMIT_MAX = "8";
 process.env.AUTH_RATE_LIMIT_MAX = "2";
 
-jest.mock("../src/config/database", () => ({}));
+jest.mock("../src/config/database", () => ({
+  session: { findUnique: jest.fn() },
+  user: { findUnique: jest.fn() },
+}));
 
+const jwt = require("jsonwebtoken");
+const config = require("../src/config");
+const prisma = require("../src/config/database");
 const app = require("../src/app");
+const { signIn } = require("./signedIn");
 const { listenDuringTests } = require("./listening");
 
 const server = listenDuringTests(app);
 
-// Unknown auth path: passes the limiters, then 404s without touching the database
-const hit = (ip) => fetch(`${server.base}/api/auth/__limit-probe`, { headers: { "cf-connecting-ip": ip } });
+// Each test sends from its own addresses, so no test spends another's per-IP limit
+let lastIp = 0;
+const newIp = () => `203.0.113.${(lastIp += 1)}`;
 
-test("each client IP gets its own limit even though all requests share one socket address", async () => {
-  expect((await hit("203.0.113.1")).status).toBe(404);
-  expect((await hit("203.0.113.1")).status).toBe(404);
-  expect((await hit("203.0.113.1")).status).toBe(429);
+/** An access token for the player `userId`, as signing in gives one. */
+const accessToken = (userId) => jwt.sign({ userId, sid: `session-${userId}`, type: "access" }, config.jwt.secret);
 
-  expect((await hit("203.0.113.2")).status).toBe(404);
+// An unknown API path: passes the limiters, then 404s without touching the database
+async function probe(ip, { token } = {}) {
+  const res = await fetch(`${server.base}/api/__limit-probe`, {
+    headers: { "cf-connecting-ip": ip, ...(token && { authorization: `Bearer ${token}` }) },
+  });
+  return res.status;
+}
+
+/** The statuses of `times` requests, sent one after another. */
+async function statuses(times, send) {
+  const sent = [];
+  for (let i = 0; i < times; i += 1) sent.push(await send());
+  return sent;
+}
+
+test("two signed-in players behind one IP each get their own limit", async () => {
+  const ip = newIp();
+  const first = accessToken("player-a");
+  const second = accessToken("player-b");
+
+  expect(await statuses(4, () => probe(ip, { token: first }))).toEqual([404, 404, 404, 429]);
+
+  expect(await probe(ip, { token: second })).toBe(404);
+});
+
+test("requests without a token are limited per IP", async () => {
+  const ip = newIp();
+
+  expect(await statuses(4, () => probe(ip))).toEqual([404, 404, 404, 429]);
+
+  expect(await probe(newIp())).toBe(404);
+});
+
+test("requests with a token we didn't sign are limited per IP, whoever it names", async () => {
+  const ip = newIp();
+  let forged = 0;
+  const forgedToken = () => jwt.sign({ userId: `forged-${(forged += 1)}`, type: "access" }, "not-our-secret");
+
+  expect(await statuses(4, () => probe(ip, { token: forgedToken() }))).toEqual([404, 404, 404, 429]);
+});
+
+test("one IP sending for many accounts is still stopped by the per-IP limit", async () => {
+  const ip = newIp();
+  // Two requests each from five accounts: none near its own limit, ten from the IP in all
+  const sent = [];
+  for (const player of ["c1", "c2", "c3", "c4", "c5"]) {
+    sent.push(...await statuses(2, () => probe(ip, { token: accessToken(player) })));
+  }
+
+  expect(sent).toEqual([...Array(8).fill(404), 429, 429]);
+  expect(await probe(newIp(), { token: accessToken("c6") })).toBe(404);
+});
+
+async function login(ip) {
+  const res = await fetch(`${server.base}/api/auth/login`, {
+    method: "POST",
+    headers: { "cf-connecting-ip": ip, "content-type": "application/json" },
+    body: JSON.stringify({ email: "not-an-email", password: "x" }), // refused before any lookup
+  });
+  return res.status;
+}
+
+test("login attempts from one IP past the credential limit are refused, though no one signed in", async () => {
+  const ip = newIp();
+
+  expect(await statuses(3, () => login(ip))).toEqual([400, 400, 429]);
+
+  expect(await login(newIp())).toBe(400);
+});
+
+// The age check page polls its status every few seconds while the provider checks the player
+test("a signed-in player polling their age check status isn't held to the credential limit", async () => {
+  const token = signIn(prisma, { id: "player-poll", ageVerified: false });
+  prisma.user.findUnique.mockResolvedValue({ ageVerified: false, ageVerifiedAt: null });
+  const ip = newIp();
+  const poll = async () => (await fetch(`${server.base}/api/auth/age-verify/status`, {
+    headers: { "cf-connecting-ip": ip, authorization: `Bearer ${token}` },
+  })).status;
+
+  expect(await statuses(3, poll)).toEqual([200, 200, 200]);
+});
+
+async function refresh(ip, refreshToken) {
+  const res = await fetch(`${server.base}/api/auth/refresh`, {
+    method: "POST",
+    headers: { "cf-connecting-ip": ip, "content-type": "application/json" },
+    body: JSON.stringify({ refreshToken }),
+  });
+  return res.status;
+}
+
+// A refresh has no access token (it is how the app gets a new one), so its refresh token names the player
+test("token refreshes count against the player the refresh token names, not against their IP", async () => {
+  const ip = newIp();
+  const refreshToken = (userId) => jwt.sign({ userId, sid: `session-${userId}`, type: "refresh" }, config.jwt.secret);
+  prisma.session.findUnique.mockResolvedValue(null); // the sessions have ended: each refresh is refused
+
+  expect(await statuses(4, () => refresh(ip, refreshToken("player-d")))).toEqual([401, 401, 401, 429]);
+
+  expect(await refresh(ip, refreshToken("player-e"))).toBe(401);
+});
+
+// The app, and the runbook's check that CLIENT_IP_HEADER arrives, read how many requests are left
+test("each response says how many requests are left of the player's own limit", async () => {
+  const ip = newIp();
+  const remaining = async (token) => (await fetch(`${server.base}/api/__limit-probe`, {
+    headers: { "cf-connecting-ip": ip, authorization: `Bearer ${token}` },
+  })).headers.get("ratelimit-remaining");
+
+  expect(await remaining(accessToken("player-f"))).toBe("2");
+  expect(await remaining(accessToken("player-f"))).toBe("1");
+  expect(await remaining(accessToken("player-g"))).toBe("2");
 });

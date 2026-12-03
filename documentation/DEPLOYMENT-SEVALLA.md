@@ -219,7 +219,7 @@ Checks after each switch:
   - Log in on the app.
   - Start a multi-device game. In DevTools → Network, the `socket.io` request should upgrade (status **101**).
   - **Webhooks:** in Stripe → Developers → Webhooks → your endpoint, watch for the first live event delivered after the switch, and check it got a 2xx. Stripe retries deliveries that failed during the outage on its own. **Don't resend subscription events by hand** (the only exception is restoring a backup, step 8, which says exactly which ones): the API applies each event's state as it arrives, with no check on its age, so an old `customer.subscription.deleted` would downgrade a player who has since resubscribed, and an old `invoice.payment_failed` sends them another "payment failed" message. In Onfido's webhook log, resend only checks that failed during the outage. (The Stripe CLI's `stripe trigger` only sends test-mode events, so it can't check the live endpoint.)
-  - **Per-visitor rate limits (`CLIENT_IP_HEADER`):** request `https://api.playcincin.com/api/scan/taxonomy` from two different networks, for example Wi-Fi and phone data, with the app closed on both devices so only your requests count, and compare the `RateLimit-Remaining` response headers (the response itself is a 401 without a login, which is fine). Each network should count down on its own, by exactly 1 per request. If they share one count, the header isn't reaching the API, and every player shares one limit of 100 requests per 15 minutes.
+  - **Per-visitor rate limits (`CLIENT_IP_HEADER`):** request `https://api.playcincin.com/api/scan/taxonomy` from two different networks, for example Wi-Fi and phone data, with the app closed on both devices so only your requests count, and compare the `RateLimit-Remaining` response headers (the response itself is a 401 without a login, which is fine). Each network should count down on its own, by exactly 1 per request. If they share one count, the header isn't reaching the API, and everyone shares the per-IP limits: 2,000 requests per 15 minutes across all players, and 20 login attempts.
   - Then work through the checklist's per-feature checks: push, the email sender, the Onfido webhook and the Stripe live webhook.
   - **Finish the cutover**, once `api` is **Active** and these checks pass:
     1. **Turn the scheduled jobs on:** delete `CRON_ENABLED` on the application (it defaults to on), and deploy. Railway is stopped, so Sevalla is now the only API sending them. Within the hour, Sentry → **Crons** should show an **ok** check-in for `expire-seasons` (if `SENTRY_DSN` is set). Each job creates its monitor on its first run, so the monthly and quarterly ones only appear after their first date.
@@ -340,8 +340,13 @@ The same Redis work would let deployments stop dropping live games (step 9).
   - The same image runs the pre-deploy migration job.
 - **`prisma` CLI moved to `dependencies`,** so `prisma migrate deploy` is available in the production image.
 - **`CLIENT_IP_HEADER`:**
-  - **Problem:** behind Sevalla's proxy every request reaches the API from the proxy's address. The per-IP rate limits (100 requests and 20 auth attempts per 15 minutes) were therefore shared by *all* users.
+  - **Problem:** behind Sevalla's proxy every request reaches the API from the proxy's address. The per-IP rate limits were therefore shared by *all* users.
   - **Fix:** setting `CLIENT_IP_HEADER=cf-connecting-ip` keys the limits on each visitor's real IP.
+- **Rate limits** (cincin_backend#35), per 15 minutes, each set by an environment variable:
+  - `PLAYER_RATE_LIMIT_MAX` (600): each signed-in player's `/api` requests, wherever they come from, so a group on one venue network doesn't share one limit. A token refresh counts against the player its refresh token names. A request without a valid token counts against its IP.
+  - `IP_RATE_LIMIT_MAX` (2,000): every `/api` request from one IP, signed in or not, so one client can't flood the API through many accounts.
+  - `AUTH_RATE_LIMIT_MAX` (20): per IP, on signup, login, social login, password reset, email verification and password change only. Token refresh and the age-check status poll are no longer under it.
+  - The old `RATE_LIMIT_MAX` is no longer read. The counters live in the process, so a deploy resets them.
 - **`FIREBASE_SERVICE_ACCOUNT`** also accepts base64-encoded JSON.
 - **`cincin_frontend/public/_redirects` and `public/_headers`:** SPA fallback and cache headers for Sevalla static sites, and (with cincin_frontend#41, added at build time) the report-only Content-Security-Policy. These replace what `vercel.json` did on Vercel.
 

@@ -2,7 +2,8 @@
 process.env.NODE_ENV = "test";
 process.env.AGE_VERIFY_PROVIDER = "mock";
 process.env.CRON_ENABLED = "false";
-process.env.RATE_LIMIT_MAX = "100000";
+process.env.PLAYER_RATE_LIMIT_MAX = "100000";
+process.env.IP_RATE_LIMIT_MAX = "100000";
 process.env.AUTH_RATE_LIMIT_MAX = "100000";
 process.env.APP_URL = "http://app.test";
 delete process.env.STRIPE_SECRET_KEY;

@@ -45,9 +45,13 @@ module.exports = {
   // request reaches the API through that proxy — otherwise clients can spoof it.
   clientIpHeader: process.env.CLIENT_IP_HEADER ? process.env.CLIENT_IP_HEADER.trim().toLowerCase() : null,
 
-  // Per-IP request limits per 15 minutes (all /api routes, and /api/auth on top)
+  // Request limits per 15 minutes (src/app.js)
   rateLimit: {
-    max: parseInt(process.env.RATE_LIMIT_MAX, 10) || 100,
+    // Each signed-in player's /api requests, wherever they come from; any other request per IP
+    playerMax: parseInt(process.env.PLAYER_RATE_LIMIT_MAX, 10) || 600,
+    // Every /api request from one IP, signed in or not: a loose backstop, so one client can't
+    // flood the API by spreading its requests over many accounts
+    ipMax: parseInt(process.env.IP_RATE_LIMIT_MAX, 10) || 2000,
     authMax: parseInt(process.env.AUTH_RATE_LIMIT_MAX, 10) || 20,
   },
 

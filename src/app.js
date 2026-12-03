@@ -1,6 +1,7 @@
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
+const jwt = require("jsonwebtoken");
 const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
 const config = require("./config");
 const { errorHandler, notFoundHandler } = require("./middleware/errorHandler");
@@ -29,24 +30,75 @@ const limitOptions = {
   skip: isWebhook,
 };
 
-const limiter = rateLimit({
+// Every /api request counts against its IP too, loosely, so requests spread over many accounts
+// from one client are still limited
+const ipLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: config.rateLimit.ipMax,
+  legacyHeaders: false, // the player limit's headers are the ones a client paces itself by
+  message: { error: "Too many requests. Please try again later." },
+  ...limitOptions,
+});
+app.use("/api/", ipLimiter);
+
+/**
+ * The player a token we signed names, or null. Only its signature is checked, not its session:
+ * a lookup on every request would cost more than the limit saves, and a token whose session has
+ * ended still names the player it was signed for.
+ */
+function playerOf(token) {
+  try {
+    return jwt.verify(token, config.jwt.secret).userId ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The token that names the request's player: its access token, or for a token refresh, which has
+ * none (it is how the app gets a new one), the refresh token in its body.
+ */
+function playerTokenOf(req) {
+  const authorization = req.get("authorization");
+  if (authorization?.startsWith("Bearer ")) return authorization.slice(7);
+  if (req.originalUrl.split("?")[0] === "/api/auth/refresh") return req.body?.refreshToken;
+  return null;
+}
+
+// A signed-in player's requests count against them, wherever they come from: a group on one
+// venue network, or a pass-the-phone game on one phone, would otherwise share one IP's limit.
+// Mounted after body parsing (below), so a refresh's token can be read.
+const playerLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: config.rateLimit.max,
+  max: config.rateLimit.playerMax,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Too many requests. Please try again later." },
   ...limitOptions,
+  keyGenerator: (req) => {
+    const player = playerOf(playerTokenOf(req));
+    return player ? `user:${player}` : limitOptions.keyGenerator(req);
+  },
 });
-app.use("/api/", limiter);
 
-// Stricter limit for auth endpoints
+// A strict per-IP limit on the routes that take credentials or send email, against guessing
+// passwords and codes. Refreshing a token and polling the age check aren't among them: a player
+// does those all the time, and is limited per player like any other request.
+const CREDENTIAL_PATHS = [
+  "/api/auth/signup",
+  "/api/auth/login",
+  "/api/auth/social",
+  "/api/auth/password-reset", // and /password-reset/request
+  "/api/auth/verify-email", // and /verify-email/resend
+  "/api/auth/change-password",
+];
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: config.rateLimit.authMax,
   message: { error: "Too many authentication attempts. Please try again later." },
   ...limitOptions,
 });
-app.use("/api/auth/", authLimiter);
+app.use(CREDENTIAL_PATHS, authLimiter);
 
 // ─── Webhooks need the raw body — mount BEFORE json parsing ───
 // (Stripe and the age-verification provider sign the exact bytes they send)
@@ -55,6 +107,8 @@ app.use(WEBHOOK_PATHS, express.raw({ type: "*/*" }));
 // ─── Body parsing ───
 app.use(express.json({ limit: "10mb" })); // 10mb for image uploads
 app.use(express.urlencoded({ extended: true }));
+
+app.use("/api/", playerLimiter);
 
 // ─── Health checks ───
 // Liveness: the process is up and serving HTTP. No database call, so a slow or failing

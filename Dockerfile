@@ -15,6 +15,8 @@ COPY prisma ./prisma
 RUN npm ci --omit=dev && npx prisma generate && npm cache clean --force
 
 COPY src ./src
+# Support scripts, run from the platform's web terminal (documentation/SUPPORT-ACCOUNT-RESTORE.md)
+COPY scripts ./scripts
 
 USER node
 # The platform sets PORT; 8080 is only the fallback for a plain `docker run`

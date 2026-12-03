@@ -325,6 +325,25 @@ async function leaveClub(clubId, userId) {
 }
 
 /**
+ * Leave every club the player is in, each as leaveClub does: for a player deleting their account.
+ * A club they run is left as it is, as leaveClub would refuse it (its admin can't leave). One left
+ * some other way meanwhile (a subscription downgrade, say) is left already: nothing to do there.
+ */
+async function leaveEveryClub(userId) {
+  const memberships = await prisma.cellarMember.findMany({
+    where: { userId, leftAt: null, role: { not: "ADMIN" } },
+    select: { clubId: true },
+  });
+  for (const { clubId } of memberships) {
+    try {
+      await leaveClub(clubId, userId);
+    } catch (err) {
+      if (err.statusCode !== 404) throw err; // "Not a member of this club": left meanwhile
+    }
+  }
+}
+
+/**
  * Admin removes a member from the club.
  */
 async function removeMember(clubId, adminUserId, targetUserId) {
@@ -1149,6 +1168,7 @@ module.exports = {
   // Membership
   joinClub,
   leaveClub,
+  leaveEveryClub,
   removeMember,
   // Game approval
   tagGameToClub,

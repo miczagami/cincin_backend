@@ -147,3 +147,28 @@ test("the idle-game job logs how many games its sweep expired", async () => {
 
   expect(consoleOut.output()).toContain("[Cron] Expired 2 idle game(s)");
 });
+
+test("the idle-game job also cancels expired lobbies, and logs how many", async () => {
+  prisma.game.findMany.mockResolvedValueOnce([{ id: "game-1" }, { id: "game-2" }]).mockResolvedValueOnce([{ id: "lobby-1" }]);
+  prisma.game.updateMany.mockResolvedValueOnce({ count: 2 }).mockResolvedValueOnce({ count: 1 });
+
+  await cron.run("expire-idle-games");
+
+  expect(prisma.game.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+    where: expect.objectContaining({ status: "LOBBY" }),
+    data: expect.objectContaining({ status: "CANCELLED" }),
+  }));
+  expect(consoleOut.output()).toContain("[Cron] Expired 2 idle game(s)");
+  expect(consoleOut.output()).toContain("[Cron] Cancelled 1 expired lobby/lobbies");
+});
+
+test("a failure cancelling expired lobbies fails the idle-game job's run, and is reported", async () => {
+  prisma.game.updateMany.mockResolvedValueOnce({ count: 0 }).mockRejectedValueOnce(new Error("Connection pool timed out"));
+
+  await cron.run("expire-idle-games");
+
+  expect((await sentry.checkIns()).map((c) => c.status)).toEqual(["in_progress", "error"]);
+  const events = await sentry.events();
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({ tags: { cron: "expire-idle-games" } });
+});

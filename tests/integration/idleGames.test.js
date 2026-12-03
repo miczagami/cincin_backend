@@ -2,13 +2,15 @@
  * The hourly sweep that ends multi-device games left in progress with nothing running them: after a
  * restart, no round timer is armed and players can't rejoin, so only the host could end the game
  * (miczagami/cincin_backend#36). The sweep runs at `now`, a time ahead of the clock, so a game made
- * now has been idle for as long as the test says.
+ * now has been idle for as long as the test says. The same job cancels expired lobbies (below).
+ * A sweep also finds games other suites left in the shared database, so each test checks its own
+ * game, not how many games the sweep ended.
  */
 const {
   startServer, client, createUser, newGameCode, connectSocket, emitAck, holdWrites, faultedWriteStarted,
   writeWaitingForRow, clearWriteFault, prisma,
 } = require("./helpers");
-const { expireIdleGames } = require("../../src/jobs/cronScheduler");
+const { expireIdleGames, cancelExpiredLobbies } = require("../../src/jobs/cronScheduler");
 
 const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz";
 const MINUTE = 60 * 1000;
@@ -164,7 +166,7 @@ test("a game its host is ending when the sweep expires games keeps the host's en
     await clearWriteFault();
   }
 
-  expect(await sweep).toBe(0);
+  await sweep;
   expect((await ending).status).toBe(200);
   expect(await endOf(game)).toEqual({ status: "COMPLETED", endReason: "HOST_ENDED" });
 });
@@ -179,7 +181,7 @@ test("a game its host ends after the sweep found it idle keeps the host's end", 
     return updateMany(args);
   });
   try {
-    expect(await sweepAfter(31 * MINUTE)).toBe(0);
+    await sweepAfter(31 * MINUTE);
   } finally {
     expire.mockRestore();
   }
@@ -232,4 +234,247 @@ test("an expired club game adds nothing to its club's season standings or awards
   const ended = await api.post(`/clubs/${club.id}/seasons/${seasonId}/end`, undefined, { token: game.token });
   expect(ended.status).toBe(200);
   expect(ended.body.awards).toEqual({});
+});
+
+/**
+ * The same sweep cancels lobbies past their lobbyExpiresAt (owner decision on #36): nobody can join
+ * one any more, and nothing else would ever move it out of the lobby.
+ */
+describe("expired lobbies", () => {
+  // The lobbies these tests make, taken out of the sweep's way after each test. A sweep also finds
+  // lobbies other suites left, so the tests check their own lobbies, not how many the sweep cancelled.
+  const made = [];
+  afterEach(async () => {
+    await prisma.game.updateMany({ where: { id: { in: made.splice(0) }, status: "LOBBY" }, data: { lobbyExpiresAt: null } });
+  });
+
+  /**
+   * A multi-device lobby in the database, with its host and a friend in it, whose lobby expired at
+   * `expiresAt` (a minute ago, unless `data` says otherwise). Resolves as strandedGame does.
+   */
+  async function lobby(data = {}) {
+    const host = await createUser({ tier: "PRO" });
+    const friend = await createUser();
+    const token = await api.login(host.email);
+    const game = await prisma.game.create({
+      data: {
+        hostId: host.id,
+        bottleId: BOTTLE_ID,
+        gameCode: newGameCode(),
+        status: "LOBBY",
+        multiplayerType: "MULTI_DEVICE",
+        lobbyExpiresAt: new Date(Date.now() - MINUTE),
+        players: { create: [{ userId: host.id, playerOrder: 0 }, { userId: friend.id, playerOrder: 1 }] },
+        ...data,
+      },
+    });
+    made.push(game.id);
+    return { gameId: game.id, token, lobbyExpiresAt: game.lobbyExpiresAt, gameCode: game.gameCode };
+  }
+
+  /** The lobby sweep, run `after` ms after the lobby expired. */
+  const sweepLobbiesAfter = ({ lobbyExpiresAt }, after) => cancelExpiredLobbies({ now: new Date(lobbyExpiresAt.getTime() + after) });
+
+  test("a lobby that expired a second before the sweep runs is cancelled, and ends when the sweep runs", async () => {
+    const game = await lobby();
+    const now = new Date(game.lobbyExpiresAt.getTime() + 1000);
+
+    await cancelExpiredLobbies({ now });
+
+    expect(await statusOf(game)).toBe("CANCELLED");
+    // As with an expired game, no reason: nothing in the game ended it
+    expect(await prisma.game.findUnique({ where: { id: game.gameId }, select: { endedAt: true, endReason: true } }))
+      .toEqual({ endedAt: now, endReason: null });
+  });
+
+  // As joining does: a lobby can be joined until its lobbyExpiresAt has passed
+  test("a lobby the sweep runs on exactly as it expires is left in the lobby", async () => {
+    const game = await lobby();
+
+    await sweepLobbiesAfter(game, 0);
+
+    expect(await statusOf(game)).toBe("LOBBY");
+  });
+
+  test("a lobby the sweep runs on a second before it expires is left in the lobby", async () => {
+    const game = await lobby();
+
+    await sweepLobbiesAfter(game, -1000);
+
+    expect(await statusOf(game)).toBe("LOBBY");
+  });
+
+  // Its players share one phone, so it never has a room to show it is still in use, and its host
+  // can start it however long after it expired
+  test("a pass-the-phone lobby is left in the lobby, however long ago it expired, and can still be started", async () => {
+    const game = await lobby({ multiplayerType: "PASS_THE_PHONE", lobbyExpiresAt: new Date(Date.now() - 60 * MINUTE) });
+
+    await sweepLobbiesAfter(game, 59 * MINUTE);
+
+    expect(await statusOf(game)).toBe("LOBBY");
+    expect((await api.post(`/games/${game.gameId}/start`, undefined, { token: game.token })).status).toBe(200);
+  });
+
+  test("a lobby with no expiry is left in the lobby", async () => {
+    const game = await lobby({ lobbyExpiresAt: null });
+
+    await cancelExpiredLobbies({ now: new Date(Date.now() + 60 * MINUTE) });
+
+    expect(await statusOf(game)).toBe("LOBBY");
+  });
+
+  // As with a game in progress: its players are there, and can still start it
+  test("a lobby with players in its room on this server is left in the lobby, however long ago it expired", async () => {
+    const token = await api.login((await createUser()).email);
+    const created = await api.post("/games", { bottleId: BOTTLE_ID, multiplayerType: "MULTI_DEVICE" }, { token });
+    expect(created.status).toBe(201);
+    const gameId = created.body.id;
+    made.push(gameId);
+    const { lobbyExpiresAt } = await prisma.game.update({ where: { id: gameId }, data: { lobbyExpiresAt: new Date(Date.now() - 60 * MINUTE) } });
+    const socket = await connectSocket(server.url, token);
+    try {
+      await emitAck(socket, "game:join", { gameId });
+
+      await sweepLobbiesAfter({ lobbyExpiresAt }, 59 * MINUTE);
+
+      expect(await statusOf({ gameId, token })).toBe("LOBBY");
+    } finally {
+      socket.close();
+    }
+  });
+
+  const hostStart = ({ gameId, token }) => api.post(`/games/${gameId}/start`, undefined, { token });
+
+  // The host's start has locked the lobby, but not yet committed, when the sweep comes to cancel it
+  test("a lobby its host is starting when the sweep cancels lobbies keeps the host's start", async () => {
+    const game = await lobby();
+    const release = await holdWrites({
+      op: "UPDATE", table: "games", where: `NEW.id = '${game.gameId}' AND NEW.status = 'IN_PROGRESS'`,
+    });
+    let starting;
+    let sweep;
+    try {
+      starting = hostStart(game);
+      await faultedWriteStarted();
+      sweep = sweepLobbiesAfter(game, 1000);
+      await writeWaitingForRow();
+    } finally {
+      await release();
+      await clearWriteFault();
+    }
+
+    await sweep;
+    expect((await starting).status).toBe(200);
+    expect(await statusOf(game)).toBe("IN_PROGRESS");
+  });
+
+  // The sweep has found the lobby expired, and the host starts it before the sweep cancels it
+  test("a lobby its host starts after the sweep found it expired keeps the host's start", async () => {
+    const game = await lobby();
+    const updateMany = prisma.game.updateMany.bind(prisma.game);
+    let starting;
+    const cancel = jest.spyOn(prisma.game, "updateMany").mockImplementationOnce(async (args) => {
+      starting = await hostStart(game);
+      return updateMany(args);
+    });
+    try {
+      await sweepLobbiesAfter(game, 1000);
+    } finally {
+      cancel.mockRestore();
+    }
+
+    expect(starting.status).toBe(200);
+    expect(await statusOf(game)).toBe("IN_PROGRESS");
+  });
+
+  // The host's start has found the game in its lobby, and the sweep cancels it before the start
+  // writes it
+  test("a lobby the sweep cancels while its host is starting it stays cancelled, and the start is refused", async () => {
+    const game = await lobby();
+    const release = await holdWrites({ op: "INSERT", table: "rounds", where: `NEW."gameId" = '${game.gameId}'` });
+    let starting;
+    try {
+      starting = hostStart(game);
+      await faultedWriteStarted();
+      await sweepLobbiesAfter(game, 1000);
+    } finally {
+      await release();
+      await clearWriteFault();
+    }
+
+    const started = await starting;
+    expect(started.status).toBe(400);
+    expect(started.body.error).toBe("This game lobby has expired.");
+    expect(await statusOf(game)).toBe("CANCELLED");
+    expect(await prisma.round.count({ where: { gameId: game.gameId } })).toBe(0);
+  });
+
+  // As before the sweep cancelled it: the lobby has expired, not started
+  test("joining or starting a lobby the sweep cancelled is refused as an expired lobby", async () => {
+    const game = await lobby();
+    await sweepLobbiesAfter(game, 1000);
+    const joinerToken = await api.login((await createUser()).email);
+
+    const joined = await api.post("/games/join", { gameCode: game.gameCode }, { token: joinerToken });
+    const started = await hostStart(game);
+
+    expect([joined.status, joined.body.error]).toEqual([400, "This game lobby has expired."]);
+    expect([started.status, started.body.error]).toEqual([400, "This game lobby has expired."]);
+  });
+
+  test("a cancelled lobby shows as cancelled in its players' history, and counts as no game played", async () => {
+    const game = await lobby();
+    const now = new Date(game.lobbyExpiresAt.getTime() + 1000);
+
+    await cancelExpiredLobbies({ now });
+
+    const history = await api.get("/games/history", { token: game.token });
+    expect(history.body.map(({ gameId, status }) => ({ gameId, status }))).toEqual([{ gameId: game.gameId, status: "CANCELLED" }]);
+    expect((await api.get("/palate/progress", { token: game.token })).body.gamesPlayed).toBe(0);
+    const wrapped = await api.post("/palate/wrapped", { month: now.getMonth(), year: now.getFullYear() }, { token: game.token });
+    expect([wrapped.status, wrapped.body.error]).toEqual([400, "No games played in this period."]);
+  });
+
+  test("a cancelled club lobby adds nothing to its club's season standings or awards", async () => {
+    const game = await lobby();
+    const club = (await api.post("/clubs", { name: `Lobby Club ${Date.now()}`, seasonType: "ROLLING" }, { token: game.token })).body;
+    // Approved for the club's season, with points on the board, so only its status keeps it out
+    await prisma.game.update({
+      where: { id: game.gameId },
+      data: { cellarClubId: club.id, clubApprovalStatus: "APPROVED", lobbyExpiresAt: new Date(Date.now() - 1000) },
+    });
+    await prisma.gamePlayer.updateMany({ where: { gameId: game.gameId }, data: { totalScore: 40 } });
+
+    // Now, so it ends within the season: after the season starts, and before it is ended below
+    await cancelExpiredLobbies({ now: new Date() });
+
+    expect(await statusOf(game)).toBe("CANCELLED");
+    expect((await api.get(`/clubs/${club.id}/leaderboard`, { token: game.token })).body.leaderboard).toEqual([]);
+    const seasonId = (await api.get(`/clubs/${club.id}`, { token: game.token })).body.activeSeason.id;
+    const ended = await api.post(`/clubs/${club.id}/seasons/${seasonId}/end`, undefined, { token: game.token });
+    expect(ended.status).toBe(200);
+    expect(ended.body.awards).toEqual({});
+  });
+
+  // One answer for every lobby-only action: a cancelled lobby has expired, any other game has started
+  test("adding or removing a guest in a cancelled lobby is refused as an expired lobby", async () => {
+    const game = await lobby({ status: "CANCELLED", multiplayerType: "PASS_THE_PHONE", guestPlayers: { create: { displayName: "Ana", playerOrder: 2 } } });
+    const [guest] = await prisma.guestPlayer.findMany({ where: { gameId: game.gameId } });
+
+    const added = await api.post(`/games/${game.gameId}/guests`, { displayName: "Ben" }, { token: game.token });
+    const removed = await api.delete(`/games/${game.gameId}/guests/${guest.id}`, { token: game.token });
+
+    expect([added.status, added.body.error]).toEqual([400, "This game lobby has expired."]);
+    expect([removed.status, removed.body.error]).toEqual([400, "This game lobby has expired."]);
+  });
+
+  test("starting a game that has started is refused as started, in the words joining it uses", async () => {
+    const game = await lobby({ status: "IN_PROGRESS", lobbyExpiresAt: null });
+
+    const started = await hostStart(game);
+    const joined = await api.post("/games/join", { gameCode: game.gameCode }, { token: await api.login((await createUser()).email) });
+
+    expect([started.status, started.body.error]).toEqual([400, "This game has already started."]);
+    expect([joined.status, joined.body.error]).toEqual([400, "This game has already started."]);
+  });
 });

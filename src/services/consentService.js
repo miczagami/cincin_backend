@@ -101,6 +101,23 @@ function requireDocumentsAgreed(consents) {
 }
 
 /**
+ * Refuse consents to a Terms or Privacy Policy version other than the current one (`consents`
+ * undefined: none sent): the player was shown a document that has since changed. The 409 names
+ * the current versions, so the app fetches them and shows the agreement step again. Nothing is
+ * recorded, so a version not yet published can't be accepted early either.
+ *
+ * Versions are free text set by config (TERMS_VERSION…), with no order and no list of past ones,
+ * so an older version can't be told from an unknown or future one: any other version counts as stale.
+ */
+function requireCurrentDocuments(consents = []) {
+  const { versions } = config.consent;
+  const required = DOCUMENTS
+    .filter((type) => consents.some((c) => c.type === type && c.version !== versions[type]))
+    .map((type) => ({ type, version: versions[type] }));
+  if (required.length) throw new AppError("consent_version_stale", 409, { required });
+}
+
+/**
  * The documents `user` hasn't accepted at their current versions, as [{ type, version }]: what a
  * signed-in player must agree to before using the API, while consent is required.
  */
@@ -126,14 +143,15 @@ function marketingConsents(prefs, current) {
 
 /**
  * Erase what a deleted account's consent records hold about the player (account purge, #39): where
- * and on what device each consent was given, and the wording shown. What was agreed to, at which
- * version, and when, stays as proof. The one change records ever get. `tx`: the purge's transaction.
+ * and on what device each consent was given, the wording shown, and the region an ID-check consent
+ * was for. What was agreed to, at which version, with which provider, and when, stays as proof. The
+ * one change records ever get. `tx`: the purge's transaction.
  */
 async function eraseConsentPersonalData(tx, userId) {
-  await tx.consentRecord.updateMany({ where: { userId }, data: { ip: null, userAgent: null, wording: null } });
+  await tx.consentRecord.updateMany({ where: { userId }, data: { ip: null, userAgent: null, wording: null, region: null } });
 }
 
 module.exports = {
-  SOURCES, GIVEN_SOURCES, requestContext, recordConsents, giveConsents, createWithConsents,
-  requireDocumentsAgreed, documentsToAccept, marketingConsents, eraseConsentPersonalData,
+  DOCUMENTS, SOURCES, GIVEN_SOURCES, requestContext, recordConsents, giveConsents, createWithConsents,
+  requireDocumentsAgreed, requireCurrentDocuments, documentsToAccept, marketingConsents, eraseConsentPersonalData,
 };

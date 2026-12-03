@@ -22,6 +22,7 @@ jest.mock("stripe", () => {
 const { errors: StripeErrors, webhooks } = jest.requireActual("stripe");
 const config = require("../../src/config");
 const { startServer, client, createUser, prisma, faultWrites, clearWriteFault } = require("./helpers");
+const { captureConsole } = require("../captureConsole");
 
 let server;
 let api;
@@ -150,7 +151,7 @@ test("Stripe's later customer.subscription.deleted webhook for the deleted accou
   expect(res.status).toBe(200);
 });
 
-/** Clubs the player (a Pro subscriber, so allowed several) joined, run by another player. */
+/** Clubs the player (a Pro subscriber, so allowed several) joined, run by another player: { clubIds, adminToken }. */
 async function clubsJoinedBy(player, count) {
   const adminToken = await api.login((await createUser({ tier: "PRO" })).email);
   const token = await api.login(player.email);
@@ -160,12 +161,12 @@ async function clubsJoinedBy(player, count) {
     expect((await api.post("/clubs/join", { inviteCode: club.inviteCode }, { token })).status).toBe(200);
     clubIds.push(club.id);
   }
-  return clubIds;
+  return { clubIds, adminToken };
 }
 
 test("the subscription ending for a deleted account doesn't take the player out of clubs or send them a downgrade notice", async () => {
   const player = await subscriber();
-  const clubIds = await clubsJoinedBy(player, 2);
+  const { clubIds } = await clubsJoinedBy(player, 2);
   await deleteAccountOf(player);
 
   const res = await stripeSends("customer.subscription.deleted", {
@@ -177,4 +178,20 @@ test("the subscription ending for a deleted account doesn't take the player out 
   const memberships = await prisma.cellarMember.findMany({ where: { userId: player.id }, select: { clubId: true, leftAt: true } });
   expect(memberships).toEqual(expect.arrayContaining(clubIds.map((clubId) => ({ clubId, leftAt: null }))));
   expect(await prisma.notification.count({ where: { userId: player.id, type: "club_membership_reduced" } })).toBe(0);
+});
+
+test("a deleted player still in a club is sent nothing, in the app or by email, when its season ends", async () => {
+  const player = await subscriber();
+  const { clubIds: [clubId], adminToken } = await clubsJoinedBy(player, 1);
+  await deleteAccountOf(player);
+  const { body: club } = await api.get(`/clubs/${clubId}`, { token: adminToken });
+
+  const run = captureConsole();
+  const res = await api.post(`/clubs/${clubId}/seasons/${club.activeSeason.id}/end`, undefined, { token: adminToken })
+    .finally(run.restore);
+
+  expect(res.status).toBe(200);
+  expect(await prisma.notification.count({ where: { userId: player.id } })).toBe(0);
+  // season_ended is one of the types also emailed: no send was even tried
+  expect(run.output()).not.toMatch(new RegExp(`\\[Email[^\\]]*\\].*user ${player.id}`));
 });

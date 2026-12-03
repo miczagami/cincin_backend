@@ -28,16 +28,6 @@ function currentVersion(req, path) {
   return config.consent.versions[consentAt(req, path)?.type];
 }
 
-/**
- * After `validate`: a consent to a Terms or Privacy Policy version other than the current one is
- * answered 409 consent_version_stale, naming the current versions, so the app shows the agreement
- * step again with the documents as they are now.
- */
-function requireCurrentDocumentVersions(req, res, next) {
-  requireCurrentDocuments(req.body.consents);
-  next();
-}
-
 // What a player agreed to or declined: [{ type, version, granted, wording? }] (backend#40)
 const consentsRules = [
   body("consents")
@@ -53,7 +43,7 @@ const consentsRules = [
     .isLength({ min: 1, max: 100 }).withMessage("Consent version required")
     .bail()
     // Only the current version of each wording is published, so a consent to any other proves
-    // nothing. A document at another version is answered 409 instead (requireCurrentDocumentVersions).
+    // nothing. A document at another version is answered 409 instead (withConsents).
     .custom((version, { req, path }) => DOCUMENTS.includes(consentAt(req, path)?.type) || version === currentVersion(req, path))
     .withMessage((_version, { req, path }) => `Consent version must be the current one: ${currentVersion(req, path)}`),
   body("consents.*.wording")
@@ -66,7 +56,20 @@ const consentsRules = [
     .isLength({ max: 10 }).withMessage("Region must be text"),
 ];
 
-const signUpRules = [
+/**
+ * The whole check for a route that takes `consents`: its own `rules` and the consent rules, then
+ * `validate` (400), then a consent to a Terms or Privacy Policy version other than the current one
+ * answered 409 consent_version_stale, naming the current versions, so the app shows the agreement
+ * step again. The consent rules let any document version through, so they only come with that check.
+ */
+function withConsents(rules) {
+  return [...rules, ...consentsRules, validate, (req, res, next) => {
+    requireCurrentDocuments(req.body.consents);
+    next();
+  }];
+}
+
+const signUpChecks = withConsents([
   body("email")
     .isEmail().withMessage("Valid email required")
     .normalizeEmail(),
@@ -77,8 +80,7 @@ const signUpRules = [
   body("displayName")
     .trim()
     .isLength({ min: 1, max: 50 }).withMessage("Display name is required (max 50 chars)"),
-  ...consentsRules,
-];
+]);
 
 const loginRules = [
   body("email")
@@ -88,7 +90,7 @@ const loginRules = [
     .notEmpty().withMessage("Password required"),
 ];
 
-const socialLoginRules = [
+const socialLoginChecks = withConsents([
   body("provider")
     .isIn(["GOOGLE", "APPLE"]).withMessage("Provider must be GOOGLE or APPLE"),
   body("token")
@@ -97,8 +99,7 @@ const socialLoginRules = [
     .optional()
     .trim()
     .isLength({ min: 1, max: 50 }),
-  ...consentsRules,
-];
+]);
 
 const updateProfileRules = [
   body("displayName")
@@ -146,11 +147,10 @@ const changePasswordRules = [
 
 module.exports = {
   validate,
-  consentsRules,
-  requireCurrentDocumentVersions,
-  signUpRules,
+  withConsents,
+  signUpChecks,
   loginRules,
-  socialLoginRules,
+  socialLoginChecks,
   updateProfileRules,
   passwordResetRequestRules,
   passwordResetRules,

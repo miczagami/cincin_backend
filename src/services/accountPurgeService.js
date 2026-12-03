@@ -102,6 +102,9 @@ async function eraseLocalData(userId) {
     await tx.bottleScan.deleteMany(mine);
     await tx.engagementSummary.deleteMany(mine);
     await tx.offlineSyncQueue.deleteMany(mine);
+    // Which sponsored bottles the player tasted, kept only so they earn each bonus once: they can't
+    // play again, and the points already count in their games' scores
+    await tx.sponsoredBonus.deleteMany(mine);
     // The click still counts for the affiliate partner; it just isn't anyone's
     await tx.affiliateClick.updateMany({ ...mine, data: { userId: null } });
     await tx.user.update({

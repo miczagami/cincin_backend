@@ -153,6 +153,7 @@ async function ownRecords(player) {
   });
   await prisma.offlineSyncQueue.create({ data: { userId, gamePayload: { localId: "l1" } } });
   await prisma.affiliateClick.create({ data: { userId, affiliateLinkId: link.id, bottleId: BOTTLE_ID, partner: "Cellar Co" } });
+  await prisma.sponsoredBonus.create({ data: { userId, bottleId: BOTTLE_ID, gameId: game.id, points: 10 } });
 }
 
 /** How many records of each kind in ownRecords are left that are the player's. */
@@ -168,6 +169,7 @@ async function ownRecordsLeft(userId) {
     engagementSummaries: await prisma.engagementSummary.count(where),
     offlineSyncs: await prisma.offlineSyncQueue.count(where),
     affiliateClicks: await prisma.affiliateClick.count(where),
+    sponsoredBonuses: await prisma.sponsoredBonus.count(where),
   };
 }
 
@@ -187,6 +189,7 @@ test("an account past the grace period has none of its own records left after th
     engagementSummaries: 0,
     offlineSyncs: 0,
     affiliateClicks: 0,
+    sponsoredBonuses: 0,
   });
 });
 

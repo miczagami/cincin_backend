@@ -165,6 +165,7 @@ app.use("/api/scan", require("./routes/scan"));
 app.use("/api/bottles", require("./routes/bottles"));
 app.use("/api/clubs", require("./routes/cellarClubs"));
 app.use("/api/consents", require("./routes/consents"));                // Terms, Privacy, marketing consents
+app.use("/api/unsubscribe", require("./routes/unsubscribe"));          // emails' unsubscribe link, no sign-in
 
 // ─── API routes (Phase 4 — Profile & Monetisation) ───
 app.use("/api/palate", require("./routes/palateProfile"));         // Palate Profile dashboard

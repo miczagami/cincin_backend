@@ -22,6 +22,7 @@ const SOURCES = {
   ageCheck: "age_check", // the age check's consent screen
   onboarding: "onboarding", // the notifications screen in onboarding
   settings: "settings", // Settings
+  unsubscribeLink: "unsubscribe_link", // the unsubscribe link in an email (#41)
 };
 // The sources a signed-in player may name when giving consents (POST /api/consents)
 const GIVEN_SOURCES = [SOURCES.consentStep, SOURCES.ageCheck];

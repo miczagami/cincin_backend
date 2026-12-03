@@ -19,6 +19,7 @@ const jwt = require("jsonwebtoken");
 const config = require("../src/config");
 const prisma = require("../src/config/database");
 const app = require("../src/app");
+const { unsubscribeUrl } = require("../src/services/emailUnsubscribe");
 const { signIn } = require("./signedIn");
 const { listenDuringTests } = require("./listening");
 
@@ -113,6 +114,23 @@ test("a sign-up token doesn't count against the player it names", async () => {
   for (let i = 0; i < 4; i += 1) await probe(newIp(), { token: signupToken });
 
   expect(await probe(newIp(), { token: accessToken("player-s") })).toBe(404);
+});
+
+// An unsubscribe link (#41) names its player and is followed without signing in
+test("an email's unsubscribe link doesn't count against the player it names", async () => {
+  const token = new URL(unsubscribeUrl("player-k", "service")).searchParams.get("token");
+
+  for (let i = 0; i < 4; i += 1) await probe(newIp(), { token });
+
+  expect(await probe(newIp(), { token: accessToken("player-k") })).toBe(404);
+});
+
+test("following unsubscribe links from one IP is limited per IP", async () => {
+  const ip = newIp();
+  const follow = () => fetch(`${server.base}/api/unsubscribe?token=not-a-token`, { headers: { "cf-connecting-ip": ip } })
+    .then((res) => res.status);
+
+  expect(await statuses(4, follow)).toEqual([400, 400, 400, 429]);
 });
 
 test("one IP sending for many accounts is still stopped by the per-IP limit", async () => {

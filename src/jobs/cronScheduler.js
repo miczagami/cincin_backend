@@ -441,4 +441,18 @@ async function expireIdleGames({ now = new Date() } = {}) {
   return count;
 }
 
-module.exports = { initCronJobs, sendSeasonEndingReminders, expireIdleGames };
+/**
+ * Cancel the lobbies whose lobbyExpiresAt has passed by `now`. Nobody can join a lobby once it
+ * has expired (gameService.joinGame), and nothing else moves it out of the lobby. Resolves to how
+ * many lobbies were cancelled.
+ */
+async function cancelExpiredLobbies({ now = new Date() } = {}) {
+  const prisma = require("../config/database");
+  const { count } = await prisma.game.updateMany({
+    where: { status: "LOBBY", lobbyExpiresAt: { lt: now } },
+    data: { status: "CANCELLED", endedAt: now },
+  });
+  return count;
+}
+
+module.exports = { initCronJobs, sendSeasonEndingReminders, expireIdleGames, cancelExpiredLobbies };

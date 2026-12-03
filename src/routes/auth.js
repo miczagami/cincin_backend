@@ -4,12 +4,12 @@ const authService = require("../services/authService");
 const { requireAuth, requireAuthBeforeConsent } = require("../middleware/auth");
 const { requestContext } = require("../services/consentService");
 const {
-  validate, signUpRules, loginRules, socialLoginRules,
+  validate, requireCurrentDocumentVersions, signUpRules, loginRules, socialLoginRules,
   passwordResetRequestRules, passwordResetRules, changePasswordRules,
 } = require("../validators/auth");
 
 // POST /api/auth/signup
-router.post("/signup", signUpRules, validate, async (req, res, next) => {
+router.post("/signup", signUpRules, validate, requireCurrentDocumentVersions, async (req, res, next) => {
   try {
     const result = await authService.signUp(req.body, requestContext(req));
     res.status(201).json(result);
@@ -25,7 +25,7 @@ router.post("/login", loginRules, validate, async (req, res, next) => {
 });
 
 // POST /api/auth/social
-router.post("/social", socialLoginRules, validate, async (req, res, next) => {
+router.post("/social", socialLoginRules, validate, requireCurrentDocumentVersions, async (req, res, next) => {
   try {
     const result = await authService.socialLogin(req.body, requestContext(req));
     res.json(result);

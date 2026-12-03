@@ -122,12 +122,17 @@ describe("email sign-up", () => {
     expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
   });
 
-  test("agreeing to an older Terms version creates no account", async () => {
+  // The player read Terms that have since changed: the app fetches the current ones and asks again
+  test("agreeing to an older Terms version is answered consent_version_stale, naming the current one, and creates no account", async () => {
     const email = newEmail("stale");
     const consents = agreed().map((c) => (c.type === "terms" ? { ...c, version: "terms-2020-01-01" } : c));
     const res = await api.post("/auth/signup", { email, password: PASSWORD, displayName: "Stale", consents });
 
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({
+      error: "consent_version_stale",
+      details: { required: [{ type: "terms", version: config.consent.versions.terms }] },
+    });
     expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
   });
 
@@ -163,6 +168,7 @@ describe("email sign-up", () => {
     ["of an unknown type", { type: "newsletter", version: "v1", granted: true }],
     ["without a yes or no", { type: "marketing_email", version: "marketing-email-draft", granted: "yes" }],
     ["without a version", { type: "marketing_email", granted: false }],
+    ["to the Terms with an empty version", { type: "terms", version: "", granted: true }],
     ["whose region isn't text", { type: "biometric_id_check", version: "biometric-draft", granted: true, region: 61 }],
     ["whose wording isn't text", { type: "marketing_email", version: "marketing-email-draft", granted: false, wording: ["Send me offers"] }],
   ])("a consent %s is refused as invalid", async (_label, consent) => {
@@ -505,7 +511,7 @@ describe("giving consents when signed in", () => {
   });
 
   // Otherwise a player could accept Terms not yet published, and skip them once they are
-  test("accepting a Terms version that isn't the current one is refused, and records nothing", async () => {
+  test("accepting a Terms version that isn't the current one is answered consent_version_stale, and records nothing", async () => {
     config.consent.required = true;
     const user = await createUser();
     const token = await api.login(user.email);
@@ -514,7 +520,11 @@ describe("giving consents when signed in", () => {
       consents: [{ type: "terms", version: "terms-2099-01-01", granted: true }],
     }, { token });
 
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({
+      error: "consent_version_stale",
+      details: { required: [{ type: "terms", version: config.consent.versions.terms }] },
+    });
     expect(await recordsOf(user.id)).toEqual([]);
     config.consent.versions.terms = "terms-2099-01-01";
     expect((await api.get("/users/me", { token })).status).toBe(409);
@@ -609,6 +619,19 @@ describe("Apple and Google sign-up", () => {
     } finally {
       await clearWriteFault();
     }
+    expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
+  });
+
+  test("a Google sign-up agreeing to an older Privacy Policy is answered consent_version_stale and not created", async () => {
+    const email = newEmail("googlestale");
+    const consents = agreed().map((c) => (c.type === "privacy_policy" ? { ...c, version: "privacy-2020-01-01" } : c));
+    const res = await api.post("/auth/social", { provider: "GOOGLE", token: await googleToken(email), consents });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({
+      error: "consent_version_stale",
+      details: { required: [{ type: "privacy_policy", version: config.consent.versions.privacy_policy }] },
+    });
     expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
   });
 

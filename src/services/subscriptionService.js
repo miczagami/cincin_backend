@@ -261,7 +261,6 @@ async function cancelInStripe(stripe, subscriptionId) {
     await stripe.subscriptions.cancel(subscriptionId);
   } catch (err) {
     if (err.code === "resource_missing") return;
-    if (err.type !== "StripeInvalidRequestError") throw err;
     // Stripe refuses to cancel one that has already ended. Its wording isn't an API, so ask
     // Stripe for the subscription's status rather than read the message.
     const subscription = await stripe.subscriptions.retrieve(subscriptionId);

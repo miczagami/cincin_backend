@@ -72,9 +72,9 @@ test("deleting an account whose subscription Stripe already canceled doesn't cal
 test("when Stripe can't cancel the subscription, the account isn't deleted and the player is told it failed", async () => {
   const player = await subscriber();
   const token = await api.login(player.email);
-  mockStripeApi.subscriptions.cancel.mockRejectedValue(
-    StripeErrors.StripeError.generate({ type: "api_error", message: "Stripe is having a moment" })
-  );
+  const down = StripeErrors.StripeError.generate({ type: "api_error", message: "Stripe is having a moment" });
+  mockStripeApi.subscriptions.cancel.mockRejectedValue(down);
+  mockStripeApi.subscriptions.retrieve.mockRejectedValue(down);
 
   const res = await api.delete("/users/me", { token });
 
@@ -85,9 +85,11 @@ test("when Stripe can't cancel the subscription, the account isn't deleted and t
 test("a subscription Stripe no longer has counts as canceled, so the account is still deleted", async () => {
   const player = await subscriber();
   const token = await api.login(player.email);
-  mockStripeApi.subscriptions.cancel.mockRejectedValue(StripeErrors.StripeError.generate({
+  const missing = StripeErrors.StripeError.generate({
     type: "invalid_request_error", code: "resource_missing", message: `No such subscription: '${player.subscriptionId}'`,
-  }));
+  });
+  mockStripeApi.subscriptions.cancel.mockRejectedValue(missing);
+  mockStripeApi.subscriptions.retrieve.mockRejectedValue(missing);
 
   const res = await api.delete("/users/me", { token });
 

@@ -3,7 +3,9 @@ const cors = require("cors");
 const helmet = require("helmet");
 const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
 const config = require("./config");
+const { verifyToken } = require("./utils/tokens");
 const { errorHandler, notFoundHandler } = require("./middleware/errorHandler");
+const { clientIp } = require("./utils/clientIp");
 
 const app = express();
 
@@ -17,36 +19,94 @@ app.use(cors({
 // ─── Rate limiting ───
 // Provider webhooks are signature-checked and must not be throttled by per-IP limits
 const WEBHOOK_PATHS = ["/api/subscription/webhook", "/api/auth/age-verify/webhook"];
-const isWebhook = (req) => WEBHOOK_PATHS.includes(req.originalUrl.split("?")[0]);
+const requestPath = (req) => req.originalUrl.split("?")[0];
+const isWebhook = (req) => WEBHOOK_PATHS.includes(requestPath(req));
 
 // Behind a proxy every request arrives from the proxy's address, so key on the
 // client IP header it sets — otherwise all users would share one limit
-const clientIp = (req) =>
-  (config.clientIpHeader && req.get(config.clientIpHeader)?.split(",")[0].trim()) || req.ip;
 const limitOptions = {
+  windowMs: 15 * 60 * 1000, // every limit counts requests over 15 minutes
+  message: { error: "Too many requests. Please try again later." },
   keyGenerator: (req) => ipKeyGenerator(clientIp(req)),
   validate: { xForwardedForHeader: !config.clientIpHeader },
   skip: isWebhook,
 };
 
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: config.rateLimit.max,
+// Every /api request counts against its IP too, loosely, so requests spread over many accounts
+// from one client are still limited
+const ipLimiter = rateLimit({
+  max: config.rateLimit.ipMax,
+  legacyHeaders: false, // the player limit's headers are the ones a client paces itself by
+  ...limitOptions,
+});
+app.use("/api/", ipLimiter);
+
+// A token refresh carries no access token (it is how the app gets a new one), only a refresh token
+const isRefresh = (req) => requestPath(req) === "/api/auth/refresh";
+
+/**
+ * The player a token we signed for `type` names, or null. Only its signature and use are checked,
+ * not its session: a lookup on every request would cost more than the limit saves, and a token
+ * whose session has ended still names the player it was signed for.
+ */
+function playerNamedBy(token, type) {
+  try {
+    return verifyToken(token, type)?.userId ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The request's player: the one its access token names, or for a token refresh, which has none
+ * (it is how the app gets a new one), the one the refresh token in its body names.
+ */
+function playerOf(req) {
+  const authorization = req.get("authorization");
+  if (authorization?.startsWith("Bearer ")) return playerNamedBy(authorization.slice(7), "access");
+  if (isRefresh(req)) return playerNamedBy(req.body?.refreshToken, "refresh");
+  return null;
+}
+
+// A signed-in player's requests count against them, wherever they come from: a group on one
+// venue network, or a pass-the-phone game on one phone, would otherwise share one IP's limit.
+const playerLimiter = rateLimit({
+  max: config.rateLimit.playerMax,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: "Too many requests. Please try again later." },
   ...limitOptions,
+  keyGenerator: (req) => {
+    const player = playerOf(req);
+    return player ? `user:${player}` : limitOptions.keyGenerator(req);
+  },
 });
-app.use("/api/", limiter);
 
-// Stricter limit for auth endpoints
+// A strict per-IP limit on the routes that take credentials, send email or call the age check
+// provider, against guessing passwords and codes and running up provider bills. Refreshing a token
+// and polling the age check aren't among them: a player does those all the time, and is limited
+// per player like any other request.
+const CREDENTIAL_PATHS = [
+  "/api/auth/signup",
+  "/api/auth/login",
+  "/api/auth/social",
+  "/api/auth/password-reset", // and /password-reset/request
+  "/api/auth/verify-email", // and /verify-email/resend
+  "/api/auth/change-password",
+  // Starting and submitting an age check each call the provider, and a submitted check is billed
+  "/api/auth/age-verify/initiate",
+  "/api/auth/age-verify/submit",
+  "/api/auth/age-verify/manual", // as before this limit was narrowed; it is dev-only anyway
+];
 const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
   max: config.rateLimit.authMax,
-  message: { error: "Too many authentication attempts. Please try again later." },
   ...limitOptions,
+  message: { error: "Too many authentication attempts. Please try again later." },
 });
-app.use("/api/auth/", authLimiter);
+app.use(CREDENTIAL_PATHS, authLimiter);
+
+// Before body parsing, so a client past its limit is refused before its body is read. A refresh
+// is the exception: its player is named in its body, so it is limited once that is parsed (below).
+app.use("/api/", (req, res, next) => (isRefresh(req) ? next() : playerLimiter(req, res, next)));
 
 // ─── Webhooks need the raw body — mount BEFORE json parsing ───
 // (Stripe and the age-verification provider sign the exact bytes they send)
@@ -55,6 +115,8 @@ app.use(WEBHOOK_PATHS, express.raw({ type: "*/*" }));
 // ─── Body parsing ───
 app.use(express.json({ limit: "10mb" })); // 10mb for image uploads
 app.use(express.urlencoded({ extended: true }));
+
+app.use("/api/", (req, res, next) => (isRefresh(req) ? playerLimiter(req, res, next) : next()));
 
 // ─── Health checks ───
 // Liveness: the process is up and serving HTTP. No database call, so a slow or failing
@@ -102,6 +164,7 @@ app.use("/api/games", require("./routes/games"));
 app.use("/api/scan", require("./routes/scan"));
 app.use("/api/bottles", require("./routes/bottles"));
 app.use("/api/clubs", require("./routes/cellarClubs"));
+app.use("/api/consents", require("./routes/consents"));                // Terms, Privacy, marketing consents
 
 // ─── API routes (Phase 4 — Profile & Monetisation) ───
 app.use("/api/palate", require("./routes/palateProfile"));         // Palate Profile dashboard

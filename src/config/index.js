@@ -20,6 +20,12 @@ for (const name of ["AI_VISION_PROVIDER", "AI_LLM_PROVIDER"]) {
   }
 }
 
+// A typo here must never erase deleted accounts sooner than meant, so only whole days are read
+const graceDaysSetting = process.env.ACCOUNT_DELETION_GRACE_DAYS;
+if (graceDaysSetting !== undefined && !/^\d+$/.test(graceDaysSetting)) {
+  throw new Error(`ACCOUNT_DELETION_GRACE_DAYS=${JSON.stringify(graceDaysSetting)} is not a whole number of days. Unset it for the default (30).`);
+}
+
 module.exports = {
   env: process.env.NODE_ENV || "development",
   port: parseInt(process.env.PORT, 10) || 4000,
@@ -45,9 +51,13 @@ module.exports = {
   // request reaches the API through that proxy — otherwise clients can spoof it.
   clientIpHeader: process.env.CLIENT_IP_HEADER ? process.env.CLIENT_IP_HEADER.trim().toLowerCase() : null,
 
-  // Per-IP request limits per 15 minutes (all /api routes, and /api/auth on top)
+  // Request limits per 15 minutes (src/app.js)
   rateLimit: {
-    max: parseInt(process.env.RATE_LIMIT_MAX, 10) || 100,
+    // Each signed-in player's /api requests, wherever they come from; any other request per IP
+    playerMax: parseInt(process.env.PLAYER_RATE_LIMIT_MAX, 10) || 600,
+    // Every /api request from one IP, signed in or not: a loose backstop, so one client can't
+    // flood the API by spreading its requests over many accounts
+    ipMax: parseInt(process.env.IP_RATE_LIMIT_MAX, 10) || 2000,
     authMax: parseInt(process.env.AUTH_RATE_LIMIT_MAX, 10) || 20,
   },
 
@@ -107,6 +117,24 @@ module.exports = {
   ageVerifyProvider: process.env.AGE_VERIFY_PROVIDER || "onfido",
   ageVerifyApiKey: process.env.AGE_VERIFY_API_KEY,
   ageVerifyWebhookSecret: process.env.AGE_VERIFY_WEBHOOK_SECRET,
+
+  // Consent records (backend#40). The current version of each document or wording a player agrees
+  // to; bumping the Terms or Privacy Policy version asks every player to accept it again. The
+  // matching documents must stay published at these versions. The defaults are placeholders until
+  // legal review settles the wording (frontend#19).
+  consent: {
+    versions: {
+      terms: process.env.TERMS_VERSION || "terms-draft",
+      privacy_policy: process.env.PRIVACY_POLICY_VERSION || "privacy-draft",
+      marketing_email: process.env.MARKETING_EMAIL_CONSENT_VERSION || "marketing-email-draft",
+      marketing_push: process.env.MARKETING_PUSH_CONSENT_VERSION || "marketing-push-draft",
+      biometric_id_check: process.env.BIOMETRIC_CONSENT_VERSION || "biometric-draft",
+    },
+    // Off until the app can show the acceptance step (frontend#73): while off, a sign-up that sends
+    // no consents is still let in, and a signed-in player behind on the documents is not stopped
+    // with 409 consent_required. Turning it on before the app ships the step locks every player out.
+    required: process.env.CONSENT_REQUIRED === "true",
+  },
 
   // Free tier limits (Section 8.1)
   freeTier: {
@@ -203,5 +231,11 @@ module.exports = {
   // ═══════════════════════════════════════════
   cron: {
     enabled: process.env.CRON_ENABLED !== "false", // default enabled
+  },
+
+  // A deleted account's personal data is erased by the daily purge job this many days after the
+  // player deletes it (#39)
+  accountDeletion: {
+    graceDays: graceDaysSetting === undefined ? 30 : Number(graceDaysSetting),
   },
 };

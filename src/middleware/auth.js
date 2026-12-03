@@ -1,6 +1,7 @@
-const jwt = require("jsonwebtoken");
 const config = require("../config");
 const prisma = require("../config/database");
+const { documentsToAccept } = require("../services/consentService");
+const { verifyToken } = require("../utils/tokens");
 
 const USER_FIELDS = {
   id: true,
@@ -13,6 +14,8 @@ const USER_FIELDS = {
   monthlyScansUsed: true,
   scanResetDate: true,
   deletedAt: true,
+  termsVersion: true,
+  privacyVersion: true,
 };
 
 /**
@@ -22,9 +25,9 @@ const USER_FIELDS = {
  * @returns {Promise<{ user, sessionId } | null>} null when the token or session isn't valid
  */
 async function authenticateAccessToken(token) {
-  const payload = jwt.verify(token, config.jwt.secret);
   // Refresh / email-verification tokens share the secret but must not authenticate requests
-  if (payload.type !== "access" || !payload.sid) return null;
+  const payload = verifyToken(token, "access");
+  if (!payload?.sid) return null;
 
   const session = await prisma.session.findUnique({
     where: { id: payload.sid },
@@ -38,30 +41,70 @@ async function authenticateAccessToken(token) {
 }
 
 /**
- * Require authentication. Attaches req.user (full user record) and req.sessionId.
+ * Authenticate a request from its bearer token. Answers 401 itself and returns null when it can't,
+ * so a caller stops there; otherwise attaches req.user (full user record) and req.sessionId and
+ * returns the user. Faults other than a bad token are thrown.
+ */
+async function authenticateRequest(req, res) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    res.status(401).json({ error: "Authentication required" });
+    return null;
+  }
+
+  let auth;
+  try {
+    auth = await authenticateAccessToken(authHeader.split(" ")[1]);
+  } catch (err) {
+    if (err.name === "TokenExpiredError") {
+      res.status(401).json({ error: "Token expired" });
+      return null;
+    }
+    if (err.name === "JsonWebTokenError") {
+      res.status(401).json({ error: "Invalid token" });
+      return null;
+    }
+    throw err;
+  }
+  if (!auth) {
+    res.status(401).json({ error: "Session expired. Please log in again." });
+    return null;
+  }
+
+  req.user = auth.user;
+  req.sessionId = auth.sessionId;
+  return auth.user;
+}
+
+/**
+ * Require authentication, without asking for the current documents: for the routes a player
+ * behind on them still needs (accept them, sign out, stop paying or being contacted, take their
+ * data, leave). Attaches req.user (full user record) and req.sessionId.
+ */
+async function requireAuthBeforeConsent(req, res, next) {
+  try {
+    if (await authenticateRequest(req, res)) next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * Require authentication, and, while consent is required, that the player has accepted the
+ * current Terms and Privacy Policy: otherwise 409 consent_required, naming what to accept, so the
+ * app shows the agreement step again.
  */
 async function requireAuth(req, res, next) {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      return res.status(401).json({ error: "Authentication required" });
-    }
+    const user = await authenticateRequest(req, res);
+    if (!user) return;
 
-    const auth = await authenticateAccessToken(authHeader.split(" ")[1]);
-    if (!auth) {
-      return res.status(401).json({ error: "Session expired. Please log in again." });
+    if (config.consent.required) {
+      const required = documentsToAccept(user);
+      if (required.length) return res.status(409).json({ error: "consent_required", details: { required } });
     }
-
-    req.user = auth.user;
-    req.sessionId = auth.sessionId;
     next();
   } catch (err) {
-    if (err.name === "TokenExpiredError") {
-      return res.status(401).json({ error: "Token expired" });
-    }
-    if (err.name === "JsonWebTokenError") {
-      return res.status(401).json({ error: "Invalid token" });
-    }
     next(err);
   }
 }
@@ -129,6 +172,7 @@ function requireAgeVerified(req, res, next) {
 module.exports = {
   authenticateAccessToken,
   requireAuth,
+  requireAuthBeforeConsent,
   optionalAuth,
   requirePro,
   requireEmailVerified,

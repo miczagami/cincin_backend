@@ -223,6 +223,66 @@ async function cancelSubscription(userId) {
 }
 
 /**
+ * End a player's subscription at once, for an account being deleted (#38). Unlike
+ * cancelSubscription it doesn't wait for the period end: the account is gone, so there is nothing
+ * left to use, and a deleted player must never be billed again.
+ */
+async function cancelSubscriptionNow(userId) {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { subscriptionId: true, subscriptionStatus: true },
+  });
+  if (!user?.subscriptionId || user.subscriptionStatus === "canceled") return;
+
+  // Mock mode's stand-in subscription lives only here: it ends as cancelling one does, but without
+  // the downgrade, as with Stripe (handleSubscriptionDeleted): a deleted account is no Free player
+  const stripe = getStripe();
+  if (!stripe) {
+    await endMockSubscription(userId);
+    return;
+  }
+  await cancelInStripe(stripe, user.subscriptionId);
+
+  // Recorded at once, apart from the deletion: if the deletion then fails, the player's retry
+  // finds it canceled and doesn't ask Stripe to cancel it a second time
+  await prisma.user.update({
+    where: { id: userId },
+    data: { subscriptionStatus: "canceled" },
+  });
+}
+
+/**
+ * Cancel a subscription in Stripe at once. One Stripe has already ended counts as canceled: our
+ * record of its status can lag behind Stripe's, and a player must never be stuck unable to delete
+ * their account because the subscription it would cancel is already gone.
+ */
+async function cancelInStripe(stripe, subscriptionId) {
+  try {
+    await stripe.subscriptions.cancel(subscriptionId);
+  } catch (err) {
+    if (err.code === "resource_missing") return;
+    // Stripe refuses to cancel one that has already ended. Its wording isn't an API, so ask
+    // Stripe for the subscription's status rather than read the message.
+    const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+    if (subscription.status !== "canceled") throw err;
+  }
+}
+
+/**
+ * Delete a deleted account's Stripe customer (#39), so Stripe holds no more of the player than the
+ * invoices and payments it keeps for tax. Stripe also cancels any subscription the customer still has.
+ */
+async function deleteStripeCustomer(customerId) {
+  const stripe = getStripe();
+  try {
+    await stripe.customers.del(customerId);
+  } catch (err) {
+    // Already gone (deleted by hand in Stripe's dashboard): what was asked for is done
+    if (err.code !== "resource_missing") throw err;
+  }
+}
+
+/**
  * Reactivate a subscription that was set to cancel at period end.
  */
 async function reactivateSubscription(userId) {
@@ -284,6 +344,7 @@ async function handleWebhookEvent(event) {
 async function handleCheckoutCompleted(session) {
   const userId = session.metadata?.userId;
   if (!userId) return;
+  if (await endedForDeletedAccount(userId, session.subscription)) return;
 
   await prisma.user.update({
     where: { id: userId },
@@ -292,6 +353,19 @@ async function handleCheckoutCompleted(session) {
       subscriptionPlan: session.metadata.plan || "monthly",
     },
   });
+}
+
+/**
+ * A Checkout session stays open for a day, so a player can pay after deleting their account. A
+ * deleted player must never be billed (#38): the subscription that payment started is canceled at
+ * once, and not taken up. Resolves to whether it was.
+ */
+async function endedForDeletedAccount(userId, subscriptionId) {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { deletedAt: true } });
+  if (!user?.deletedAt) return false;
+  await cancelInStripe(getStripe(), subscriptionId);
+  console.log(`[Subscription] Canceled subscription ${subscriptionId} started after user ${userId} deleted their account`);
+  return true;
 }
 
 async function handleSubscriptionCreated(subscription) {
@@ -340,6 +414,10 @@ async function handleSubscriptionDeleted(subscription) {
     },
   });
 
+  // A deleted account's subscription ends because the player deleted it (#38), not as a downgrade:
+  // what becomes of its clubs is the purge's business, and the player is owed no notice
+  if (user.deletedAt) return;
+
   // Handle club membership reduction (Section 8.2: downgrade to 1 club)
   await handleDowngradeClubMemberships(user.id);
 }
@@ -369,6 +447,7 @@ async function handlePaymentFailed(invoice) {
  * Activate a subscription for a user.
  */
 async function activateSubscription(userId, subscription) {
+  if (await endedForDeletedAccount(userId, subscription.id)) return;
   const isTrial = subscription.status === "trialing";
 
   await prisma.user.update({
@@ -496,6 +575,13 @@ async function createMockCheckoutSession(userId, plan) {
 }
 
 async function cancelMockSubscription(userId) {
+  await endMockSubscription(userId);
+  await handleDowngradeClubMemberships(userId);
+  return { message: "Mock subscription canceled." };
+}
+
+/** End a mock-mode stand-in subscription: the player is Free, with nothing left to cancel. */
+async function endMockSubscription(userId) {
   await prisma.user.update({
     where: { id: userId },
     data: {
@@ -504,9 +590,6 @@ async function cancelMockSubscription(userId) {
       subscriptionId: null,
     },
   });
-
-  await handleDowngradeClubMemberships(userId);
-  return { message: "Mock subscription canceled." };
 }
 
 module.exports = {
@@ -514,6 +597,8 @@ module.exports = {
   createCheckoutSession,
   createBillingPortalSession,
   cancelSubscription,
+  cancelSubscriptionNow,
+  deleteStripeCustomer,
   reactivateSubscription,
   handleWebhookEvent,
   checkTrialEligibility,

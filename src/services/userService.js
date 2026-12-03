@@ -10,6 +10,9 @@
 
 const prisma = require("../config/database");
 const { AppError } = require("../utils/helpers");
+const subscriptionService = require("./subscriptionService");
+const { erasureDeadline } = require("./accountPurgeService");
+const { SOURCES, marketingConsents, recordConsents } = require("./consentService");
 
 // ═══════════════════════════════════════════
 //  PROFILE (Section 3.3)
@@ -47,6 +50,8 @@ async function getProfile(userId) {
       notifWeeklyDigests: true,
       notifEmail: true,
       notifPush: true,
+      notifMarketingEmail: true,
+      notifMarketingPush: true,
       createdAt: true,
       _count: {
         select: {
@@ -105,9 +110,11 @@ async function updateProfile(userId, data) {
 // ═══════════════════════════════════════════
 
 /**
- * Update notification preferences (Section 10.3).
+ * Update notification preferences (Section 10.3). A change to a marketing preference is a consent
+ * given or withdrawn, so it also writes a consent record (`context`: { ip, userAgent }). `prefs.source`
+ * is "onboarding" when the change comes from the onboarding screen.
  */
-async function updateNotificationPrefs(userId, prefs) {
+async function updateNotificationPrefs(userId, prefs, context = {}) {
   const allowedPrefs = [
     "notifGameInvites", "notifCellarClubActivity", "notifSeasonReminders",
     "notifPalateUpdates", "notifWeeklyDigests", "notifEmail", "notifPush",
@@ -120,10 +127,19 @@ async function updateNotificationPrefs(userId, prefs) {
     }
   }
 
-  return prisma.user.update({
-    where: { id: userId },
-    data: updateData,
-    select: Object.fromEntries(allowedPrefs.map(k => [k, true])),
+  return prisma.$transaction(async (tx) => {
+    // Sets the marketing preferences along with their records. The onboarding screen says so;
+    // anything else is a change in Settings.
+    const source = prefs.source === SOURCES.onboarding ? SOURCES.onboarding : SOURCES.settings;
+    const current = await tx.user.findUnique({
+      where: { id: userId }, select: { notifMarketingEmail: true, notifMarketingPush: true },
+    });
+    await recordConsents(tx, userId, marketingConsents(prefs, current), { ...context, source });
+    return tx.user.update({
+      where: { id: userId },
+      data: updateData,
+      select: Object.fromEntries([...allowedPrefs, "notifMarketingEmail", "notifMarketingPush"].map(k => [k, true])),
+    });
   });
 }
 
@@ -334,16 +350,26 @@ async function anonymiseData(userId) {
  * Permanently delete account and all associated data (Section 3.8).
  */
 async function deleteAccount(userId) {
-  // Soft delete — mark as deleted, then a background job handles hard deletion
+  // Stop the billing before the account goes: a deleted player can't sign in to cancel. If Stripe
+  // fails, this throws and the account stays, so the player can try again (no silent half-delete).
+  await subscriptionService.cancelSubscriptionNow(userId);
+
+  // Closed now; the purge job (accountPurgeService) erases its personal data after the grace period
+  const deletedAt = new Date();
   await prisma.user.update({
     where: { id: userId },
-    data: { deletedAt: new Date() },
+    data: { deletedAt },
   });
 
   // Immediately delete sessions
   await prisma.session.deleteMany({ where: { userId } });
 
-  return { message: "Account scheduled for deletion." };
+  // Said plainly, with the date: the account is gone now, its data only once the grace period is over
+  const { erasedBy, days } = erasureDeadline(deletedAt);
+  return {
+    message: `Your account has been deleted. Its personal data will be permanently erased within ${days} day${days === 1 ? "" : "s"}.`,
+    erasedBy,
+  };
 }
 
 // ═══════════════════════════════════════════

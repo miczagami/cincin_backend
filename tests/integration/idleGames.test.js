@@ -373,4 +373,26 @@ describe("expired lobbies", () => {
     expect(starting.status).toBe(200);
     expect(await statusOf(game)).toBe("IN_PROGRESS");
   });
+
+  // The host's start has found the game in its lobby, and the sweep cancels it before the start
+  // writes it
+  test("a lobby the sweep cancels while its host is starting it stays cancelled, and the start is refused", async () => {
+    const game = await lobby();
+    const release = await holdWrites({ op: "INSERT", table: "rounds", where: `NEW."gameId" = '${game.gameId}'` });
+    let starting;
+    try {
+      starting = hostStart(game);
+      await faultedWriteStarted();
+      expect(await sweepLobbiesAfter(game, 1000)).toBe(1);
+    } finally {
+      await release();
+      await clearWriteFault();
+    }
+
+    const started = await starting;
+    expect(started.status).toBe(400);
+    expect(started.body.error).toBe("This game lobby has expired.");
+    expect(await statusOf(game)).toBe("CANCELLED");
+    expect(await prisma.round.count({ where: { gameId: game.gameId } })).toBe(0);
+  });
 });

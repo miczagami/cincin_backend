@@ -233,8 +233,10 @@ async function startGame(gameId, hostId) {
       data: { gameId: game.id, roundNumber: 1 },
     });
 
-    return tx.game.update({
-      where: { id: game.id },
+    // Only a game still in its lobby is started: the lobby sweep may have cancelled it since it was
+    // read here (cronScheduler.cancelExpiredLobbies). Then nothing is started, round 1 included.
+    const { count } = await tx.game.updateMany({
+      where: { id: game.id, status: "LOBBY" },
       data: {
         status: "IN_PROGRESS",
         currentRound: 1,
@@ -243,6 +245,13 @@ async function startGame(gameId, hostId) {
         currentTurnPlayerId: firstPlayer?.id || null,
         currentTurnOrder: firstPlayerOrder,
       },
+    });
+    if (!count) {
+      throw notStartable((await tx.game.findUnique({ where: { id: game.id }, select: { status: true } })).status);
+    }
+
+    return tx.game.findUnique({
+      where: { id: game.id },
       include: {
         players: {
           include: { user: { select: { id: true, displayName: true, avatarUrl: true } } },
@@ -261,6 +270,12 @@ async function startGame(gameId, hostId) {
   });
 
   return updated;
+}
+
+/** Why a game in `status` can't be started: only a game in its lobby can. */
+function notStartable(status) {
+  if (status === "CANCELLED") return new AppError("This game lobby has expired.", 400);
+  return new AppError("Game already started", 400);
 }
 
 // ═══════════════════════════════════════════

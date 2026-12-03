@@ -45,7 +45,8 @@ For age verification in development, set `AGE_VERIFY_PROVIDER=mock` in `.env`.
 |--------|------|-------------|
 | POST | `/api/auth/signup` | Register (email + password) |
 | POST | `/api/auth/login` | Login |
-| POST | `/api/auth/social` | Social login (Google/Apple) |
+| POST | `/api/auth/social` | Social login (Google/Apple); a new Apple identity without `consents` gets `{ needsConsent, signupToken }` |
+| POST | `/api/auth/social/complete` | Finish an Apple sign-up: `{ signupToken, consents[] }` (token single-use, 10 minutes) |
 | POST | `/api/auth/refresh` | Refresh access token |
 | POST | `/api/auth/password-reset/request` | Request password reset |
 | POST | `/api/auth/password-reset` | Reset password |

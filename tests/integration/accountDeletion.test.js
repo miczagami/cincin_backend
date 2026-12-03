@@ -7,7 +7,7 @@ process.env.STRIPE_SECRET_KEY = "sk_test_cincinAccountDeletion";
 process.env.STRIPE_WEBHOOK_SECRET = "whsec_cincinAccountDeletion";
 
 const mockStripeApi = {
-  subscriptions: { cancel: jest.fn() },
+  subscriptions: { cancel: jest.fn(), retrieve: jest.fn() },
 };
 jest.mock("stripe", () => {
   const Actual = jest.requireActual("stripe");
@@ -83,6 +83,48 @@ test("when Stripe can't cancel the subscription, the account isn't deleted and t
   mockStripeApi.subscriptions.cancel.mockRejectedValue(
     StripeErrors.StripeError.generate({ type: "api_error", message: "Stripe is having a moment" })
   );
+
+  const res = await api.delete("/users/me", { token });
+
+  expect(res.status).toBe(502);
+  expect((await api.get("/users/me", { token })).status).toBe(200);
+});
+
+test("a subscription Stripe no longer has counts as canceled, so the account is still deleted", async () => {
+  const player = await subscriber();
+  const token = await api.login(player.email);
+  mockStripeApi.subscriptions.cancel.mockRejectedValue(StripeErrors.StripeError.generate({
+    type: "invalid_request_error", code: "resource_missing", message: `No such subscription: '${player.subscriptionId}'`,
+  }));
+
+  const res = await api.delete("/users/me", { token });
+
+  expect(res.status).toBe(200);
+  expect((await prisma.user.findUnique({ where: { id: player.id } })).subscriptionStatus).toBe("canceled");
+});
+
+test("a subscription Stripe has already canceled (our record lagging behind) doesn't stop the account being deleted", async () => {
+  const player = await subscriber();
+  const token = await api.login(player.email);
+  // Stripe refuses to cancel what has already ended; its subscription says so
+  mockStripeApi.subscriptions.cancel.mockRejectedValue(StripeErrors.StripeError.generate({
+    type: "invalid_request_error", message: "This subscription has already been canceled.",
+  }));
+  mockStripeApi.subscriptions.retrieve.mockResolvedValue({ id: player.subscriptionId, object: "subscription", status: "canceled" });
+
+  const res = await api.delete("/users/me", { token });
+
+  expect(res.status).toBe(200);
+  expect((await prisma.user.findUnique({ where: { id: player.id } })).subscriptionStatus).toBe("canceled");
+});
+
+test("when Stripe refuses to cancel a subscription that is still live, the account isn't deleted", async () => {
+  const player = await subscriber();
+  const token = await api.login(player.email);
+  mockStripeApi.subscriptions.cancel.mockRejectedValue(StripeErrors.StripeError.generate({
+    type: "invalid_request_error", message: "Something about this request is wrong.",
+  }));
+  mockStripeApi.subscriptions.retrieve.mockResolvedValue({ id: player.subscriptionId, object: "subscription", status: "active" });
 
   const res = await api.delete("/users/me", { token });
 

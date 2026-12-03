@@ -241,7 +241,7 @@ async function cancelSubscriptionNow(userId) {
     await endMockSubscription(userId);
     return;
   }
-  await stripe.subscriptions.cancel(user.subscriptionId);
+  await cancelInStripe(stripe, user.subscriptionId);
 
   // Recorded at once, apart from the deletion: if the deletion then fails, the player's retry
   // finds it canceled and doesn't ask Stripe to cancel it a second time
@@ -249,6 +249,24 @@ async function cancelSubscriptionNow(userId) {
     where: { id: userId },
     data: { subscriptionStatus: "canceled" },
   });
+}
+
+/**
+ * Cancel a subscription in Stripe at once. One Stripe has already ended counts as canceled: our
+ * record of its status can lag behind Stripe's, and a player must never be stuck unable to delete
+ * their account because the subscription it would cancel is already gone.
+ */
+async function cancelInStripe(stripe, subscriptionId) {
+  try {
+    await stripe.subscriptions.cancel(subscriptionId);
+  } catch (err) {
+    if (err.code === "resource_missing") return;
+    if (err.type !== "StripeInvalidRequestError") throw err;
+    // Stripe refuses to cancel one that has already ended. Its wording isn't an API, so ask
+    // Stripe for the subscription's status rather than read the message.
+    const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+    if (subscription.status !== "canceled") throw err;
+  }
 }
 
 /**

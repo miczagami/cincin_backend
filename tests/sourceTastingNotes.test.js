@@ -50,6 +50,7 @@ test("players get note counts back, never the notes themselves", async () => {
   expect(result).toEqual({
     bottleId: "b1",
     totalNotes: 3,
+    noteRange: { low: 3, high: 5 },
     byTier: { producer: 2, critic: 1, aiSynthesised: 0 },
   });
   expect(JSON.stringify(result)).not.toMatch(/Blackcurrant|Cedar|Mocha/);

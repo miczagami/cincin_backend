@@ -38,12 +38,17 @@ function calculatePoints({ isCorrect, isSpecific, sourceTier }) {
 
 /**
  * Calculate the tasting note count range shown to players (Section 2.5).
- * Shows ±2 from actual, with a floor of 3.
+ * Shows ±2 from actual, with a floor of 3 (or the actual count, when it's below 3).
+ * Null for a bottle with no notes yet.
  */
 function getNoteCountRange(actualCount) {
+  // No notes yet (a bottle just found, before its notes are written): there's no range to give
+  if (!actualCount || actualCount < 1) return null;
   const range = config.scan.noteCountRange;
   const floor = config.scan.noteCountFloor;
-  const low = Math.max(floor, actualCount - range);
+  // The floor keeps the low end at 3 or more, but never above the actual count,
+  // so the range always contains it and never runs backwards
+  const low = Math.max(Math.min(floor, actualCount), actualCount - range);
   const high = actualCount + range;
   return { low, high };
 }

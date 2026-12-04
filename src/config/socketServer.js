@@ -433,7 +433,7 @@ async function resumeLiveGames() {
     include: {
       // The current round, and one made after it but not opened (its server stopped in between)
       rounds: { orderBy: { roundNumber: "desc" }, take: 2 },
-      players: { where: { disconnectedAt: { not: null }, ...LEFT }, include: { user: { select: { displayName: true } } } },
+      players: { where: { disconnectedAt: { not: null }, ...LEFT_GAME }, include: { user: { select: { displayName: true } } } },
     },
   });
   const now = Date.now();
@@ -853,7 +853,7 @@ async function handleDisconnect(socket, reason) {
 // A player who has left their game, at their disconnectedAt: disconnected, or still active but with
 // no socket, as it closed when the server stopped (closeSocketServer). Joining again on any server
 // gives them a socket again (rejoinGame).
-const LEFT = { OR: [{ status: "DISCONNECTED" }, { status: "ACTIVE", socketId: null }] };
+const LEFT_GAME = { OR: [{ status: "DISCONNECTED" }, { status: "ACTIVE", socketId: null }] };
 
 /**
  * Freeze a player of `game` who disconnected at `disconnectedAt` once their reconnect window has
@@ -866,7 +866,7 @@ function armReconnectDeadline(game, { userId, displayName, disconnectedAt }) {
   const gameId = game.id;
   schedule(`freeze:${gameId}:${userId}:${disconnectedAt.getTime()}`, gameId, async () => {
     const { count } = await prisma.gamePlayer.updateMany({
-      where: { gameId, userId, disconnectedAt, ...LEFT },
+      where: { gameId, userId, disconnectedAt, ...LEFT_GAME },
       data: { status: "FROZEN" },
     });
     if (!count) return;
@@ -1009,7 +1009,8 @@ function getIO() {
 
 module.exports = {
   initSocketServer,
-  resumeLiveGames,
+  RESCAN_MS,
+  RECONNECT_WINDOW_MS,
   startLiveGames,
   closeSocketServer,
   endGame,

@@ -6,7 +6,7 @@
  */
 const net = require("net");
 const {
-  client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, faultedWriteStarted, holdWrites, clearWriteFault, prisma,
+  client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, faultedWriteStarted, holdWrites, clearWriteFault, waitFor, prisma,
 } = require("./helpers");
 const { startApiProcess } = require("./apiProcess");
 
@@ -14,7 +14,7 @@ const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz"; // tasting notes incl
 
 // Each server reads the live games again every RESCAN_MS, so it also runs deadlines another
 // server set after it started (owner decision on #37)
-const RESCAN_MS = 10000;
+const { RESCAN_MS, RECONNECT_WINDOW_MS } = require("../../src/config/socketServer");
 
 const running = [];
 const sockets = [];
@@ -75,7 +75,7 @@ async function reconnectDeadlineIn(gameId, userId, ms) {
   const deadline = Date.now() + ms;
   const { count } = await prisma.gamePlayer.updateMany({
     where: { gameId, userId, disconnectedAt: { not: null } },
-    data: { disconnectedAt: new Date(deadline - 2 * 60 * 1000) },
+    data: { disconnectedAt: new Date(deadline - RECONNECT_WINDOW_MS) },
   });
   expect(count).toBe(1);
   return deadline;
@@ -88,7 +88,7 @@ async function reconnectDeadlineIn(gameId, userId, ms) {
 function leftLongAgo(gameId) {
   return prisma.gamePlayer.updateMany({
     where: { gameId, disconnectedAt: { not: null } },
-    data: { disconnectedAt: new Date(Date.now() + 1000 - 2 * 60 * 1000) },
+    data: { disconnectedAt: new Date(Date.now() + 1000 - RECONNECT_WINDOW_MS) },
   });
 }
 
@@ -99,15 +99,6 @@ async function rejoin(api, { gameId, tokens }) {
   const acks = [];
   for (const socket of players) acks.push(await emitAck(socket, "game:join", { gameId }));
   return { players, acks };
-}
-
-/** Resolves once `check()` holds, checked every 50 ms, for up to `timeoutMs`. */
-async function waitFor(check, timeoutMs = 10000) {
-  const deadline = Date.now() + timeoutMs;
-  while (!check()) {
-    if (Date.now() > deadline) throw new Error("timed out waiting");
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
 }
 
 /** A connection to `url` that has sent part of a request, as a slow phone would. */

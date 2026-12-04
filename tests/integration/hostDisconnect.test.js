@@ -7,6 +7,7 @@ const {
   startServer, client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, clearWriteFault, prisma,
 } = require("./helpers");
 const { startApiProcess } = require("./apiProcess");
+const { RECONNECT_WINDOW_MS } = require("../../src/config/socketServer");
 
 let server;
 let api;
@@ -203,7 +204,7 @@ describe("the host gone when the API restarts", () => {
     // They left 2 minutes before a deadline 3 s from now
     await prisma.gamePlayer.updateMany({
       where: { gameId, status: "DISCONNECTED" },
-      data: { disconnectedAt: new Date(Date.now() + 3000 - 2 * 60 * 1000) },
+      data: { disconnectedAt: new Date(Date.now() + 3000 - RECONNECT_WINDOW_MS) },
     });
 
     const after = await startApiProcess();

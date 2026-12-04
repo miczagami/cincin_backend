@@ -271,7 +271,16 @@ function stripeWithMockedCalls(api) {
   return Stripe;
 }
 
+/** Resolves once `check()` holds, checked every 50 ms, for up to `timeoutMs`. */
+async function waitFor(check, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error("timed out waiting");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 module.exports = {
-  startServer, client, createUser, newGameCode, connectSocket, emitAck, nextEvent, record, faultWrites, faultedWriteStarted,
+  waitFor, startServer, client, createUser, newGameCode, connectSocket, emitAck, nextEvent, record, faultWrites, faultedWriteStarted,
   holdWrites, writeWaitingForRow, clearWriteFault, stripeWithMockedCalls, prisma, PASSWORD,
 };

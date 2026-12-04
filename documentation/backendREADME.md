@@ -66,6 +66,7 @@ For age verification in development, set `AGE_VERIFY_PROVIDER=mock` in `.env`.
 | POST | `/api/scan/label` | Camera label scan (vision AI) |
 | POST | `/api/scan/barcode` | Barcode scan |
 | GET | `/api/scan/search?q=` | Manual text search + autocomplete |
+| POST | `/api/scan/lookup` | Search the web for bottles the catalogue lacks, and save them (counts as a scan) |
 | POST | `/api/scan/confirm/:bottleId` | Confirm bottle selection |
 | POST | `/api/scan/source-notes/:bottleId` | Trigger tasting note sourcing |
 | GET | `/api/scan/taxonomy` | Get flavour taxonomy tree |

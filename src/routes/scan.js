@@ -67,6 +67,19 @@ router.get(
   }
 );
 
+// POST /api/scan/lookup — search the web for bottles the catalogue doesn't have (Section 2.1.3)
+// The player asks for this from the search screen; what's found is saved to the catalogue.
+router.post(
+  "/lookup",
+  [body("q").isString().trim().isLength({ min: 2, max: 200 }).withMessage("Search must be 2 to 200 characters")],
+  validate,
+  async (req, res, next) => {
+    try {
+      res.json(await scanService.lookUpBottles(req.user.id, req.body.q));
+    } catch (err) { next(err); }
+  }
+);
+
 // POST /api/scan/confirm/:bottleId — confirm bottle selection (Section 2.6)
 router.post("/confirm/:bottleId", async (req, res, next) => {
   try {

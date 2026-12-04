@@ -120,6 +120,17 @@ module.exports = {
         timeoutMs: parseInt(process.env.AI_SYNTHESIS_TIMEOUT_MS, 10) || 60000,
         maxRetries: 2,
       },
+      // Finding a bottle the catalogue doesn't have yet, by searching the web (scanService).
+      // A player waits on it, so it's bounded, and it runs once per new bottle: the result is saved.
+      lookup: {
+        model: process.env.AI_LOOKUP_MODEL || "claude-sonnet-5-5",
+        fallbackModel: process.env.AI_LOOKUP_FALLBACK_MODEL || "claude-haiku-5-5",
+        effort: "low",
+        thinking: "off",
+        maxTokens: 4096,
+        timeoutMs: parseInt(process.env.AI_LOOKUP_TIMEOUT_MS, 10) || 40000,
+        maxRetries: 0,
+      },
     },
   },
 
@@ -160,6 +171,12 @@ module.exports = {
     noteCountFloor: 3,
     highConfidence: 0.8,
     mediumConfidence: 0.5,
+    // A label read at least this surely is looked up on the web when the catalogue lacks it
+    lookupMinConfidence: 0.3,
+    // With no web result, a label read at least this surely is saved as Claude read it
+    saveFromLabelMinConfidence: 0.6,
+    // Products one web lookup from the search screen offers
+    lookupResults: 5,
   },
 
   // Game settings

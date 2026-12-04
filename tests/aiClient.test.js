@@ -169,3 +169,50 @@ test("a JSON schema is sent as output_config.format alongside the effort", async
 
   expect(mockCreate.mock.calls[0][0].output_config).toEqual({ effort: "low", format });
 });
+
+test("a lookup sends the web search tool and reads only the answer after the last search", async () => {
+  mockCreate.mockResolvedValue(reply("claude-sonnet-5-5", [
+    { type: "text", text: "Let me search for that." },
+    { type: "server_tool_use", id: "s1", name: "web_search", input: { query: "grange" } },
+    { type: "web_search_tool_result", tool_use_id: "s1", content: [] },
+    { type: "text", text: '[{"name":' },
+    { type: "text", text: '"Grange"}]' },
+  ]));
+  const tools = [{ type: "web_search_20260318", name: "web_search", max_uses: 3 }];
+
+  const result = await aiClient.createMessage("lookup", { content: "find grange", tools });
+
+  const [params] = mockCreate.mock.calls[0];
+  expect(params.tools).toEqual(tools);
+  expect(params.model).toBe("claude-sonnet-5-5");
+  expect(result.text).toBe('[{"name":"Grange"}]');
+});
+
+test("a paused web search is resumed in the same container until it finishes", async () => {
+  const paused = [{ type: "server_tool_use", id: "s1", name: "web_search", input: {} }];
+  mockCreate
+    .mockResolvedValueOnce(reply("claude-sonnet-5-5", paused, "pause_turn", { container: { id: "c1" } }))
+    .mockResolvedValueOnce(reply("claude-sonnet-5-5", [{ type: "text", text: "[]" }]));
+
+  const result = await aiClient.createMessage("lookup", { content: "find", tools: [] });
+
+  expect(mockCreate).toHaveBeenCalledTimes(2);
+  const [resumed] = mockCreate.mock.calls[1];
+  expect(resumed.messages).toEqual([
+    { role: "user", content: "find" },
+    { role: "assistant", content: paused },
+  ]);
+  expect(resumed.container).toBe("c1");
+  expect(result.text).toBe("[]");
+});
+
+test("a web search still paused after three resumes fails rather than paying on", async () => {
+  mockCreate.mockResolvedValue(reply("claude-haiku-5-5", [{ type: "server_tool_use", id: "s", name: "web_search", input: {} }], "pause_turn"));
+  config.ai.roles.lookup.fallbackModel = null;
+  try {
+    await expect(aiClient.createMessage("lookup", { content: "find", tools: [] })).rejects.toThrow(/still paused/);
+    expect(mockCreate).toHaveBeenCalledTimes(4);
+  } finally {
+    config.ai.roles.lookup.fallbackModel = "claude-haiku-5-5";
+  }
+});

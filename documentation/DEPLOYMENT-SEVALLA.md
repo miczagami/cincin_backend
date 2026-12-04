@@ -15,7 +15,7 @@ DNS stays on Cloudflare. Nothing changes for players until the DNS records are s
 
 **Where configuration lives:** this runbook covers how to host on Sevalla. The [production configuration checklist](https://github.com/miczagami/cincin_frontend/blob/claude/sharp-gauss-5tdzpq/research/production-config-checklist.md) covers what each feature needs in production: every variable, provider dashboard, webhook and non-Sevalla DNS record, and how to check each one. Update that link when the checklist moves out of `research/`. Where the two disagree about hosting on Sevalla (commas in values, `/health`, the Node version, Stripe's test event, the Stripe webhook's API version, step numbers), this runbook is the newer one.
 
-## Where the move stands (5 December 2026, 01:40 Sydney / 4 December 14:40 UTC)
+## Where the move stands (5 December 2026, 01:45 Sydney / 4 December 14:45 UTC)
 
 Check against Sevalla before relying on this; update it as steps are done. Sevalla shows which variables exist, not their values.
 
@@ -23,7 +23,7 @@ Check against Sevalla before relying on this; update it as steps are done. Seval
 
 ### Fix next
 
-1. **Email (SendGrid): the key is set, but SendGrid refuses to send.** `SENDGRID_API_KEY` is on the API (since the 14:22 UTC deploy on 4 December), but the first real send, a verification email at 14:30 UTC, failed with `Forbidden` (SendGrid's 403), so the player got a 502. Sign-up verification emails and password resets still don't arrive, and paying needs a verified email, so checkout stays blocked. The usual cause is an unverified sender: the API sends as `noreply@playcincin.com` (`EMAIL_FROM_ADDRESS`), and Cloudflare has **no SendGrid domain-authentication records**. In SendGrid → Settings → **Sender Authentication**, authenticate `playcincin.com` and add the CNAME records it shows in Cloudflare as **DNS only**, then click **Verify**. If the domain already shows as verified, the key is missing **Mail Send** permission: Settings → API Keys. Neither fix needs a deploy. Then use "resend verification email" in the app and check the log shows no `[Email] … failed`.
+1. **Email (SendGrid): verify the domain, then check a send.** `SENDGRID_API_KEY` is on the API (since the 14:22 UTC deploy on 4 December), but the first real send, a verification email at 14:30 UTC, failed with `Forbidden` (SendGrid's 403), so the player got a 502. The API sends as `noreply@playcincin.com` (`EMAIL_FROM_ADDRESS`), and the domain wasn't authenticated. Its records were added to Cloudflare at 14:41 UTC (see "Cloudflare DNS"). Next: SendGrid → Settings → **Sender Authentication** → **Verify** for `playcincin.com`, then "resend verification email" in the app, and check the log shows no `[Email] … failed`. If sends still return `Forbidden` once the domain shows as verified, the key is missing **Mail Send** permission (Settings → API Keys). Neither fix needs a deploy. Until then, sign-up verification emails and password resets don't arrive, and paying needs a verified email, so checkout stays blocked.
 2. **Age checks (Onfido).** The code fix is deployed: the API now sends Onfido `APP_URL` followed by `/*` (`https://app.playcincin.com/*`) as the SDK token's `referrer`, not `CORS_ORIGIN` (miczagami/cincin_backend#63). Set `AGE_VERIFY_API_KEY` (a live token) and `AGE_VERIFY_WEBHOOK_SECRET` (and `AGE_VERIFY_API_BASE` for a non-EU account), then deploy. Until then, starting an age check returns 503 ("Onfido API key not configured").
 3. **Push notifications (Firebase).** No Firebase values: `FIREBASE_SERVICE_ACCOUNT` on the API, the seven `VITE_FIREBASE_*` on the app, then rebuild the app.
 
@@ -49,9 +49,9 @@ Configured on 4 December: a restricted live key (Write on Customers, Checkout Se
 - **Not yet seen:** a live webhook delivery. No checkout has happened. After the first subscription, check its delivery shows a 2xx in Stripe → Developers → Webhooks.
 - Cancel any live subscriptions left from Railway, and delete any webhook destination left from Railway.
 
-### Cloudflare DNS (checked 4 December)
+### Cloudflare DNS (checked 4 December, 14:45 UTC)
 
-`api` → `to.sevalla.app`; `app` and `admin` → `to.kinsta.page`: all DNS only, each with its `_acme-challenge` TXT record. The apex and the `*` wildcard (which covers `www`) → `to.kinsta.page`, **proxied** (orange cloud), unlike step 7's DNS-only advice. That works today; if Sevalla ever fails to renew the marketing site's certificate, switch those two to DNS only first. No Vercel or Railway records are left. SendGrid's domain-authentication records are still to add (item 1).
+`api` → `to.sevalla.app`; `app` and `admin` → `to.kinsta.page`: all DNS only, each with its `_acme-challenge` TXT record. The apex and the `*` wildcard (which covers `www`) → `to.kinsta.page`, **proxied** (orange cloud), unlike step 7's DNS-only advice. That works today; if Sevalla ever fails to renew the marketing site's certificate, switch those two to DNS only first. No Vercel or Railway records are left. SendGrid's domain authentication (added 4 December, 14:41 UTC, all DNS only, as SendGrid requires): `em7550` → `u29378901.wl152.sendgrid.net` (return path), `s1._domainkey` and `s2._domainkey` → SendGrid's DKIM keys, and `_dmarc` TXT `v=DMARC1; p=none;` (reports only; tighten to `quarantine` once mail is flowing and passing).
 
 ### Still to do
 - **Scheduled jobs:** `CRON_ENABLED=false` is still set, so weekly standings, season reminders, Wrapped and the deleted-account purge don't run. Once the Railway API is confirmed stopped, delete `CRON_ENABLED` and deploy (step 7, "Finish the cutover").

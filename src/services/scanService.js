@@ -275,6 +275,8 @@ async function sourceTastingNotes(bottleId) {
   return {
     bottleId,
     totalNotes: allNotes.length,
+    // The range players see, now that the notes are written (null while there are none)
+    noteRange: getNoteCountRange(allNotes.length),
     byTier: {
       producer: allNotes.filter(n => n.sourceTier === "PRODUCER").length,
       critic: allNotes.filter(n => n.sourceTier === "CRITIC").length,

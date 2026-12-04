@@ -9,9 +9,9 @@ require("dotenv").config();
 const http = require("http");
 const app = require("./app");
 const config = require("./config");
-const { initSocketServer } = require("./config/socketServer");
+const { initSocketServer, resumeLiveGames } = require("./config/socketServer");
 const { initCronJobs } = require("./jobs/cronScheduler");
-const { warnIfMonitoringNotStarted, flushReports } = require("./monitoring");
+const { warnIfMonitoringNotStarted, flushReports, reportError } = require("./monitoring");
 const { startSettings, stopSettings } = require("./services/settingsService");
 
 warnIfMonitoringNotStarted();
@@ -46,6 +46,15 @@ settingsLoaded.then(() => httpServer.listen(PORT, () => {
   ║  Cron: ${(config.cron.enabled ? "enabled" : "disabled").padEnd(33)}║
   ╚═══════════════════════════════════════════╝
   `);
+
+  // Multi-device games a restart left running: their timers start again here (#37)
+  resumeLiveGames().then(
+    (count) => count && console.log(`[WS] Resumed ${count} live game(s)`),
+    (err) => {
+      console.error(`[WS] live games not resumed: ${err.message}`);
+      reportError(err, { tags: { live_games: "resume" } });
+    },
+  );
 
   // Phase 4: Start cron scheduler
   if (config.cron.enabled) {

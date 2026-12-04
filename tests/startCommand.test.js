@@ -30,11 +30,13 @@ describe("with SENTRY_DSN set", () => {
     const res = await login(api.base, CREDENTIALS);
 
     expect(res.status).toBe(500);
-    const events = await ingest.waitForEvents(1);
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({ environment: "production", request: { method: "POST" } });
-    expect(JSON.stringify(events[0])).not.toContain("hunter2-correct-horse");
-    expect(JSON.stringify(events[0])).not.toContain("jane.doe@example.com");
+    // The other event: the live games the API couldn't resume when it started (no database)
+    const events = await ingest.waitForEvents(2);
+    const faults = events.filter((event) => event.request);
+    expect(faults).toHaveLength(1);
+    expect(faults[0]).toMatchObject({ environment: "production", request: { method: "POST" } });
+    expect(JSON.stringify(events)).not.toContain("hunter2-correct-horse");
+    expect(JSON.stringify(events)).not.toContain("jane.doe@example.com");
   }, 15000);
 
   test("the SDK starts with no warning about how it was loaded", () => {
@@ -60,7 +62,7 @@ describe("SIGTERM straight after a fault", () => {
 
     expect(await api.stop()).toBe(0);
     expect(api.output()).toContain("[Server] HTTP server closed");
-    expect(ingest.events()).toHaveLength(1);
+    expect(ingest.events().filter((event) => event.request)).toHaveLength(1);
   }, 15000);
 });
 

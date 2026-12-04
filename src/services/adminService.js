@@ -11,6 +11,7 @@ const config = require("../config");
 const { AppError } = require("../utils/helpers");
 const { RANK } = require("../middleware/staff");
 const settingsService = require("./settingsService");
+const scheduledJobService = require("./scheduledJobService");
 const subscriptionService = require("./subscriptionService");
 const ageVerifyService = require("./ageVerifyService");
 const { restoreDeletedAccount } = require("./userService");
@@ -473,6 +474,29 @@ function resetSetting(staff, key) {
   });
 }
 
+/** Turn a scheduled job off or on, or change its schedule, recording it in the audit log. */
+function updateJob(staff, name, changes) {
+  return scheduledJobService.updateJob(name, changes, {
+    actorId: staff.id,
+    audit: (before, after) => audit(staff, "job.update", { type: "job", id: name }, { before, after }),
+  });
+}
+
+/** Put a scheduled job back on, on its default schedule, recording it in the audit log. */
+function resetJob(staff, name) {
+  return scheduledJobService.resetJob(name, {
+    audit: (before, after) => audit(staff, "job.reset", { type: "job", id: name }, { before, after }),
+  });
+}
+
+/** Run a scheduled job now, recording it in the audit log. */
+function runJobNow(staff, name) {
+  return scheduledJobService.runJobNow(name, {
+    staffId: staff.id,
+    audit: () => audit(staff, "job.run", { type: "job", id: name }),
+  });
+}
+
 const isSet = (value) => Boolean(value && String(value).trim());
 
 /**
@@ -625,6 +649,9 @@ module.exports = {
   unarchiveClub,
   updateSetting,
   resetSetting,
+  updateJob,
+  resetJob,
+  runJobNow,
   configOverview,
   countAudience,
   sendAnnouncement,

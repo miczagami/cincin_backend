@@ -10,7 +10,7 @@ const http = require("http");
 const app = require("./app");
 const config = require("./config");
 const { initSocketServer } = require("./config/socketServer");
-const { initCronJobs } = require("./jobs/cronScheduler");
+const { initCronJobs, stopCronJobs } = require("./jobs/cronScheduler");
 const { warnIfMonitoringNotStarted, flushReports } = require("./monitoring");
 const { startSettings, stopSettings } = require("./services/settingsService");
 
@@ -57,6 +57,7 @@ settingsLoaded.then(() => httpServer.listen(PORT, () => {
 process.on("SIGTERM", () => {
   console.log("[Server] SIGTERM received. Shutting down...");
   stopSettings();
+  stopCronJobs();
   io.close(() => {
     console.log("[Server] Socket.io closed");
   });

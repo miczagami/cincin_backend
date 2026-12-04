@@ -12,6 +12,7 @@ const { AppError } = require("../utils/helpers");
 const { RANK } = require("../middleware/staff");
 const settingsService = require("./settingsService");
 const subscriptionService = require("./subscriptionService");
+const ageVerifyService = require("./ageVerifyService");
 const { restoreDeletedAccount } = require("./userService");
 const { withAppPath } = require("./notificationLinks");
 
@@ -258,6 +259,33 @@ async function markEmailVerified(staff, userId, reason) {
     audit(staff, "user.mark_email_verified", { type: "user", id: userId }, { reason }),
   ]);
   return { emailVerified: true };
+}
+
+/**
+ * Mark the player's age verified without the provider's check (admin staff): for when the check
+ * can't run or wrongly failed, once staff have seen proof of age such as an ID. Records the date of
+ * birth seen and the region, as a passed check does, and refuses a date of birth under that
+ * region's drinking age. The audit entry keeps the reason and region, not the date of birth.
+ */
+async function markAgeVerified(staff, userId, { dateOfBirth, region, reason }) {
+  const user = await targetUser(staff, userId, { ageVerified: true });
+  requireOpen(user);
+  if (user.ageVerified) throw new AppError("This player's age is already verified.", 409);
+  const dob = new Date(`${dateOfBirth}T00:00:00Z`);
+  if (Number.isNaN(dob.getTime()) || dob > new Date()) throw new AppError("Give a real date of birth.", 400);
+  const requiredAge = ageVerifyService.requiredAgeFor(region);
+  if (ageVerifyService.calculateAge(dob) < requiredAge) {
+    throw new AppError(`That date of birth is under ${requiredAge}, the drinking age in ${region}. Their age can't be verified.`, 422);
+  }
+  const ageVerifiedAt = new Date();
+  await prisma.$transaction([
+    prisma.user.update({
+      where: { id: userId },
+      data: { ageVerified: true, ageVerifiedAt, dateOfBirth: dob, ageVerifyRegion: region },
+    }),
+    audit(staff, "user.mark_age_verified", { type: "user", id: userId }, { reason, region }),
+  ]);
+  return { ageVerified: true, ageVerifiedAt, region };
 }
 
 /** Give a Free player this month's bottle scans back. */
@@ -586,6 +614,7 @@ module.exports = {
   signOutEverywhere,
   resendVerification,
   markEmailVerified,
+  markAgeVerified,
   resetScans,
   compPro,
   endCompPro,

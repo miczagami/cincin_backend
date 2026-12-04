@@ -1,7 +1,7 @@
 /**
  * The admin dashboard's API (documentation/ADMIN-DASHBOARD.md). Staff only: requireStaff checks
  * the signed-in account's staffRole on every request. SUPPORT staff look players and clubs up and
- * make the account and club fixes; ADMIN staff also comp Pro, change settings, send announcements
+ * make the account and club fixes; ADMIN staff also mark a player's age verified, comp Pro, change settings, send announcements
  * and read the whole audit log. Every change is recorded in the audit log (adminService).
  */
 const express = require("express");
@@ -10,6 +10,10 @@ const router = express.Router();
 const { requireStaff } = require("../middleware/staff");
 const adminService = require("../services/adminService");
 const settingsService = require("../services/settingsService");
+const { DRINKING_AGE } = require("../services/ageVerifyService");
+
+// Regions with a drinking age of their own (ageVerifyService); any other region is held to the default
+const AGE_REGIONS = Object.keys(DRINKING_AGE).filter((r) => r !== "DEFAULT");
 
 const support = requireStaff("SUPPORT");
 const admin = requireStaff("ADMIN");
@@ -54,6 +58,13 @@ router.post("/users/:id/resend-verification", support, [id("id")], validate,
   handle((req) => adminService.resendVerification(req.staff, req.params.id)));
 router.post("/users/:id/verify-email", support, [id("id"), reason], validate,
   handle((req) => adminService.markEmailVerified(req.staff, req.params.id, req.body.reason)));
+router.post("/users/:id/age-verify", admin, [
+  id("id"),
+  body("dateOfBirth").isISO8601({ strict: true }).matches(/^\d{4}-\d{2}-\d{2}$/).withMessage("Date of birth must be YYYY-MM-DD"),
+  body("region").isIn(AGE_REGIONS).withMessage(`Region must be one of ${AGE_REGIONS.join(", ")}`),
+  reason,
+], validate,
+  handle((req) => adminService.markAgeVerified(req.staff, req.params.id, req.body)));
 router.post("/users/:id/reset-scans", support, [id("id")], validate,
   handle((req) => adminService.resetScans(req.staff, req.params.id)));
 router.post("/users/:id/comp-pro", admin,

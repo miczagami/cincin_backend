@@ -424,5 +424,7 @@ module.exports = {
   manualVerify,
   getVerificationStatus,
   deleteApplicant,
+  requiredAgeFor,
+  calculateAge,
   DRINKING_AGE,
 };

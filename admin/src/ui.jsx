@@ -109,14 +109,21 @@ export function ActionButton({ label, confirm, needsReason = false, fields = [],
             {fields.map((f) => (
               <label key={f.name} className="field">
                 <span>{f.label}</span>
-                <input
-                  type={f.type || "text"}
-                  min={f.min}
-                  max={f.max}
-                  required
-                  value={values[f.name] ?? ""}
-                  onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}
-                />
+                {f.options ? (
+                  <select required value={values[f.name] ?? ""} onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}>
+                    <option value="" disabled>Choose…</option>
+                    {f.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </select>
+                ) : (
+                  <input
+                    type={f.type || "text"}
+                    min={f.min}
+                    max={f.max}
+                    required
+                    value={values[f.name] ?? ""}
+                    onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}
+                  />
+                )}
               </label>
             ))}
             {needsReason && (
@@ -164,6 +171,7 @@ export const ACTION_LABELS = {
   "user.sign_out_everywhere": "Signed out everywhere",
   "user.resend_verification": "Resent the verification email",
   "user.mark_email_verified": "Marked the email verified",
+  "user.mark_age_verified": "Marked the age verified",
   "user.reset_scans": "Reset this month's scans",
   "user.comp_pro": "Comped Pro",
   "user.end_comp_pro": "Ended comped Pro",

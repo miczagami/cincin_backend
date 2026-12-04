@@ -17,8 +17,8 @@ Apple sign-in). An account is staff when it has a **staff role**, which only the
 
 | Role | Can |
 |---|---|
-| `SUPPORT` | Look players and clubs up; restore a deleted account; sign a player out everywhere; resend verification or mark an email verified; reset a Free player's monthly scans; hand a club over, archive or unarchive it; view settings and configuration. |
-| `ADMIN` | All of that, and: mark a player's age verified; comp Pro and end a comp; change settings and flags; send announcements; read the whole audit log; change another staff member's account. |
+| `SUPPORT` | Look players and clubs up; restore a deleted account; sign a player out everywhere; resend verification or mark an email verified; reset a Free player's monthly scans; hand a club over, archive or unarchive it; view settings, configuration and scheduled jobs. |
+| `ADMIN` | All of that, and: mark a player's age verified; comp Pro and end a comp; change settings and flags; turn scheduled jobs off or on, change their schedules and run them now; send announcements; read the whole audit log; change another staff member's account. |
 
 Nobody can make support changes to their own account. The role is checked on every request, so
 taking it away works at once (and the script signs them out everywhere).
@@ -116,6 +116,31 @@ webhooks. Games already running over the live connection carry on.
 **Require Terms and Privacy acceptance** stops every player who hasn't accepted the current
 documents (409 `consent_required`). Only turn it on once the app version with the acceptance step
 is live (frontend#73), or every player is locked out.
+
+## Scheduled jobs
+
+**Scheduled jobs** lists the API's jobs (`src/jobs/cronScheduler.js`): what each does, its schedule,
+when it next runs and how its last run went. Each job's page shows its runs of the last 30 days, on
+its schedule or started by staff, how long each took and the error of one that failed.
+
+Admin staff can:
+
+- **Run now:** runs the job once, at once, on the API server that gets the request, whether or not
+  the job is on. Refused while a run of it is going.
+- **Turn off** and **Turn on:** an off job doesn't run on its schedule on any server until it's
+  turned on again.
+- **Change its schedule:** a cron expression of five fields (minute, hour, day of month, month,
+  day of week) in the server's time zone (UTC on Sevalla). One that is invalid, or doesn't run within
+  a year, is refused.
+- **Reset to default:** on again, on the schedule in the code.
+
+A change applies at once on the server that made it, and within 30 seconds on the others. Every
+change and every **Run now** is in the audit log. A run still going after 6 hours shows as
+**Cut off**: its server stopped mid-run.
+
+The jobs run only on an API with `CRON_ENABLED` not `false`; the page says when they don't. Each API
+server runs them, so with more than one web instance a job runs once on each: keep the web process
+at one instance, or run the jobs on one process only (`CRON_ENABLED=false` on the others).
 
 ## Configuration
 

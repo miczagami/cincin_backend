@@ -103,8 +103,8 @@ Configured on 4 December: a restricted live key (Write on Customers, Checkout Se
    |---|---|
    | `DATABASE_URL` | From the internal connection (step 2.3). Never Railway's. |
    | `JWT_SECRET` | **Same value as on Railway.** A new value logs everyone out. |
-   | `CORS_ORIGIN` | `https://app.playcincin.com` |
-   | `APP_URL` | `https://app.playcincin.com` |
+   | `CORS_ORIGIN` | `https://app.playcincin.com,https://admin.playcincin.com`: the player app's origin and the admin dashboard's ([ADMIN-DASHBOARD.md](ADMIN-DASHBOARD.md)). |
+   | `APP_URL` | `https://app.playcincin.com`. Onfido's age check only loads on this site's pages. |
    | `CLIENT_IP_HEADER` | `cf-connecting-ip` |
    | `SENTRY_DSN` | The `cincin-api` project's DSN (Sentry, EU region): **Settings → Projects → cincin-api → Client Keys (DSN)**. Until the Sentry organisation exists, leave it unset: the API then runs without error monitoring. |
    | `SENTRY_ENVIRONMENT` | `production`. Unset, it falls back to `NODE_ENV`, which the image also sets to `production`. |
@@ -193,14 +193,14 @@ A full run against the Sevalla API, with Railway untouched, so the cutover only 
    ```
    Each name it prints runs against production data at step 6.8. The rehearsal deploy in step 5.5 runs them against the copy first: check, in that deployment's job log, that each one finished.
 4. **Make a separate rehearsal app.** Don't change the production static site: once step 7 row a is done it serves real players, and they would write to a copy that the cutover throws away. Sevalla → **Static sites** → **Add static site**, named `cincin-app-rehearsal`, from the same repo and branch, with the step-3 build settings. Give it the step-3 build variables, except `VITE_API_URL` and `VITE_WS_URL`, which are `https://<your-app>.sevalla.app`. Deploy it, and note its `https://<rehearsal-site>.sevalla.page` URL.
-5. **Let the API accept it:** set `CORS_ORIGIN=https://app.playcincin.com,https://<rehearsal-site>.sevalla.page` on the Sevalla application, and deploy it. `CRON_ENABLED` stays `false` (step 2.4).
+5. **Let the API accept it:** set `CORS_ORIGIN=https://app.playcincin.com,https://admin.playcincin.com,https://<rehearsal-site>.sevalla.page` on the Sevalla application, and deploy it. `CRON_ENABLED` stays `false` (step 2.4).
 6. **Run the API checks** from the rehearsal app against `https://<your-app>.sevalla.app`:
    - log in,
    - a multi-device game, with the `socket.io` upgrade (status **101**),
    - a label scan.
 
-   Webhooks and social sign-in can't be rehearsed: Stripe and Onfido send to `api.playcincin.com`, and Google and Apple only accept the production origins. The webhooks are checked at the cutover (step 7). The comma-separated client IDs are checked with `printenv` (step 2.6).
-7. **Put it back:** reset `CORS_ORIGIN` to `https://app.playcincin.com`, deploy the API, and delete the `cincin-app-rehearsal` static site. The rehearsal data in `cincin-db` is replaced at the cutover.
+   Webhooks, social sign-in and the age check can't be rehearsed: Stripe and Onfido send to `api.playcincin.com`, Google and Apple only accept the production origins, and Onfido's age check only loads on `APP_URL`'s pages, not the rehearsal site's. The webhooks are checked at the cutover (step 7). The comma-separated client IDs are checked with `printenv` (step 2.6).
+7. **Put it back:** reset `CORS_ORIGIN` to `https://app.playcincin.com,https://admin.playcincin.com` (step 2.4), deploy the API, and delete the `cincin-app-rehearsal` static site. The rehearsal data in `cincin-db` is replaced at the cutover.
 
 ## 6. Copy the data from Railway (cutover window)
 

@@ -1,5 +1,4 @@
 const prisma = require("../config/database");
-const config = require("../config");
 const { AppError } = require("../utils/helpers");
 
 // ═══════════════════════════════════════════════════════════════
@@ -156,15 +155,14 @@ async function getRecentCategoryAccuracy(userId) {
     },
   });
 
-  return aggregateGuessesByCategory(guesses, recentGames);
+  return aggregateGuessesByCategory(guesses);
 }
 
 /**
  * Aggregate guesses into per-category accuracy stats.
  */
-function aggregateGuessesByCategory(guesses, games) {
+function aggregateGuessesByCategory(guesses) {
   const categoryMap = new Map();
-  const categoryGames = new Map(); // track unique games per category
 
   for (const guess of guesses) {
     const category = guess.tastingNote?.genericNote

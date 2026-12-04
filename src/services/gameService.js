@@ -305,6 +305,11 @@ const lobbyExpired = () => new AppError("This game lobby has expired.", 400);
 //  GAME STATE — GET CURRENT (Phase 2)
 // ═══════════════════════════════════════════
 
+/** When the game's current round times out: its roundStartedAt plus its timer, or null if unset. */
+function roundDeadline(game) {
+  return game.roundStartedAt ? new Date(game.roundStartedAt.getTime() + game.roundTimerSecs * 1000) : null;
+}
+
 /**
  * Get current game state for the active player.
  * Returns different data based on multiplayer type and game phase.
@@ -427,6 +432,9 @@ async function getGameState(gameId, userId) {
       currentRound: game.currentRound,
       maxRounds: game.maxRounds,
       roundTimerSecs: game.roundTimerSecs,
+      // When the current round's timer runs out (multi-device rounds the server times), for the
+      // app's countdown: null when no round timer has run
+      roundDeadline: roundDeadline(game)?.toISOString() ?? null,
       optOutTiming: game.optOutTiming,
       scoreboardVisible: game.scoreboardVisible,
       hostId: game.hostId,
@@ -1797,6 +1805,7 @@ async function getBottleCacheData(bottleId, userId) {
 }
 
 module.exports = {
+  roundDeadline,
   createGame,
   joinGame,
   addGuestPlayer,

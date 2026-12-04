@@ -340,6 +340,7 @@ async function beginRound(gameId, roundNumber) {
     roundNumber,
     roundId: round?.id,
     timerSecs: game.roundTimerSecs,
+    deadline: gameService.roundDeadline(game).toISOString(), // the app counts down to it
     claimedNotes: gameState.claimedNotes || [],
     activePlayers: game.players.filter((p) => p.status === "ACTIVE").length,
   });
@@ -394,7 +395,7 @@ async function resumeLiveGames() {
       armNextRound(game.id, round.roundNumber, round.endedAt);
     } else if (round && game.roundStartedAt) {
       // A game started over REST has no round timer running (roundStartedAt is unset)
-      armRoundDeadline(game.id, round.roundNumber, game.roundStartedAt.getTime() + game.roundTimerSecs * 1000 - now);
+      armRoundDeadline(game.id, round.roundNumber, require("../services/gameService").roundDeadline(game).getTime() - now);
     }
     for (const player of game.players) {
       if (player.disconnectedAt) {

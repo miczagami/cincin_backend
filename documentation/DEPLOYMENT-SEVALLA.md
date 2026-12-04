@@ -39,7 +39,7 @@ DNS stays on Cloudflare. Nothing changes for players until the DNS records are s
 
 1. Sevalla → **Applications** → **Add application**:
    - Source: GitHub repo `miczagami/cincin_backend`, branch `main`.
-   - **Automatic deployment on commit: off.** Every deployment replaces the only API instance. That drops every multi-device game in progress, because game rooms and reconnect timers live in the process (see "Why one instance"). Deploy by hand at a quiet hour for Australia instead (step 9).
+   - **Automatic deployment on commit: off.** Every deployment replaces the only API instance. Multi-device games in progress carry on: the new instance takes up their round and reconnect deadlines from the database, and the players rejoin it (#37). But while the old and new instances overlap, players on different instances don't see each other's room events until they rejoin, because game rooms live in the process (see "Why one instance"). Deploy by hand at a quiet hour for Australia instead (step 9).
    - Location: Sydney, the same as the database.
    - Size: any size above **H1**. The H1 (Hobby) size can't have custom domains, and step 2.7 adds one.
 2. **Settings → Build strategy → Dockerfile.** Use path `Dockerfile` and context `.`. The image runs `node --import ./src/instrument.js src/server.js` (the preload starts error monitoring) and listens on the `PORT` Sevalla provides.
@@ -323,7 +323,7 @@ Scheduled jobs (weekly standings, season reminders, monthly wrapped) run in **UT
 
 Keep the API's web process at **one instance** (scale up the pod size instead of the count) until this changes:
 
-- **Live game state is held in memory.** Socket.io game rooms and the 2-minute reconnect timers live in the API process. With two instances, players in the same game could land on different instances and stop seeing each other.
+- **Game rooms are held in memory.** Socket.io game rooms live in the API process (round and reconnect deadlines are kept in the database, and each instance runs them, #37). With two instances, players in the same game could land on different instances and stop seeing each other.
 - **Scheduled jobs run in-process.** They would run once per instance, sending duplicate emails and notifications.
 
 Scaling out later needs three changes:
@@ -331,7 +331,7 @@ Scaling out later needs three changes:
 - moving room state into Redis,
 - moving the scheduled jobs into a Sevalla **Cron job** process, with `CRON_ENABLED=false` on the web process.
 
-The same Redis work would let deployments stop dropping live games (step 9).
+The same Redis work would let players on the old and new instances see each other during a deployment (step 9).
 
 ## What changed in the code for Sevalla
 

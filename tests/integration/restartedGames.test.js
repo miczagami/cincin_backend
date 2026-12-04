@@ -120,6 +120,8 @@ describe("a restart in the middle of a round", () => {
       expect.objectContaining({ success: true, reconnected: true }),
       expect.objectContaining({ success: true, reconnected: true }),
     ]);
+    // The app counts down from the round's deadline, as the server has it
+    for (const ack of acks) expect(ack.gameState.game.roundDeadline).toBe(new Date(deadline).toISOString());
 
     const ownResult = nextEvent(players[0], "game:my-round-result", () => true, 10000);
     const reveals = await Promise.all(players.map((s) => timedEvent(s, "game:round-reveal", (d) => d.roundNumber === 1, 10000)));
@@ -162,8 +164,11 @@ describe("a restart in the 3 s after a reveal", () => {
     const after = await startApi();
     const { players } = await rejoin(after, game);
 
-    const round2 = await Promise.all(players.map((s) => nextEvent(s, "game:round-start", (d) => d.roundNumber === 2, 10000)));
-    expect(round2).toHaveLength(2);
+    const round2 = await Promise.all(players.map((s) => timedEvent(s, "game:round-start", (d) => d.roundNumber === 2, 10000)));
+    for (const { data, at } of round2) {
+      expect(Date.parse(data.deadline) - at).toBeGreaterThan(data.timerSecs * 1000 - 1000);
+      expect(Date.parse(data.deadline) - at).toBeLessThanOrEqual(data.timerSecs * 1000);
+    }
   }, 30000);
 });
 

@@ -9,7 +9,9 @@ A player who deleted their account can ask support to undo it **within the grace
 
 ## Restore it
 
-On Sevalla: the API application → **Web terminal**, then run
+In the admin dashboard (documentation/ADMIN-DASHBOARD.md): find the player under **Players**, open them, and press **Restore account**. The dashboard shows when the grace period ends, and records the restore in the audit log.
+
+Or, without the dashboard, on Sevalla: the API application → **Web terminal**, then run
 
 ```
 node scripts/restore-account.js <email or user ID>

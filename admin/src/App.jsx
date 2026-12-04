@@ -1,0 +1,76 @@
+import { createContext, useContext, useEffect, useState } from "react";
+import { HashRouter, NavLink, Navigate, Route, Routes } from "react-router-dom";
+import { api, hasTokens, setOnSignedOut, signOut } from "./api.js";
+import Login from "./pages/Login.jsx";
+import Overview from "./pages/Overview.jsx";
+import Users from "./pages/Users.jsx";
+import UserDetail from "./pages/UserDetail.jsx";
+import Clubs from "./pages/Clubs.jsx";
+import ClubDetail from "./pages/ClubDetail.jsx";
+import Settings from "./pages/Settings.jsx";
+import Config from "./pages/Config.jsx";
+import Announcements from "./pages/Announcements.jsx";
+import AuditLog from "./pages/AuditLog.jsx";
+
+const StaffContext = createContext(null);
+/** The signed-in staff member: { id, email, role }. */
+export const useStaff = () => useContext(StaffContext);
+export const isAdmin = (staff) => staff?.role === "ADMIN";
+
+export default function App() {
+  const [staff, setStaff] = useState(null);
+  const [checking, setChecking] = useState(hasTokens());
+
+  useEffect(() => {
+    setOnSignedOut(() => setStaff(null));
+    if (!hasTokens()) return;
+    api.get("/admin/me")
+      .then(({ staff: me }) => setStaff(me))
+      .catch(() => signOut())
+      .finally(() => setChecking(false));
+  }, []);
+
+  if (checking) return <p className="muted center">Loading…</p>;
+  if (!staff) return <Login onSignedIn={setStaff} />;
+
+  const admin = isAdmin(staff);
+  return (
+    <StaffContext.Provider value={staff}>
+      <HashRouter>
+        <div className="shell">
+          <nav className="sidebar">
+            <div className="brand">CinCin <span>Admin</span></div>
+            <p className="nav-label">Support</p>
+            <NavLink to="/" end>Overview</NavLink>
+            <NavLink to="/users">Players</NavLink>
+            <NavLink to="/clubs">Cellar Clubs</NavLink>
+            <p className="nav-label">App</p>
+            <NavLink to="/settings">Settings &amp; flags</NavLink>
+            <NavLink to="/config">Configuration</NavLink>
+            {admin && <NavLink to="/announcements">Announcements</NavLink>}
+            {admin && <NavLink to="/audit-log">Audit log</NavLink>}
+            <div className="whoami">
+              <div>{staff.email}</div>
+              <div className="muted">{admin ? "Admin" : "Support"}</div>
+              <button className="btn btn-link" onClick={async () => { await signOut(); setStaff(null); }}>Sign out</button>
+            </div>
+          </nav>
+          <main className="content">
+            <Routes>
+              <Route path="/" element={<Overview />} />
+              <Route path="/users" element={<Users />} />
+              <Route path="/users/:id" element={<UserDetail />} />
+              <Route path="/clubs" element={<Clubs />} />
+              <Route path="/clubs/:id" element={<ClubDetail />} />
+              <Route path="/settings" element={<Settings />} />
+              <Route path="/config" element={<Config />} />
+              {admin && <Route path="/announcements" element={<Announcements />} />}
+              {admin && <Route path="/audit-log" element={<AuditLog />} />}
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </main>
+        </div>
+      </HashRouter>
+    </StaffContext.Provider>
+  );
+}

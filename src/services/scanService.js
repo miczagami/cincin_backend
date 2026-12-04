@@ -2,6 +2,7 @@ const prisma = require("../config/database");
 const config = require("../config");
 const { checkScanLimit, getConfidenceLevel, getNoteCountRange, AppError } = require("../utils/helpers");
 const aiClient = require("./aiClient");
+const { getSetting } = require("./settingsService");
 
 // ═══════════════════════════════════════════════════════════════
 //  AI PIPELINE v1 — Label Recognition & Tasting Note Sourcing
@@ -612,7 +613,7 @@ async function enforceScanLimit(userId) {
 
   if (!allowed) {
     throw new AppError(
-      `Monthly scan limit reached (${config.freeTier.monthlyScans} scans). Upgrade to Pro for unlimited scans.`,
+      `Monthly scan limit reached (${getSetting("freeMonthlyScans")} scans). Upgrade to Pro for unlimited scans.`,
       429
     );
   }

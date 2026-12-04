@@ -1,39 +1,56 @@
 const { body, query, validationResult } = require("express-validator");
 const { GameStatus } = require("@prisma/client");
-const config = require("../config");
+const { getSetting } = require("../services/settingsService");
 
-// The rounds and guess timer a game may be set up with (frontend#34, J1). A numeric string ("10")
-// is taken as its number, as the database stores it.
-const { maxRounds: MAX_ROUNDS, minTimerSecs: MIN_TIMER, maxTimerSecs: MAX_TIMER } = config.game;
+// The rounds and guess timer a game may be set up with (frontend#34, J1), as staff last set them
+// (settingsService): read per request, so a change applies without a restart. A numeric string
+// ("10") is taken as its number, as the database stores it.
+const limits = () => ({
+  MAX_ROUNDS: getSetting("gameMaxRounds"),
+  MIN_TIMER: getSetting("gameMinTimerSecs"),
+  MAX_TIMER: getSetting("gameMaxTimerSecs"),
+});
 const gameSetupRules = () => [
   body("roundTimerSecs")
     .optional()
-    .isInt({ min: MIN_TIMER, max: MAX_TIMER })
-    .withMessage(`Guess timer must be ${MIN_TIMER}–${MAX_TIMER} seconds`)
+    .isInt()
+    .withMessage(() => `Guess timer must be ${limits().MIN_TIMER}–${limits().MAX_TIMER} seconds`)
+    .bail()
+    .custom((value) => {
+      const { MIN_TIMER, MAX_TIMER } = limits();
+      if (Number(value) < MIN_TIMER || Number(value) > MAX_TIMER) throw new Error(`Guess timer must be ${MIN_TIMER}–${MAX_TIMER} seconds`);
+      return true;
+    })
     .toInt(),
   body("maxRounds")
     .optional()
-    .isInt({ min: 1, max: MAX_ROUNDS })
-    .withMessage(`Max rounds must be 1–${MAX_ROUNDS}`)
+    .isInt()
+    .withMessage(() => `Max rounds must be 1–${limits().MAX_ROUNDS}`)
+    .bail()
+    .custom((value) => {
+      const { MAX_ROUNDS } = limits();
+      if (Number(value) < 1 || Number(value) > MAX_ROUNDS) throw new Error(`Max rounds must be 1–${MAX_ROUNDS}`);
+      return true;
+    })
     .toInt(),
 ];
 
 // A game played offline was played with the settings the app had then (an older app's 30 s guess
 // timer, 30 or 50 rounds): it is held to the range when it syncs, not refused and lost
-const within = (min, max) => (value) => Math.min(max, Math.max(min, value));
+const within = (min, max) => (value) => Math.min(max(), Math.max(min(), value));
 const playedGameSetupRules = () => [
   body("roundTimerSecs")
     .optional()
     .isInt()
     .withMessage("Guess timer must be a whole number of seconds")
     .toInt()
-    .customSanitizer(within(MIN_TIMER, MAX_TIMER)),
+    .customSanitizer(within(() => limits().MIN_TIMER, () => limits().MAX_TIMER)),
   body("maxRounds")
     .optional()
     .isInt()
     .withMessage("Max rounds must be a whole number")
     .toInt()
-    .customSanitizer(within(1, MAX_ROUNDS)),
+    .customSanitizer(within(() => 1, () => limits().MAX_ROUNDS)),
 ];
 
 function validate(req, res, next) {

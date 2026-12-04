@@ -174,6 +174,7 @@ function requireAgeVerified(req, res, next) {
 
 module.exports = {
   authenticateAccessToken,
+  authenticateRequest,
   requireAuth,
   requireAuthBeforeConsent,
   requireDocumentsAccepted,

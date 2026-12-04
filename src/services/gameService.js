@@ -4,6 +4,7 @@ const config = require("../config");
 const palateProfileService = require("./palateProfileService");
 const commerceService = require("./commerceService");
 const aiClient = require("./aiClient");
+const { getSetting } = require("./settingsService");
 const { reportError, errorLogText } = require("../monitoring");
 const {
   generateCode, calculatePoints, getNoteCountRange, AppError,
@@ -44,7 +45,7 @@ async function createGame(hostId, {
   // A free player keeps their choice of rounds, within the limits every game has
   if (user.subscriptionTier === "FREE") {
     mode = "PARALLEL";
-    roundTimerSecs = config.freeTier.roundTimerSecs;
+    roundTimerSecs = getSetting("freeRoundTimerSecs");
     optOutTiming = "START_OF_ROUND";
     scoreboardVisible = true;
   }
@@ -59,7 +60,7 @@ async function createGame(hostId, {
 
   // Generate share token for results sharing
   const shareToken = crypto.randomBytes(16).toString("hex");
-  const lobbyExpiresAt = new Date(Date.now() + config.game.lobbyTimeoutMinutes * 60 * 1000);
+  const lobbyExpiresAt = new Date(Date.now() + getSetting("lobbyTimeoutMinutes") * 60 * 1000);
 
   const game = await prisma.game.create({
     data: {

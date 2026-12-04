@@ -359,7 +359,7 @@ function armNextRound(gameId, revealedRound, revealedAt) {
 }
 
 /**
- * Run `task` (async) in `ms`, or at once if `ms` has passed. A fault is reported: nobody waits on
+ * Run `task` (async) in `ms` (at once, if `ms` has passed: a negative delay fires at once). A fault is reported: nobody waits on
  * a timer.
  */
 function schedule(task, ms) {
@@ -368,7 +368,7 @@ function schedule(task, ms) {
       console.error(`[WS] timer failed: ${err.message}`);
       reportError(err);
     });
-  }, Math.max(0, ms));
+  }, ms);
 }
 
 /**
@@ -389,17 +389,17 @@ async function resumeLiveGames() {
   });
   const now = Date.now();
   for (const game of games) {
+    const [round] = game.rounds;
+    if (round?.endedAt) {
+      armNextRound(game.id, round.roundNumber, round.endedAt);
+    } else if (round && game.roundStartedAt) {
+      // A game started over REST has no round timer running (roundStartedAt is unset)
+      armRoundDeadline(game.id, round.roundNumber, game.roundStartedAt.getTime() + game.roundTimerSecs * 1000 - now);
+    }
     for (const player of game.players) {
       if (player.disconnectedAt) {
         armReconnectDeadline(game, { userId: player.userId, displayName: player.user.displayName, disconnectedAt: player.disconnectedAt });
       }
-    }
-    const [round] = game.rounds;
-    if (!round || round.roundNumber !== game.currentRound) continue;
-    if (round.endedAt) {
-      armNextRound(game.id, round.roundNumber, round.endedAt);
-    } else if (game.roundStartedAt) {
-      armRoundDeadline(game.id, round.roundNumber, game.roundStartedAt.getTime() + game.roundTimerSecs * 1000 - now);
     }
   }
   return games.length;
@@ -576,7 +576,7 @@ async function endRound(roundId) {
  */
 async function revealRoundResults(gameId, roundNumber) {
   const round = await prisma.round.findFirst({ where: { gameId, roundNumber } });
-  if (!round || round.endedAt || !(await endRound(round.id))) return;
+  if (!round || !(await endRound(round.id))) return;
   await announceReveal(gameId, roundNumber);
 }
 

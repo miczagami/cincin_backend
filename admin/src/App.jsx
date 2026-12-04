@@ -11,6 +11,8 @@ import Settings from "./pages/Settings.jsx";
 import Config from "./pages/Config.jsx";
 import Announcements from "./pages/Announcements.jsx";
 import AuditLog from "./pages/AuditLog.jsx";
+import Jobs from "./pages/Jobs.jsx";
+import JobDetail from "./pages/JobDetail.jsx";
 
 const StaffContext = createContext(null);
 /** The signed-in staff member: { id, email, role }. */
@@ -46,6 +48,7 @@ export default function App() {
             <NavLink to="/clubs">Cellar Clubs</NavLink>
             <p className="nav-label">App</p>
             <NavLink to="/settings">Settings &amp; flags</NavLink>
+            <NavLink to="/jobs">Scheduled jobs</NavLink>
             <NavLink to="/config">Configuration</NavLink>
             {admin && <NavLink to="/announcements">Announcements</NavLink>}
             {admin && <NavLink to="/audit-log">Audit log</NavLink>}
@@ -63,6 +66,8 @@ export default function App() {
               <Route path="/clubs" element={<Clubs />} />
               <Route path="/clubs/:id" element={<ClubDetail />} />
               <Route path="/settings" element={<Settings />} />
+              <Route path="/jobs" element={<Jobs />} />
+              <Route path="/jobs/:name" element={<JobDetail />} />
               <Route path="/config" element={<Config />} />
               {admin && <Route path="/announcements" element={<Announcements />} />}
               {admin && <Route path="/audit-log" element={<AuditLog />} />}

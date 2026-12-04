@@ -181,13 +181,16 @@ export const ACTION_LABELS = {
   "setting.update": "Changed a setting",
   "setting.reset": "Reset a setting to its default",
   "announcement.send": "Sent an announcement",
+  "job.update": "Changed a scheduled job",
+  "job.reset": "Reset a scheduled job to its default",
+  "job.run": "Ran a scheduled job now",
   "staff.set_role": "Changed a staff role",
 };
 
 const DETAIL_LABELS = {
   reason: "Reason", days: "Days", until: "Until", previous: "Was", value: "Now", fromUserId: "From",
   toUserId: "To", scansUsedBefore: "Scans used before", audience: "Audience", title: "Title",
-  recipientCount: "Players", role: "Role",
+  recipientCount: "Players", role: "Role", before: "Was", after: "Now",
 };
 
 /** An audit entry's details, readably: a player's ID links to their page. */
@@ -217,7 +220,7 @@ export function AuditList({ entries }) {
       columns={[
         { label: "When", render: (e) => fmtDate(e.createdAt) },
         { label: "Who", render: (e) => e.actorEmail },
-        { label: "What", render: (e) => <>{ACTION_LABELS[e.action] || e.action}{e.targetType === "setting" && <> <code>{e.targetId}</code></>}</> },
+        { label: "What", render: (e) => <>{ACTION_LABELS[e.action] || e.action}{(e.targetType === "setting" || e.targetType === "job") && <> <code>{e.targetId}</code></>}</> },
         { label: "Details", render: (e) => <Details details={e.details} /> },
       ]}
     />

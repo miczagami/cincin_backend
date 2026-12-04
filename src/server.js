@@ -9,7 +9,7 @@ require("dotenv").config();
 const http = require("http");
 const app = require("./app");
 const config = require("./config");
-const { initSocketServer, resumeLiveGames } = require("./config/socketServer");
+const { initSocketServer, resumeLiveGames, closeSocketServer } = require("./config/socketServer");
 const { initCronJobs } = require("./jobs/cronScheduler");
 const { warnIfMonitoringNotStarted, flushReports, reportError } = require("./monitoring");
 const { startSettings, stopSettings } = require("./services/settingsService");
@@ -66,7 +66,8 @@ settingsLoaded.then(() => httpServer.listen(PORT, () => {
 process.on("SIGTERM", () => {
   console.log("[Server] SIGTERM received. Shutting down...");
   stopSettings();
-  io.close(() => {
+  // Players connected now are not leaving: they rejoin the server that takes over (#37)
+  closeSocketServer(() => {
     console.log("[Server] Socket.io closed");
   });
   httpServer.close(async () => {

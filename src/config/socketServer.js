@@ -19,6 +19,9 @@ const { reportError } = require("../monitoring");
 const { errorResponse } = require("../utils/errorStatus");
 
 let io = null;
+// Set once the server is shutting down (closeSocketServer): the sockets it closes are not players
+// leaving, as they rejoin the server that takes over
+let closing = false;
 
 // ─── Active game room state (in-memory + Redis backed) ───
 // Key: gameId → { players: Map<socketId, playerInfo>, timers: {}, roundState: {} }
@@ -711,6 +714,7 @@ async function announceEnded(gameId, reason, { userId, unread = false, cancelled
  * Starts 2-minute reconnect timer for in-progress games.
  */
 async function handleDisconnect(socket, reason) {
+  if (closing) return;
   // Find all games this user is currently in
   const activeGames = await prisma.gamePlayer.findMany({
     where: {
@@ -866,6 +870,16 @@ function isGameLive(gameId) {
 }
 
 /**
+ * Close the socket server as the API shuts down (SIGTERM): its sockets close without their players
+ * being marked disconnected, so they rejoin the server that takes over as the players they were.
+ * `callback` runs once it has closed.
+ */
+function closeSocketServer(callback) {
+  closing = true;
+  io.close(callback);
+}
+
+/**
  * Get the Socket.io instance.
  */
 function getIO() {
@@ -875,6 +889,7 @@ function getIO() {
 module.exports = {
   initSocketServer,
   resumeLiveGames,
+  closeSocketServer,
   endGame,
   announceEnded,
   broadcastToGame,

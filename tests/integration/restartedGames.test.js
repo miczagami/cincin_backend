@@ -4,6 +4,7 @@
  * on is in the database. Deadlines are moved in the database to fall a few seconds after the
  * restart, as a restart late in a round would find them.
  */
+const net = require("net");
 const { client, createUser, connectSocket, emitAck, nextEvent, prisma } = require("./helpers");
 const { startApiProcess } = require("./apiProcess");
 
@@ -61,6 +62,18 @@ async function rejoin(api, { gameId, tokens }) {
   const acks = [];
   for (const socket of players) acks.push(await emitAck(socket, "game:join", { gameId }));
   return { players, acks };
+}
+
+/** A connection to `url` that has sent part of a request, as a slow phone would. */
+function requestOnItsWay(url) {
+  const { hostname, port } = new URL(url);
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(Number(port), hostname, () => {
+      socket.write(`GET /health/live HTTP/1.1\r\nHost: ${hostname}\r\n`);
+      resolve(socket);
+    });
+    socket.once("error", reject);
+  });
 }
 
 /** When the next `event` matching `predicate` reaches `socket`: resolves to { data, at }. */
@@ -122,5 +135,24 @@ describe("a restart in the 3 s after a reveal", () => {
 
     const round2 = await Promise.all(players.map((s) => nextEvent(s, "game:round-start", (d) => d.roundNumber === 2, 10000)));
     expect(round2).toHaveLength(2);
+  }, 30000);
+});
+
+describe("the API stopping (SIGTERM) while players are connected", () => {
+  test("leaves them active, not disconnected", async () => {
+    const before = await startApi();
+    const game = await startedGame(before);
+    // A request still on its way keeps the API up after SIGTERM (it waits to answer it), long
+    // enough for anything the shutdown writes to land
+    const request = await requestOnItsWay(before.url);
+    const stopped = before.stop();
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    request.destroy();
+    await stopped;
+
+    const after = await startApi();
+    const state = await client(after.url).get(`/games/${game.gameId}/state`, { token: game.tokens[0] });
+    expect(state.status).toBe(200);
+    expect(state.body.players.map((p) => p.status)).toEqual(["ACTIVE", "ACTIVE"]);
   }, 30000);
 });

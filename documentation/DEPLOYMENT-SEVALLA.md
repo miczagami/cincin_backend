@@ -4,9 +4,10 @@ How the three repos map onto Sevalla, and how to move from the current Vercel + 
 
 | Domain | Repo | Sevalla service | Hosted on today |
 |---|---|---|---|
-| `playcincin.com`, `www.playcincin.com` | `cincin_www` | Static site (no build) | Sevalla (apex switched; see "Where the move stands") |
-| `app.playcincin.com` | `cincin_frontend` | Static site (Vite build) | Vercel (Sevalla site ready, domain not added yet) |
-| `api.playcincin.com` | `cincin_backend` | Application (Dockerfile) | Railway |
+| `playcincin.com`, `www.playcincin.com` | `cincin_www` | Static site (no build) | Sevalla |
+| `app.playcincin.com` | `cincin_frontend` | Static site (Vite build) | Switching: added on Sevalla, waiting for its certificate (see "Where the move stands") |
+| `api.playcincin.com` | `cincin_backend` | Application (Dockerfile) | Sevalla |
+| `admin.playcincin.com` | `cincin_backend` (`admin/`) | Static site (Vite build) | Sevalla, waiting for its certificate ([ADMIN-DASHBOARD.md](ADMIN-DASHBOARD.md)) |
 | — | — | PostgreSQL database | Railway |
 | — | — | Redis (optional) | Railway, if `REDIS_URL` is set there |
 
@@ -14,24 +15,39 @@ DNS stays on Cloudflare. Nothing changes for players until the DNS records are s
 
 **Where configuration lives:** this runbook covers how to host on Sevalla. The [production configuration checklist](https://github.com/miczagami/cincin_frontend/blob/claude/sharp-gauss-5tdzpq/research/production-config-checklist.md) covers what each feature needs in production: every variable, provider dashboard, webhook and non-Sevalla DNS record, and how to check each one. Update that link when the checklist moves out of `research/`. Where the two disagree about hosting on Sevalla (commas in values, `/health`, the Node version, Stripe's test event, step numbers), this runbook is the newer one.
 
-## Where the move stands (3 December 2026)
+## Where the move stands (4 December 2026, 13:00 UTC)
 
-Check against Sevalla before relying on this; update it as steps are done.
+Check against Sevalla before relying on this; update it as steps are done. Sevalla shows which variables exist, not their values.
+
+### Fix first
+
+1. **The marketing site's "Get started" and "Log in" buttons lead to a 404.** `app.playcincin.com` is added to `cincin_frontend` but is still in **Verification**, waiting for its certificate. Meanwhile the wildcard `*.playcincin.com` on `cincin_www` answers that host, so `https://app.playcincin.com/auth/signup` returns the marketing site's 404 (seen in its access log at 12:53 UTC). Fix: in Cloudflare, add the TXT record `_acme-challenge.app` with the value Sevalla shows on the app's **Domains** tab, as DNS only. Once the app's domain is **Active**, load `https://app.playcincin.com/auth/signup` to confirm, then do the step 7 row a checks. To stop the wildcard catching new subdomains again, add `www.playcincin.com` to `cincin_www` explicitly, check that `www` still redirects (step 7, apex/www checks), and replace the wildcard domain with a plain `playcincin.com`.
+2. **Players can sign up but can't verify their email or their age.** The API is live with no `SENDGRID_API_KEY` and no Onfido keys. At 12:47 UTC a real sign-up's verification email failed ("SendGrid not configured") and its age check returned 503 twice ("Onfido API key not configured"). Set the SendGrid and Onfido values (step 2.4 and the checklist), then deploy the API.
+3. **The admin dashboard can't call the API.** `CORS_ORIGIN` on the API is still only `https://app.playcincin.com`. Set it to `https://app.playcincin.com,https://admin.playcincin.com` ([ADMIN-DASHBOARD.md](ADMIN-DASHBOARD.md), step 3) and deploy the API. `admin.playcincin.com` also needs its `_acme-challenge.admin` TXT record, the same way as item 1.
+
+Each API deploy drops live multi-device games (step 9), so make one deploy at a quiet hour, after items 2 and 3 and any other variables are in.
+
+### Services
 
 | Service | Sevalla name | State |
 |---|---|---|
-| Marketing site | `cincin_www` (`cincinwww-mp12w.kinsta.page`) | **Live.** Matches step 4: no build, publish directory `public`, Error file empty, auto-deploy on. `playcincin.com` is added and points to Sevalla (verification and SSL active), and real traffic reaches the site. Until 3 December it published the repo root (blank publish directory), so the live apex answered 404 to everything; now fixed. |
-| App | `cincin_frontend` (`cincinfrontend-fg3fi.kinsta.page`) | **Built, not live.** Matches step 3.2 (Node 22, `npm run build`, `dist`, Error file empty, auto-deploy on). Build variables: only `VITE_API_URL` and `VITE_WS_URL` are set. Before row a, set the checklist's other [Build var] values (`VITE_FIREBASE_*`, `VITE_SENTRY_*`, `SENTRY_AUTH_TOKEN`/`SENTRY_ORG`/`SENTRY_PROJECT`), or the live app ships without push and error monitoring. `app.playcincin.com` isn't added yet. |
-| API | `cincin_backend` (`cincinbackend-kxv3o.sevalla.app`) | **Configured to step 2.6, waiting for secrets.** Sydney, Dockerfile build (`Dockerfile`, context `.`), auto-deploy off, web process s1 × 1 with readiness `/health` (3 s) and liveness `/health/live` (5 s) on 8080, blank start command, and a **Migrate database** job (`npx prisma migrate deploy`, before deployment, 10 min). Runtime variables set: `DATABASE_URL` (from the internal connection), `CORS_ORIGIN`, `APP_URL`, `CLIENT_IP_HEADER`, `SENTRY_ENVIRONMENT=production`, `CRON_ENABLED=false`, `AGE_VERIFY_PROVIDER=onfido`. **Still to set** from the checklist: `JWT_SECRET` (a new value, see "Starting fresh" below; the API won't start without it) and every other secret [App env] value, then deploy and do the step 2.6 checks. A test deployment on 3 December (commit `8e34e03`, then cancelled) built the Dockerfile and ran the migrate job against `cincin-db` ("All migrations have been successfully applied"); the web process stopped on `JWT_SECRET must be set in production`, as expected. Step 2.7 (domain) waits for the cutover window. |
-| Database | `cincin-db` (`cincin-db-u8vuo`) | **Ready.** PostgreSQL 17 in Sydney, size db1 (0.25 CPU, 250 MB RAM, 1 GB storage), database `cincin`, user `cincin`, connected internally to the API. Backup target **Daily dump (Sevalla bucket)** in bucket `cincin-db-backups` (Oceania): daily, kept 7 days; manual backups kept 14 days. Holds the schema only (all migrations applied by the test deployment), no data. Resize it if storage or memory runs short. No Redis: the API only reports Redis on `/health` and uses it for nothing else, so a Redis database would add cost without effect. |
+| Marketing site | `cincin_www` (`cincinwww-mp12w.kinsta.page`) | **Live** on `playcincin.com`, serving 200s. Matches step 4: no build, publish directory `public`, Error file empty, auto-deploy on. The domain was added as a **wildcard** (`playcincin.com` and `*.playcincin.com`): see "Fix first", item 1. Not yet checked: `www.playcincin.com` redirecting to the apex (step 7). |
+| App | `cincin_frontend` (`cincinfrontend-fg3fi.kinsta.page`) | **Built; domain waiting for its certificate** (see "Fix first", item 1). Matches step 3.2 (Node 22, `npm run build`, `dist`, Error file empty, auto-deploy on). Build variables: only `VITE_API_URL` and `VITE_WS_URL`. Without the checklist's other [Build var] values (`VITE_FIREBASE_*`, `VITE_SENTRY_*`, `SENTRY_AUTH_TOKEN`/`SENTRY_ORG`/`SENTRY_PROJECT`), the app ships without push and error monitoring; a rebuild picks them up. Until the domain is Active, Vercel's project is still the way back (step 8). |
+| API | `cincin_backend` (`cincinbackend-kxv3o.sevalla.app`) | **Live** on `api.playcincin.com` (Active, SSL). Latest deploy 4 December 12:43 UTC, commit `8ee8eb5` (includes the admin dashboard); it booted in production on `cincin-db` with "No pending migrations" (14 migrations). Sydney, Dockerfile build, auto-deploy off, web process s1 × 1, readiness `/health` (3 s), liveness `/health/live` (5 s), and the **Migrate database** job before each deploy. Variables set: `DATABASE_URL`, `JWT_SECRET` (write-only), `CORS_ORIGIN`, `APP_URL`, `CLIENT_IP_HEADER`, `SENTRY_ENVIRONMENT`, `CRON_ENABLED=false`, `AGE_VERIFY_PROVIDER=onfido`. The boot banner says `Stripe: mock mode` and `Cron: disabled`. **Not set:** SendGrid, Onfido, Anthropic, Stripe, Firebase and Sentry values (step 2.4, checklist). Not yet done from step 2.6: `printenv` check of the comma lists, and the Sentry boot-log check. |
+| Admin dashboard | `cincin_admin` (`cincinadmin-8mpuo.kinsta.page`) | **Built; domain waiting for its certificate** (see "Fix first", item 3). From this repo's `admin/` folder: `npm ci`, `npm run build`, `dist`, Node 22, auto-deploy on for changes under `admin/**`. Build variable `VITE_API_URL` is set. Setup and staff roles: [ADMIN-DASHBOARD.md](ADMIN-DASHBOARD.md). |
+| Database | `cincin-db` (`cincin-db-u8vuo`) | **In use by the live API.** PostgreSQL 17 in Sydney, size db1 (0.25 CPU, 250 MB RAM, 1 GB storage), database `cincin`, user `cincin`. Backups: target **Daily dump (Sevalla bucket)** in bucket `cincin-db-backups` (Oceania), automatic dumps kept 7 days, manual ones 14 days; the first automatic dump ran 4 December 05:20 UTC. Resize it if storage or memory runs short. No Redis: the API only reports Redis on `/health`, so a Redis database would add cost without effect. |
 
-**Starting fresh, not moving Railway's data.** The owner has decided not to keep Railway's database, so production starts on the empty `cincin-db`. Every existing account, game, club and subscription link is gone. For this move, that means:
-- **Skip** step 0's database items (public URL, version), step 5.1–5.3 (dump, restore, migration diff), step 6 (copy the data) and the data-restore parts of step 8. Step 5's rehearsal app is still worth doing, against the empty database.
-- **`JWT_SECRET` can be a new value** (step 2.4), because no existing login survives anyway. Generate a long random one, for example `openssl rand -base64 48`, and paste it into Sevalla only.
-- **Before switching `api`, cancel live Stripe subscriptions** made on Railway. Their webhooks would name players who no longer exist, and the players would go on being charged with no account to use it on. Tell existing players they need to sign up again.
-- Step 10 still applies: delete the Railway database once the API runs on Sevalla.
+### Still to do
+- **Scheduled jobs:** `CRON_ENABLED=false` is still set, so weekly standings, season reminders, Wrapped and the deleted-account purge don't run. Once the Railway API is stopped (or confirmed stopped), delete `CRON_ENABLED` and deploy, so Sevalla takes over the jobs (step 7, "Finish the cutover"). With Railway's API still running, both would send them.
+- **Stripe:** cancel any live subscriptions made on Railway (see "Starting fresh"), then set the Stripe values and point its webhook at `https://api.playcincin.com/api/subscription/webhook`.
+- **Step 7 checks** for `api`: webhooks once Stripe and Onfido are configured, and the two-network `CLIENT_IP_HEADER` check.
+- **Step 10 cleanup:** Railway (API and database), Vercel (both projects, after checking for `getcincin.com`), leftover verification records, and `cincin_frontend`'s `vercel.json` once the app's domain is Active.
 
-**`playcincin.com` was added as a wildcard domain** (Sevalla shows records for both `playcincin.com` and `*.playcincin.com`). Step 7 row b only needs the apex and `www`. Before adding `app.playcincin.com` (row a) or `api.playcincin.com` (step 2.7), check that Sevalla accepts them on their own services. If it refuses because the wildcard on `cincin_www` covers them, add `www.playcincin.com` to `cincin_www` explicitly, check `www` still redirects (step 7, apex/www checks), and then replace the wildcard domain with a plain `playcincin.com`. In Cloudflare, `app` and `api` have their own records, which take precedence over a `*` record, so DNS isn't the problem.
+**Starting fresh, not moving Railway's data.** The owner has decided not to keep Railway's database, so production started on the empty `cincin-db`. Every earlier account, game, club and subscription link is gone. For this move, that means:
+- **Skip** step 0's database items (public URL, version), step 5.1–5.3 (dump, restore, migration diff), step 6 (copy the data) and the data-restore parts of step 8. Rolling the API back to Railway would also lose everything written on Sevalla since the switch.
+- **`JWT_SECRET` is a new value** (step 2.4), since no earlier login survives anyway.
+- **Cancel live Stripe subscriptions made on Railway**, if there are any. Their webhooks name players who no longer exist, and the players would go on being charged with no account to use it on. Tell earlier players they need to sign up again.
+- Step 10 still applies: delete the Railway database.
 
 ---
 

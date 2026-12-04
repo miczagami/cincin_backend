@@ -172,6 +172,25 @@ describe("a restart in the 3 s after a reveal", () => {
   }, 30000);
 });
 
+describe("a restart between making the next round and opening it", () => {
+  test("opens that round", async () => {
+    const before = await startApi();
+    const game = await startedGame(before);
+    const revealed = nextEvent(game.players[0], "game:round-reveal", (d) => d.roundNumber === 1);
+    await emitAck(game.players[0], "game:guess", { gameId: game.gameId, guessText: "blackberry" });
+    await emitAck(game.players[1], "game:guess", { gameId: game.gameId, guessText: "cedar" });
+    await revealed;
+    await before.stop();
+    // The server made round 2, and stopped before it opened it
+    await prisma.round.create({ data: { gameId: game.gameId, roundNumber: 2 } });
+
+    const after = await startApi();
+    const { players } = await rejoin(after, game);
+
+    await nextEvent(players[0], "game:round-start", (d) => d.roundNumber === 2, 10000);
+  }, 30000);
+});
+
 describe("the API stopping (SIGTERM) while players are connected", () => {
   test("leaves them active, not disconnected", async () => {
     const before = await startApi();

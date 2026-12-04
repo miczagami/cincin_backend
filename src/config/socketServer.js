@@ -307,28 +307,34 @@ async function startNewRound(gameId, revealedRound) {
     return;
   }
 
-  const { count } = await prisma.round.createMany({
+  // Made here, or already (by another server, or by a server that stopped before opening it)
+  await prisma.round.createMany({
     data: [{ gameId, roundNumber: newRoundNumber }],
     skipDuplicates: true,
   });
-  if (!count) return; // another server has started it
 
   await beginRound(gameId, newRoundNumber);
 }
 
 /**
  * Open an existing round: reset submissions, broadcast round-start, and arm the round timer.
+ * A round is opened once, by the call that moves the game on to it (from the round before, or,
+ * for round 1, from a game started with no round open yet), however many servers try at once.
  */
 async function beginRound(gameId, roundNumber) {
-  const game = await prisma.game.update({
-    where: { id: gameId },
+  const { count } = await prisma.game.updateMany({
+    where: {
+      id: gameId,
+      OR: [{ currentRound: roundNumber - 1 }, { currentRound: roundNumber, roundStartedAt: null }],
+    },
     data: {
       currentRound: roundNumber,
       roundStartedAt: new Date(),
       roundSubmissions: 0,
     },
-    include: { players: true },
   });
+  if (!count) return; // another server has opened it
+  const game = await prisma.game.findUnique({ where: { id: gameId }, include: { players: true } });
 
   const round = await prisma.round.findFirst({ where: { gameId, roundNumber } });
 
@@ -384,13 +390,14 @@ async function resumeLiveGames() {
   const games = await prisma.game.findMany({
     where: { status: "IN_PROGRESS", multiplayerType: { not: "PASS_THE_PHONE" } },
     include: {
-      rounds: { orderBy: { roundNumber: "desc" }, take: 1 },
+      // The current round, and one made after it but not opened (its server stopped in between)
+      rounds: { orderBy: { roundNumber: "desc" }, take: 2 },
       players: { where: { status: "DISCONNECTED" }, include: { user: { select: { displayName: true } } } },
     },
   });
   const now = Date.now();
   for (const game of games) {
-    const [round] = game.rounds;
+    const round = game.rounds.find((r) => r.roundNumber === game.currentRound);
     if (round?.endedAt) {
       armNextRound(game.id, round.roundNumber, round.endedAt);
     } else if (round && game.roundStartedAt) {

@@ -742,10 +742,12 @@ async function announceEnded(gameId, reason, { userId, unread = false, cancelled
  */
 async function handleDisconnect(socket, reason) {
   if (closing) return;
-  // Find all games this user is currently in
+  // Find all games this user is currently in, on this socket: a player who has joined again on
+  // another (a reload, or another server after a restart) is still there
   const activeGames = await prisma.gamePlayer.findMany({
     where: {
       userId: socket.userId,
+      socketId: socket.id,
       status: "ACTIVE",
       game: { status: "IN_PROGRESS" },
     },

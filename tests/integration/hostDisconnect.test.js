@@ -140,6 +140,25 @@ describe("a player who comes back within their window", () => {
     expect((await api.get(`/games/${gameId}/state`, { token: hostToken })).body.game.status).toBe("IN_PROGRESS");
   });
 
+  test("a host who reloads (a new socket joins, then the old one drops) is still in the game", async () => {
+    const { gameId, hostToken, hostSocket, friendSocket } = await startSocketGame();
+    sockets.push(friendSocket);
+    const toldGone = record(friendSocket, "game:host-disconnected");
+    const ended = record(friendSocket, "game:ended");
+    const reloaded = await connectSocket(server.url, hostToken);
+    sockets.push(reloaded);
+    await emitAck(reloaded, "game:join", { gameId });
+    hostSocket.close();
+
+    await new Promise((resolve) => setTimeout(resolve, 600)); // twice the window
+
+    expect(toldGone).toEqual([]);
+    expect(ended).toEqual([]);
+    const state = await api.get(`/games/${gameId}/state`, { token: hostToken });
+    expect(state.body.game.status).toBe("IN_PROGRESS");
+    expect(state.body.players.map((p) => p.status)).toEqual(["ACTIVE", "ACTIVE"]);
+  });
+
   test("who then leaves again gets a whole window from when they left again", async () => {
     const { gameId, friendToken, hostSocket, friendSocket } = await startSocketGame();
     sockets.push(hostSocket);

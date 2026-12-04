@@ -92,7 +92,7 @@ const ORDERED = [["gameMinTimerSecs", "gameMaxTimerSecs"]];
 // Settings the player app reads (GET /api/app-config, no sign-in): never anything only staff should see
 const PUBLIC_KEYS = [
   "freeMonthlyScans", "freeMaxCellarClubs", "freeRoundTimerSecs",
-  "gameMaxRounds", "gameMinTimerSecs", "gameMaxTimerSecs", "sponsoredBonusPoints",
+  "gameMaxRounds", "gameMinTimerSecs", "gameMaxTimerSecs", "lobbyTimeoutMinutes", "sponsoredBonusPoints",
   "maintenanceMode", "maintenanceMessage",
 ];
 

@@ -12,6 +12,10 @@ const { startApiProcess } = require("./apiProcess");
 
 const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz"; // tasting notes include blackberry, cedar, vanilla
 
+// Each server reads the live games again every RESCAN_MS, so it also runs deadlines another
+// server set after it started (owner decision on #37)
+const RESCAN_MS = 10000;
+
 const running = [];
 const sockets = [];
 afterEach(async () => {
@@ -58,17 +62,29 @@ async function roundDeadlineIn(gameId, ms) {
 }
 
 /**
- * Move the reconnect deadline of a disconnected player, `userId`, to `ms` from now: they
- * disconnected 2 minutes before it. Resolves to the deadline.
+ * Move the reconnect deadline of a player, `userId`, who left (they disconnected, or their socket
+ * closed as the API stopped) to `ms` from now: they left 2 minutes before it. Resolves to the
+ * deadline.
  */
 async function reconnectDeadlineIn(gameId, userId, ms) {
   const deadline = Date.now() + ms;
   const { count } = await prisma.gamePlayer.updateMany({
-    where: { gameId, userId, status: "DISCONNECTED" },
+    where: { gameId, userId, disconnectedAt: { not: null } },
     data: { disconnectedAt: new Date(deadline - 2 * 60 * 1000) },
   });
   expect(count).toBe(1);
   return deadline;
+}
+
+/**
+ * Move the time any player of the game left (if any did) to 2 minutes less 1 s ago, so their
+ * reconnect window ends in 1 s.
+ */
+function leftLongAgo(gameId) {
+  return prisma.gamePlayer.updateMany({
+    where: { gameId, disconnectedAt: { not: null } },
+    data: { disconnectedAt: new Date(Date.now() + 1000 - 2 * 60 * 1000) },
+  });
 }
 
 /** Every player opens the game again on `api`, on a new socket. Resolves to their sockets and acks. */
@@ -387,7 +403,11 @@ describe("a deadline whose writes fail after a restart", () => {
     await new Promise((resolve) => setTimeout(resolve, 500));
 
     expect((await fetch(`${after.url}/health/live`)).status).toBe(200);
-  }, 30000);
+    // Once the database writes again, the round is revealed at the next read of the live games
+    await clearWriteFault();
+    const { players } = await rejoin(after, game);
+    await nextEvent(players[0], "game:round-start", (d) => d.roundNumber === 2, RESCAN_MS + 8000);
+  }, 40000);
 });
 
 describe("a restart during a pass-the-phone game", () => {
@@ -415,5 +435,147 @@ describe("a restart during a pass-the-phone game", () => {
     const state = await client(after.url).get(`/games/${gameId}/state`, { token: hostToken });
     expect(state.body.game.status).toBe("IN_PROGRESS");
     expect(state.body.players.map((p) => p.status).sort()).toEqual(["ACTIVE", "DISCONNECTED"]);
+  }, 30000);
+});
+
+describe("while the old and new servers overlap", () => {
+  test("a round the old server opened after the new one started reveals at its deadline", async () => {
+    const old = await startApi();
+    const game = await startedGame(old);
+    const next = await startApi();
+    // On the old server, the round is revealed, and round 2 opens there
+    const round2 = nextEvent(game.players[0], "game:round-start", (d) => d.roundNumber === 2, 10000);
+    await emitAck(game.players[0], "game:guess", { gameId: game.gameId, guessText: "blackberry" });
+    await emitAck(game.players[1], "game:guess", { gameId: game.gameId, guessText: "cedar" });
+    await round2;
+    await old.stop();
+    const deadline = await roundDeadlineIn(game.gameId, 2000);
+
+    const { players } = await rejoin(next, game);
+
+    const { at } = await timedEvent(players[0], "game:round-reveal", (d) => d.roundNumber === 2, RESCAN_MS + 8000);
+    expect(at).toBeGreaterThanOrEqual(deadline - 25);
+    expect(at).toBeLessThan(deadline + RESCAN_MS + 1500);
+  }, 60000);
+
+  test("a player who drops from the old server is frozen once their window has passed", async () => {
+    const old = await startApi();
+    const game = await startedGame(old);
+    const next = await startApi();
+    const [hostSocket, friendSocket] = game.players;
+    const told = nextEvent(hostSocket, "game:player-disconnected");
+    friendSocket.close();
+    const { userId: friendId } = await told;
+    await old.stop();
+    const deadline = await reconnectDeadlineIn(game.gameId, friendId, 2000);
+
+    const host = await connect(next.url, game.tokens[0]);
+    await emitAck(host, "game:join", { gameId: game.gameId });
+
+    const { data, at } = await timedEvent(host, "game:player-frozen", () => true, RESCAN_MS + 8000);
+    expect(data.userId).toBe(friendId);
+    expect(at).toBeLessThan(deadline + RESCAN_MS + 1500);
+  }, 60000);
+});
+
+describe("a player who has moved to the new server before the old one stops", () => {
+  test("plays on", async () => {
+    const old = await startApi();
+    const game = await startedGame(old);
+    const next = await startApi();
+    const { players } = await rejoin(next, game);
+    const frozen = record(players[0], "game:player-frozen");
+    await old.stop();
+    // Were the stop to count them as leaving, their 2 minutes would be up in 1 s
+    await leftLongAgo(game.gameId);
+
+    await new Promise((resolve) => setTimeout(resolve, RESCAN_MS + 2000));
+
+    expect(frozen).toEqual([]);
+    const state = await client(next.url).get(`/games/${game.gameId}/state`, { token: game.tokens[0] });
+    expect(state.body.players.map((p) => p.status)).toEqual(["ACTIVE", "ACTIVE"]);
+  }, 40000);
+});
+
+describe("a lobby whose server stopped", () => {
+  test("is started with its players in play", async () => {
+    const before = await startApi();
+    const rest = client(before.url);
+    const host = await createUser({ name: "Lobby Host" });
+    const friend = await createUser({ name: "Lobby Friend" });
+    const tokens = [await rest.login(host.email), await rest.login(friend.email)];
+    const created = await rest.post("/games", { bottleId: BOTTLE_ID, multiplayerType: "MULTI_DEVICE" }, { token: tokens[0] });
+    const gameId = created.body.id;
+    expect((await rest.post("/games/join", { gameCode: created.body.gameCode }, { token: tokens[1] })).status).toBe(200);
+    for (const token of tokens) await emitAck(await connect(before.url, token), "game:join", { gameId });
+    await before.stop();
+    await leftLongAgo(gameId);
+
+    const after = await startApi();
+    const hostSocket = await connect(after.url, tokens[0]);
+    await emitAck(hostSocket, "game:join", { gameId });
+    const frozen = record(hostSocket, "game:player-frozen");
+    await emitAck(hostSocket, "game:start", { gameId });
+    await new Promise((resolve) => setTimeout(resolve, RESCAN_MS + 2000));
+
+    expect(frozen).toEqual([]);
+  }, 40000);
+});
+
+// A player connected when the API stops has 2 minutes from then to rejoin the server that takes
+// over, as if they had disconnected (owner decision on #37)
+describe("players who don't come back after the API stops", () => {
+  /** A game on a server that has stopped since, and its players' user IDs: [host, friend]. */
+  async function gameOnStoppedServer() {
+    const before = await startApi();
+    const game = await startedGame(before);
+    await before.stop();
+    const { hostId, players } = await prisma.game.findUnique({ where: { id: game.gameId }, include: { players: true } });
+    return { ...game, hostId, friendId: players.find((p) => p.userId !== hostId).userId };
+  }
+
+  test("a player is frozen 2 minutes after the API stopped", async () => {
+    const game = await gameOnStoppedServer();
+    const deadline = await reconnectDeadlineIn(game.gameId, game.friendId, 3000);
+
+    const after = await startApi();
+    const host = await connect(after.url, game.tokens[0]);
+    await emitAck(host, "game:join", { gameId: game.gameId });
+
+    const { data, at } = await timedEvent(host, "game:player-frozen", () => true, 10000);
+    expect(data.userId).toBe(game.friendId);
+    expect(at).toBeGreaterThanOrEqual(deadline - 25);
+    expect(at).toBeLessThan(deadline + 1500);
+  }, 30000);
+
+  test("a host ends the game (HOST_DISCONNECTED) 2 minutes after the API stopped", async () => {
+    const game = await gameOnStoppedServer();
+    await reconnectDeadlineIn(game.gameId, game.hostId, 3000);
+
+    const after = await startApi();
+    const friend = await connect(after.url, game.tokens[1]);
+    const ended = nextEvent(friend, "game:ended", () => true, 10000);
+    await emitAck(friend, "game:join", { gameId: game.gameId });
+
+    expect(await ended).toMatchObject({ gameId: game.gameId, reason: "HOST_DISCONNECTED", status: "COMPLETED" });
+  }, 30000);
+
+  test("players who rejoin in time play on", async () => {
+    const game = await gameOnStoppedServer();
+    const deadline = Math.max(
+      await reconnectDeadlineIn(game.gameId, game.hostId, 3000),
+      await reconnectDeadlineIn(game.gameId, game.friendId, 3000),
+    );
+
+    const after = await startApi();
+    const { players } = await rejoin(after, game);
+    const frozen = record(players[0], "game:player-frozen");
+    const ended = record(players[1], "game:ended");
+    await new Promise((resolve) => setTimeout(resolve, deadline + 1500 - Date.now()));
+
+    expect(frozen).toEqual([]);
+    expect(ended).toEqual([]);
+    const state = await client(after.url).get(`/games/${game.gameId}/state`, { token: game.tokens[0] });
+    expect(state.body.players.map((p) => p.status)).toEqual(["ACTIVE", "ACTIVE"]);
   }, 30000);
 });

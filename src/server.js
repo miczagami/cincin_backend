@@ -9,9 +9,9 @@ require("dotenv").config();
 const http = require("http");
 const app = require("./app");
 const config = require("./config");
-const { initSocketServer, resumeLiveGames, closeSocketServer } = require("./config/socketServer");
+const { initSocketServer, startLiveGames, closeSocketServer } = require("./config/socketServer");
 const { initCronJobs } = require("./jobs/cronScheduler");
-const { warnIfMonitoringNotStarted, flushReports, reportError } = require("./monitoring");
+const { warnIfMonitoringNotStarted, flushReports } = require("./monitoring");
 const { startSettings, stopSettings } = require("./services/settingsService");
 
 warnIfMonitoringNotStarted();
@@ -47,14 +47,9 @@ settingsLoaded.then(() => httpServer.listen(PORT, () => {
   ╚═══════════════════════════════════════════╝
   `);
 
-  // Multi-device games a restart left running: their timers start again here (#37)
-  resumeLiveGames().then(
-    (count) => count && console.log(`[WS] Resumed ${count} live game(s)`),
-    (err) => {
-      console.error(`[WS] live games not resumed: ${err.message}`);
-      reportError(err, { tags: { live_games: "resume" } });
-    },
-  );
+  // Multi-device games a restart left running, or another server runs: their deadlines run here
+  // too (#37)
+  startLiveGames();
 
   // Phase 4: Start cron scheduler
   if (config.cron.enabled) {
@@ -63,11 +58,12 @@ settingsLoaded.then(() => httpServer.listen(PORT, () => {
 }));
 
 // Graceful shutdown
-process.on("SIGTERM", () => {
+process.on("SIGTERM", async () => {
   console.log("[Server] SIGTERM received. Shutting down...");
   stopSettings();
-  // Players connected now are not leaving: they rejoin the server that takes over (#37)
-  closeSocketServer(() => {
+  // Players connected now are not leaving: they rejoin the server that takes over, and have the
+  // reconnect window to do so (#37)
+  await closeSocketServer(() => {
     console.log("[Server] Socket.io closed");
   });
   httpServer.close(async () => {

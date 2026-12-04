@@ -46,6 +46,10 @@ model User {
   trialStartedAt    DateTime?
   trialEndsAt       DateTime?
   trialEligible     Boolean         @default(true) // false after first trial
+  // Pro given by staff without payment (the admin dashboard's comp), until this time. Kept apart
+  // from the Stripe fields, which webhooks own: a Stripe update or cancellation leaves a live comp
+  // its Pro, and the hourly expire-comped-pro job ends it when it runs out.
+  compProUntil      DateTime?
 
   // Scan limits (free tier)
   monthlyScansUsed  Int       @default(0)
@@ -80,6 +84,10 @@ model User {
   // (stripeCustomerId, ageVerifyRef), so the next run retries that step (#39).
   purgedAt          DateTime?
 
+  // Staff access to the admin dashboard (/api/admin). Null for players; granted and taken away
+  // only with scripts/set-staff-role.js.
+  staffRole         StaffRole?
+
   // Relations
   hostedGames           Game[]              @relation("GameHost")
   gamePlayers           GamePlayer[]
@@ -96,6 +104,7 @@ model User {
   engagementSummaries   EngagementSummary[] // Phase 4: monthly/quarterly summaries
   affiliateClicks       AffiliateClick[]    // Phase 4: click tracking
   consentRecords        ConsentRecord[]     // proof of each consent given or declined
+  staffActions          StaffAction[]       @relation("StaffActionActor") // what they did as staff
 
   @@index([email])
   @@index([subscriptionTier])
@@ -182,6 +191,13 @@ enum AuthProvider {
 enum SubscriptionTier {
   FREE
   PRO
+}
+
+// What staff may do in the admin dashboard. SUPPORT: look players and clubs up, and the account and
+// club fixes. ADMIN: also comped Pro, app settings and announcements, and the full audit log.
+enum StaffRole {
+  SUPPORT
+  ADMIN
 }
 
 // ═══════════════════════════════════════════
@@ -870,4 +886,53 @@ model EngagementSummary {
   @@unique([userId, type, periodStart])
   @@index([userId])
   @@map("engagement_summaries")
+}
+
+// ═══════════════════════════════════════════
+//  DOMAIN 9 — ADMIN DASHBOARD
+// ═══════════════════════════════════════════
+
+// A setting staff change at runtime, without a deploy (settingsService holds what each may be).
+// A key with no row uses its default from src/config.
+model AppSetting {
+  key         String   @id
+  value       Json
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+
+  @@map("app_settings")
+}
+
+// Every change staff make through the admin dashboard: who, what, to which record, and when.
+// Append-only. The actor is kept as an ID and an email copy, so an entry still says who acted
+// after their account is erased.
+model StaffAction {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actorEmail String
+  action     String   // e.g. "user.restore", "setting.update"
+  targetType String?  // "user", "club", "setting", "announcement"
+  targetId   String?
+  details    Json?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation("StaffActionActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([targetType, targetId, createdAt])
+  @@index([createdAt])
+  @@map("staff_actions")
+}
+
+// An in-app announcement staff sent to players (one notification each, in their notification list)
+model Announcement {
+  id             String   @id @default(cuid())
+  title          String
+  body           String
+  audience       String   // "all", "free", "pro"
+  recipientCount Int
+  sentById       String?
+  createdAt      DateTime @default(now())
+
+  @@index([createdAt])
+  @@map("announcements")
 }

@@ -41,6 +41,7 @@ const SCHEDULE = [
   { name: "season-reminders", expression: "0 10 * * *" },
   { name: "expire-idle-games", expression: "30 * * * *" },
   { name: "purge-deleted-accounts", expression: "0 3 * * *" },
+  { name: "expire-comped-pro", expression: "15 * * * *" },
 ];
 
 let cron;

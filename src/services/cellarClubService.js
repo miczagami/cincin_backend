@@ -20,6 +20,7 @@
 
 const prisma = require("../config/database");
 const { generateCode } = require("../utils/helpers");
+const { getSetting } = require("./settingsService");
 const { appLink } = require("./appLinks");
 const { withAppPath } = require("./notificationLinks");
 
@@ -235,14 +236,15 @@ async function joinClub(userId, inviteCode) {
     throw Object.assign(new Error("Email verification required to join a Cellar Club"), { statusCode: 403 });
   }
 
-  // Free tier: max 1 club
+  // Free tier: a limited number of clubs (1 unless staff change it)
   if (user.subscriptionTier === "FREE") {
+    const maxClubs = getSetting("freeMaxCellarClubs");
     const existingMemberships = await prisma.cellarMember.count({
       where: { userId, leftAt: null },
     });
-    if (existingMemberships >= 1) {
+    if (existingMemberships >= maxClubs) {
       throw Object.assign(
-        new Error("Free users can belong to 1 Cellar Club. Upgrade to Pro for unlimited."),
+        new Error(`Free users can belong to ${maxClubs} Cellar Club${maxClubs === 1 ? "" : "s"}. Upgrade to Pro for unlimited.`),
         { statusCode: 403 }
       );
     }
@@ -1250,6 +1252,7 @@ module.exports = {
   listUserClubs,
   updateClub,
   archiveClub,
+  archiveWith, // the admin dashboard archives a club as its admin would
   // Membership
   joinClub,
   leaveClub,

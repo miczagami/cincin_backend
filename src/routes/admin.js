@@ -1,0 +1,101 @@
+/**
+ * The admin dashboard's API (documentation/ADMIN-DASHBOARD.md). Staff only: requireStaff checks
+ * the signed-in account's staffRole on every request. SUPPORT staff look players and clubs up and
+ * make the account and club fixes; ADMIN staff also comp Pro, change settings, send announcements
+ * and read the whole audit log. Every change is recorded in the audit log (adminService).
+ */
+const express = require("express");
+const { body, param, query, validationResult } = require("express-validator");
+const router = express.Router();
+const { requireStaff } = require("../middleware/staff");
+const adminService = require("../services/adminService");
+const settingsService = require("../services/settingsService");
+
+const support = requireStaff("SUPPORT");
+const admin = requireStaff("ADMIN");
+
+function validate(req, res, next) {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({
+      error: "Validation failed",
+      details: errors.array().map((e) => ({ field: e.path, message: e.msg })),
+    });
+  }
+  next();
+}
+
+// Wrap an async handler: its result is the JSON reply, its error goes to the error handler
+const handle = (fn) => async (req, res, next) => {
+  try {
+    res.json(await fn(req));
+  } catch (err) {
+    next(err);
+  }
+};
+
+const id = (name) => param(name).isString().isLength({ min: 1, max: 64 });
+// A reason is required for the changes a player didn't make themselves (who asked, the ticket)
+const reason = body("reason").isString().trim().isLength({ min: 3, max: 500 }).withMessage("Give a reason (3–500 characters): who asked, or the ticket");
+
+// ─── Who's signed in ───
+router.get("/me", support, (req, res) => res.json({ staff: req.staff }));
+router.get("/overview", support, handle(() => adminService.overview()));
+
+// ─── Players ───
+router.get("/users", support, [query("q").optional().isString().isLength({ max: 200 })], validate,
+  handle((req) => adminService.searchUsers(req.query.q).then((users) => ({ users }))));
+router.get("/users/:id", support, [id("id")], validate, handle((req) => adminService.getUserDetail(req.params.id)));
+router.post("/users/:id/restore", support, [id("id")], validate,
+  handle((req) => adminService.restoreUser(req.staff, req.params.id)));
+router.post("/users/:id/sign-out", support, [id("id")], validate,
+  handle((req) => adminService.signOutEverywhere(req.staff, req.params.id)));
+router.post("/users/:id/resend-verification", support, [id("id")], validate,
+  handle((req) => adminService.resendVerification(req.staff, req.params.id)));
+router.post("/users/:id/verify-email", support, [id("id"), reason], validate,
+  handle((req) => adminService.markEmailVerified(req.staff, req.params.id, req.body.reason)));
+router.post("/users/:id/reset-scans", support, [id("id")], validate,
+  handle((req) => adminService.resetScans(req.staff, req.params.id)));
+router.post("/users/:id/comp-pro", admin,
+  [id("id"), body("days").isInt({ min: 1, max: 366 }).withMessage("Days must be 1–366").toInt(), reason], validate,
+  handle((req) => adminService.compPro(req.staff, req.params.id, req.body.days, req.body.reason)));
+router.post("/users/:id/end-comp-pro", admin, [id("id"), reason], validate,
+  handle((req) => adminService.endCompPro(req.staff, req.params.id, req.body.reason)));
+
+// ─── Cellar Clubs ───
+router.get("/clubs", support, [query("q").optional().isString().isLength({ max: 200 })], validate,
+  handle((req) => adminService.searchClubs(req.query.q).then((clubs) => ({ clubs }))));
+router.get("/clubs/:id", support, [id("id")], validate, handle((req) => adminService.getClubDetail(req.params.id)));
+router.post("/clubs/:id/hand-over", support, [id("id"), body("userId").isString().isLength({ min: 1, max: 64 }), reason], validate,
+  handle((req) => adminService.handOverClub(req.staff, req.params.id, req.body.userId, req.body.reason)));
+router.post("/clubs/:id/archive", support, [id("id"), reason], validate,
+  handle((req) => adminService.archiveClub(req.staff, req.params.id, req.body.reason)));
+router.post("/clubs/:id/unarchive", support, [id("id"), reason], validate,
+  handle((req) => adminService.unarchiveClub(req.staff, req.params.id, req.body.reason)));
+
+// ─── Settings and config ───
+router.get("/settings", support, (req, res) => res.json({ settings: settingsService.listSettings() }));
+router.put("/settings/:key", admin, [param("key").isString(), body("value").exists().withMessage("Value required")], validate,
+  handle((req) => adminService.updateSetting(req.staff, req.params.key, req.body.value)));
+router.delete("/settings/:key", admin, [param("key").isString()], validate,
+  handle((req) => adminService.resetSetting(req.staff, req.params.key)));
+router.get("/config", support, (req, res) => res.json(adminService.configOverview()));
+
+// ─── Announcements ───
+router.get("/announcements", admin, handle(() => adminService.listAnnouncements().then((announcements) => ({ announcements }))));
+router.get("/announcements/audience", admin, [query("audience").isIn(["all", "free", "pro"])], validate,
+  handle((req) => adminService.countAudience(req.query.audience).then((count) => ({ count }))));
+router.post("/announcements", admin, [
+  body("audience").isIn(["all", "free", "pro"]).withMessage("Audience must be all, free or pro"),
+  body("title").isString().trim().isLength({ min: 1, max: 80 }).withMessage("Title must be 1–80 characters"),
+  body("body").isString().trim().isLength({ min: 1, max: 500 }).withMessage("Message must be 1–500 characters"),
+], validate, handle((req) => adminService.sendAnnouncement(req.staff, req.body)));
+
+// ─── Audit log ───
+router.get("/audit-log", admin, [
+  query("targetType").optional().isString(), query("targetId").optional().isString(),
+  query("actorId").optional().isString(), query("action").optional().isString(),
+  query("before").optional().isString(), query("limit").optional().isInt({ min: 1, max: 200 }),
+], validate, handle((req) => adminService.listStaffActions(req.query)));
+
+module.exports = router;

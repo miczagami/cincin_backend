@@ -364,9 +364,12 @@ async function deleteAccount(userId) {
 
   // Closed now; the purge job (accountPurgeService) erases its personal data after the grace period
   const deletedAt = new Date();
+  // Comped Pro ends with the account, as a paid subscription does: a restore doesn't bring it back.
+  // With no subscription left beside it (canceled above), the account is no longer Pro.
+  const { subscriptionId } = await prisma.user.findUnique({ where: { id: userId }, select: { subscriptionId: true } });
   await prisma.user.update({
     where: { id: userId },
-    data: { deletedAt },
+    data: { deletedAt, compProUntil: null, ...(subscriptionId ? {} : { subscriptionTier: "FREE" }) },
   });
 
   // Immediately delete sessions

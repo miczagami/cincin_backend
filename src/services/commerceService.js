@@ -1,6 +1,7 @@
 const prisma = require("../config/database");
 const config = require("../config");
 const { AppError } = require("../utils/helpers");
+const { getSetting } = require("./settingsService");
 
 // ═══════════════════════════════════════════════════════════════
 //  COMMERCE & AFFILIATE SERVICE — Phase 4
@@ -271,7 +272,7 @@ async function getSponsoredContent(userId, user, limit = 5) {
     imageUrl: item.imageUrl || item.bottle?.imageUrl,
     bottle: item.bottle,
     badgeText: item.badgeText,
-    bonusPoints: earned.has(item.bottleId) ? 0 : config.game.sponsoredBonusPoints,
+    bonusPoints: earned.has(item.bottleId) ? 0 : getSetting("sponsoredBonusPoints"),
     brandName: item.brandName,
   }));
 }
@@ -306,7 +307,7 @@ async function recordSponsoredBonuses(tx, gameId) {
   });
   if (!tasting) return [];
 
-  const points = config.game.sponsoredBonusPoints;
+  const points = getSetting("sponsoredBonusPoints");
   // In user order, so two games ending at once with the same players take their locks in one order
   const players = await tx.gamePlayer.findMany({
     where: { gameId: game.id },

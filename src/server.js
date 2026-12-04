@@ -12,6 +12,7 @@ const config = require("./config");
 const { initSocketServer } = require("./config/socketServer");
 const { initCronJobs } = require("./jobs/cronScheduler");
 const { warnIfMonitoringNotStarted, flushReports } = require("./monitoring");
+const { startSettings, stopSettings } = require("./services/settingsService");
 
 warnIfMonitoringNotStarted();
 
@@ -26,7 +27,16 @@ const io = initSocketServer(httpServer);
 // Store io instance on app for access from routes if needed
 app.set("io", io);
 
-httpServer.listen(PORT, () => {
+// Settings staff changed in the admin dashboard: loaded before the API serves, then kept fresh.
+// A failed or slow load never stops the API starting: after SETTINGS_WAIT_MS it serves with the
+// defaults, and takes the stored settings up once they load (startSettings).
+const SETTINGS_WAIT_MS = 5000;
+const settingsLoaded = Promise.race([
+  startSettings(),
+  new Promise((resolve) => setTimeout(resolve, SETTINGS_WAIT_MS).unref()),
+]);
+
+settingsLoaded.then(() => httpServer.listen(PORT, () => {
   console.log(`
   ╔═══════════════════════════════════════════╗
   ║  CinCin API — Phase 4                    ║
@@ -41,11 +51,12 @@ httpServer.listen(PORT, () => {
   if (config.cron.enabled) {
     initCronJobs();
   }
-});
+}));
 
 // Graceful shutdown
 process.on("SIGTERM", () => {
   console.log("[Server] SIGTERM received. Shutting down...");
+  stopSettings();
   io.close(() => {
     console.log("[Server] Socket.io closed");
   });

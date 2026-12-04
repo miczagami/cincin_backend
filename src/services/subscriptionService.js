@@ -51,16 +51,20 @@ async function getSubscriptionStatus(userId) {
       trialEndsAt: true,
       trialEligible: true,
       emailVerified: true,
+      compProUntil: true,
     },
   });
 
   if (!user) throw new AppError("User not found", 404);
 
+  // Pro staff gave without payment, with no paid subscription beside it: "comped", until it runs out
+  const comped = hasLiveComp(user) && !hasLiveStripeSubscription(user);
+
   return {
     tier: user.subscriptionTier,
-    status: user.subscriptionStatus || "none",
-    plan: user.subscriptionPlan,
-    currentPeriodEnd: user.subscriptionCurrentPeriodEnd,
+    status: comped ? "comped" : user.subscriptionStatus || "none",
+    plan: comped ? null : user.subscriptionPlan,
+    currentPeriodEnd: comped ? user.compProUntil : user.subscriptionCurrentPeriodEnd,
     trialUsed: user.trialUsed,
     trialEligible: user.trialEligible,
     trialEndsAt: user.trialEndsAt,
@@ -392,7 +396,8 @@ async function handleSubscriptionUpdated(subscription) {
   await prisma.user.update({
     where: { id: user.id },
     data: {
-      subscriptionTier: ["active", "trialing"].includes(status) ? "PRO" : "FREE",
+      // Comped Pro (from staff) outlasts a paid subscription that lapses
+      subscriptionTier: ["active", "trialing"].includes(status) || hasLiveComp(user) ? "PRO" : "FREE",
       subscriptionStatus: status,
       subscriptionCurrentPeriodEnd: new Date(subscription.current_period_end * 1000),
     },
@@ -405,14 +410,18 @@ async function handleSubscriptionDeleted(subscription) {
   });
   if (!user) return;
 
+  // Comped Pro (from staff) outlasts the paid subscription: the player stays Pro, and in their
+  // clubs, until the comp runs out (expireCompedPro)
+  const comped = hasLiveComp(user);
   await prisma.user.update({
     where: { id: user.id },
     data: {
-      subscriptionTier: "FREE",
+      subscriptionTier: comped ? "PRO" : "FREE",
       subscriptionStatus: "canceled",
       subscriptionId: null,
     },
   });
+  if (comped) return;
 
   // A deleted account's subscription ends because the player deleted it (#38), not as a downgrade:
   // the player left their clubs on deleting it, and is owed no notice
@@ -470,20 +479,22 @@ async function activateSubscription(userId, subscription) {
 }
 
 /**
- * When downgrading from Pro to Free, reduce club memberships to 1.
- * User is notified and must choose which club to keep (handled client-side).
- * For now, we keep the oldest membership and leave the rest.
+ * When downgrading from Pro to Free, reduce club memberships to the Free limit (1 unless staff
+ * change it). User is notified and must choose which club to keep (handled client-side).
+ * For now, we keep the oldest memberships and leave the rest.
  */
 async function handleDowngradeClubMemberships(userId) {
+  const { getSetting } = require("./settingsService");
+  const maxClubs = getSetting("freeMaxCellarClubs");
   const memberships = await prisma.cellarMember.findMany({
     where: { userId, leftAt: null },
     orderBy: { joinedAt: "asc" },
   });
 
-  if (memberships.length <= 1) return;
+  if (memberships.length <= maxClubs) return;
 
-  // Keep the first (oldest) membership, mark others as left
-  const toLeave = memberships.slice(1);
+  // Keep the oldest memberships, mark others as left
+  const toLeave = memberships.slice(maxClubs);
   for (const m of toLeave) {
     await prisma.cellarMember.update({
       where: { id: m.id },
@@ -496,9 +507,95 @@ async function handleDowngradeClubMemberships(userId) {
   await notificationService.createNotification(userId, {
     type: "club_membership_reduced",
     title: "Club memberships updated",
-    body: `Your free account is limited to 1 Cellar Club. You've been removed from ${toLeave.length} club(s). Upgrade to Pro for unlimited clubs.`,
+    body: `Your free account is limited to ${maxClubs} Cellar Club${maxClubs === 1 ? "" : "s"}. You've been removed from ${toLeave.length} club(s). Upgrade to Pro for unlimited clubs.`,
     data: { clubsRemoved: toLeave.length },
   });
+}
+
+// ═══════════════════════════════════════════
+//  COMPED PRO (admin dashboard)
+// ═══════════════════════════════════════════
+
+const LIVE_STRIPE_STATUSES = ["active", "trialing", "canceling"];
+
+/** Whether staff's comped Pro is still running for `user` (its compProUntil). */
+function hasLiveComp(user, now = new Date()) {
+  return Boolean(user.compProUntil && user.compProUntil > now);
+}
+
+/** Whether `user` has a paid subscription that keeps them Pro (subscriptionId, subscriptionStatus). */
+function hasLiveStripeSubscription(user) {
+  return Boolean(user.subscriptionId && LIVE_STRIPE_STATUSES.includes(user.subscriptionStatus));
+}
+
+/**
+ * Give `userId` Pro without payment for `days` more days: from when their comp runs out, if one is
+ * running, else from now. Refused (409) for a player with a paid subscription, whom Stripe credits
+ * instead, and for a deleted account. Resolves to the new end, { compProUntil }.
+ */
+async function compPro(userId, days) {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { compProUntil: true, subscriptionId: true, subscriptionStatus: true, deletedAt: true },
+  });
+  if (!user) throw new AppError("User not found", 404);
+  if (user.deletedAt) throw new AppError("This account is deleted. Restore it first.", 409);
+  if (hasLiveStripeSubscription(user)) {
+    throw new AppError("This player has a paid subscription. Give them credit in Stripe instead.", 409);
+  }
+
+  const now = new Date();
+  const from = hasLiveComp(user, now) ? user.compProUntil : now;
+  const compProUntil = new Date(from.getTime() + days * 24 * 60 * 60 * 1000);
+  // Only if the comp is still as read, so two staff comping at once can't lose one's days
+  const { count } = await prisma.user.updateMany({
+    where: { id: userId, compProUntil: user.compProUntil },
+    data: { compProUntil, subscriptionTier: "PRO" },
+  });
+  if (count === 0) throw new AppError("This player's Pro changed meanwhile. Look again and retry.", 409);
+  return { compProUntil };
+}
+
+/**
+ * End `userId`'s comped Pro now. Without a paid subscription they go back to Free, leaving clubs
+ * past the Free limit as any downgrade does. Resolves to { tier }.
+ */
+async function endCompedPro(userId) {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { compProUntil: true, subscriptionId: true, subscriptionStatus: true, deletedAt: true },
+  });
+  if (!user) throw new AppError("User not found", 404);
+  if (!hasLiveComp(user)) throw new AppError("This player has no comped Pro running.", 409);
+  return { tier: await endComp(userId, user) };
+}
+
+/** End the comp `user` holds (as read: its compProUntil, subscription and deletedAt). Resolves to the tier left. */
+async function endComp(userId, user) {
+  const tier = hasLiveStripeSubscription(user) ? "PRO" : "FREE";
+  const { count } = await prisma.user.updateMany({
+    where: { id: userId, compProUntil: user.compProUntil },
+    data: { compProUntil: null, subscriptionTier: tier },
+  });
+  // Changed meanwhile (comped again, or ended by someone else): that change stands
+  if (count === 0) return null;
+  if (tier === "FREE" && !user.deletedAt) await handleDowngradeClubMemberships(userId);
+  return tier;
+}
+
+/**
+ * Hourly: end every comped Pro that has run out. Resolves to how many it ended.
+ */
+async function expireCompedPro(now = new Date()) {
+  const users = await prisma.user.findMany({
+    where: { compProUntil: { lte: now } },
+    select: { id: true, compProUntil: true, subscriptionId: true, subscriptionStatus: true, deletedAt: true },
+  });
+  let ended = 0;
+  for (const user of users) {
+    if (await endComp(user.id, user)) ended++;
+  }
+  return ended;
 }
 
 // ═══════════════════════════════════════════
@@ -593,6 +690,11 @@ async function endMockSubscription(userId) {
 }
 
 module.exports = {
+  compPro,
+  endCompedPro,
+  expireCompedPro,
+  hasLiveComp,
+  hasLiveStripeSubscription,
   getSubscriptionStatus,
   createCheckoutSession,
   createBillingPortalSession,

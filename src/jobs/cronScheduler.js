@@ -14,6 +14,7 @@ const { monitorCronJob, reportError } = require("../monitoring");
 //       expired multi-device lobbies and day-old pass-the-phone
 //       lobbies (hourly)
 //    7. Purge deleted accounts past the grace period (daily)
+//    8. End comped Pro that has run out (hourly)
 //
 //  Uses node-cron for scheduling. Each run checks in to a Sentry
 //  cron monitor; a failure is logged and reported, and doesn't
@@ -102,6 +103,19 @@ const JOBS = [
     run: async () => {
       const { purgeDeletedAccounts } = require("../services/accountPurgeService");
       await purgeDeletedAccounts();
+    },
+  },
+  {
+    // 8. End comped Pro (given by staff in the admin dashboard) that has run out — hourly, at a
+    // quarter past, clear of the other hourly jobs
+    name: "expire-comped-pro",
+    schedule: "15 * * * *",
+    starting: "Ending comped Pro that has run out...",
+    label: "Comped Pro expiry",
+    run: async () => {
+      const { expireCompedPro } = require("../services/subscriptionService");
+      const ended = await expireCompedPro();
+      if (ended > 0) console.log(`[Cron] Ended ${ended} comped Pro subscription(s)`);
     },
   },
 ];

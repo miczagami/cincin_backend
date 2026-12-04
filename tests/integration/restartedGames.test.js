@@ -6,7 +6,7 @@
  */
 const net = require("net");
 const {
-  client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, clearWriteFault, prisma,
+  client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, faultedWriteStarted, holdWrites, clearWriteFault, prisma,
 } = require("./helpers");
 const { startApiProcess } = require("./apiProcess");
 
@@ -293,6 +293,31 @@ describe("two servers running the same game's deadlines", () => {
     const { at } = await round2;
     expect(at).toBeGreaterThanOrEqual(revealedAt + 3000 - 25);
     expect(at).toBeLessThan(revealedAt + 3000 + 1500);
+  }, 30000);
+
+  test("reveal the round once when the last guess comes as its deadline passes", async () => {
+    const before = await startApi();
+    const game = await startedGame(before);
+    await before.stop();
+    await roundDeadlineIn(game.gameId, 3000);
+    const after = await startApi();
+    const { players } = await rejoin(after, game);
+    const reveals = record(players[0], "game:round-reveal");
+    await emitAck(players[0], "game:guess", { gameId: game.gameId, guessText: "blackberry" });
+    // The last guess is in, but held before it is counted, until the deadline has revealed the round
+    const release = await holdWrites({ op: "UPDATE", table: "games", where: `NEW.id = '${game.gameId}' AND NEW."roundSubmissions" = 2` });
+    try {
+      const lastGuess = emitAck(players[1], "game:guess", { gameId: game.gameId, guessText: "cedar" });
+      await faultedWriteStarted();
+      await nextEvent(players[0], "game:round-reveal", (d) => d.roundNumber === 1, 10000);
+      await release();
+      await lastGuess;
+    } finally {
+      await clearWriteFault();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+
+    expect(reveals.map((d) => d.roundNumber)).toEqual([1]);
   }, 30000);
 
   test("end the game once for a host who didn't come back", async () => {

@@ -133,7 +133,8 @@ describe("multi-device game over sockets", () => {
     const p2 = await connectSocket(server.url, p2Token);
     sockets.push(host, p2);
     await emitAck(host, "game:join", { gameId });
-    await emitAck(p2, "game:join", { gameId });
+    // Joining a lobby's room is answered with the lobby, not as coming back to a game
+    expect(await emitAck(p2, "game:join", { gameId })).toMatchObject({ joined: true, lobby: { gameId, status: "LOBBY" } });
 
     // Round 1 opens for everyone when the host starts
     const round1 = [host, p2].map((s) => nextEvent(s, "game:round-start", (d) => d.roundNumber === 1));

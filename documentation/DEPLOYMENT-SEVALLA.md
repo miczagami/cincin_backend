@@ -302,7 +302,7 @@ Until step 10, the old platforms stay as they are: both Vercel projects with the
 
 ## 9. Deploying the API later
 
-Deployments are by hand (step 2.1), because each one drops live multi-device games.
+Deployments are by hand (step 2.1). Live multi-device games carry on across one (#37), but while the old and new instances overlap, players on different instances miss each other's room events until they rejoin.
 
 1. Deploy at a quiet hour in Australia.
 2. If the deployment adds a migration, first take a manual backup of `cincin-db` (**External backups** → **Create backup**), with a note naming it. A target keeps 5 manual backups, each for 14 days: if it already has 5, delete the oldest first. Note the user count alongside it, to check a restore against (step 8): open the external connection (step 6.3), run `psql "$SEVALLA_EXTERNAL_URL" -c 'SELECT count(*) FROM users;'`, and turn it off again.

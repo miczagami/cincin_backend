@@ -55,6 +55,20 @@ async function roundDeadlineIn(gameId, ms) {
   return deadline;
 }
 
+/**
+ * Move the reconnect deadline of a disconnected player, `userId`, to `ms` from now: they
+ * disconnected 2 minutes before it. Resolves to the deadline.
+ */
+async function reconnectDeadlineIn(gameId, userId, ms) {
+  const deadline = Date.now() + ms;
+  const { count } = await prisma.gamePlayer.updateMany({
+    where: { gameId, userId, status: "DISCONNECTED" },
+    data: { disconnectedAt: new Date(deadline - 2 * 60 * 1000) },
+  });
+  expect(count).toBe(1);
+  return deadline;
+}
+
 /** Every player opens the game again on `api`, on a new socket. Resolves to their sockets and acks. */
 async function rejoin(api, { gameId, tokens }) {
   const players = [];
@@ -154,5 +168,27 @@ describe("the API stopping (SIGTERM) while players are connected", () => {
     const state = await client(after.url).get(`/games/${game.gameId}/state`, { token: game.tokens[0] });
     expect(state.status).toBe(200);
     expect(state.body.players.map((p) => p.status)).toEqual(["ACTIVE", "ACTIVE"]);
+  }, 30000);
+});
+
+describe("a restart while a player is disconnected", () => {
+  test("freezes them 2 minutes after they disconnected, if they don't come back", async () => {
+    const before = await startApi();
+    const game = await startedGame(before);
+    const [hostSocket, friendSocket] = game.players;
+    const told = nextEvent(hostSocket, "game:player-disconnected");
+    friendSocket.close();
+    const { userId: friendId } = await told;
+    await before.stop();
+    const deadline = await reconnectDeadlineIn(game.gameId, friendId, 4000);
+
+    const after = await startApi();
+    const host = await connect(after.url, game.tokens[0]);
+    await emitAck(host, "game:join", { gameId: game.gameId });
+
+    const { data, at } = await timedEvent(host, "game:player-frozen", () => true, 10000);
+    expect(data.userId).toBe(friendId);
+    expect(at).toBeGreaterThanOrEqual(deadline - 25);
+    expect(at).toBeLessThan(deadline + 1500);
   }, 30000);
 });

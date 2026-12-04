@@ -27,10 +27,6 @@ let closing = false;
 // Key: gameId → { players: Map<socketId, playerInfo>, timers: {}, roundState: {} }
 const gameRooms = new Map();
 
-// ─── Disconnection tracking ───
-// Key: `${gameId}:${userId}` → { timeout, disconnectedAt }
-const disconnectTimers = new Map();
-
 // ─── Games whose room was told their end failed ───
 // By game ID: game:end-failed went to the room, so a player who comes back is told too, until the
 // game is told it ended or is seen not in progress. Held in this process, as the ends running are
@@ -239,12 +235,6 @@ async function handleJoinRoom(socket, gameId) {
  * by then). The room is told they are back.
  */
 async function rejoinGame(socket, gameId, player) {
-  const reconnectKey = `${gameId}:${socket.userId}`;
-  if (disconnectTimers.has(reconnectKey)) {
-    clearTimeout(disconnectTimers.get(reconnectKey).timeout);
-    disconnectTimers.delete(reconnectKey);
-  }
-
   await prisma.gamePlayer.updateMany({
     where: { id: player.id, status: "DISCONNECTED" },
     data: { status: "ACTIVE", reconnectedAt: new Date() },
@@ -380,15 +370,25 @@ function schedule(task, ms) {
  * Take up the multi-device games in progress after this server starts (a deploy, a crash), as the
  * server that ran them held their timers in memory: each open round is revealed at its deadline,
  * read from the game (when the round started, and its timer), and a revealed round's next round
- * starts NEXT_ROUND_DELAY_MS after its reveal. A deadline that has passed fires at once. Called once the server is listening, so the players can rejoin.
+ * starts NEXT_ROUND_DELAY_MS after its reveal; a disconnected player is frozen (a host, the game
+ * ended) once the reconnect window from their disconnectedAt has passed. A deadline that has passed
+ * fires at once. Called once the server is listening, so the players can rejoin.
  */
 async function resumeLiveGames() {
   const games = await prisma.game.findMany({
     where: { status: "IN_PROGRESS", multiplayerType: { not: "PASS_THE_PHONE" } },
-    include: { rounds: { orderBy: { roundNumber: "desc" }, take: 1 } },
+    include: {
+      rounds: { orderBy: { roundNumber: "desc" }, take: 1 },
+      players: { where: { status: "DISCONNECTED" }, include: { user: { select: { displayName: true } } } },
+    },
   });
   const now = Date.now();
   for (const game of games) {
+    for (const player of game.players) {
+      if (player.disconnectedAt) {
+        armReconnectDeadline(game, { userId: player.userId, displayName: player.user.displayName, disconnectedAt: player.disconnectedAt });
+      }
+    }
     const [round] = game.rounds;
     if (!round || round.roundNumber !== game.currentRound) continue;
     if (round.endedAt) {
@@ -727,14 +727,14 @@ async function handleDisconnect(socket, reason) {
 
   for (const gp of activeGames) {
     const gameId = gp.gameId;
-    const reconnectKey = `${gameId}:${socket.userId}`;
 
     // Mark as disconnected
+    const disconnectedAt = new Date();
     await prisma.gamePlayer.update({
       where: { id: gp.id },
       data: {
         status: "DISCONNECTED",
-        disconnectedAt: new Date(),
+        disconnectedAt,
         socketId: null,
       },
     });
@@ -754,32 +754,37 @@ async function handleDisconnect(socket, reason) {
     }
 
     // Start 2-minute reconnect timer
-    const timeout = setTimeout(async () => {
-      disconnectTimers.delete(reconnectKey);
-
-      // Freeze the player
-      await prisma.gamePlayer.updateMany({
-        where: { gameId, userId: socket.userId, status: "DISCONNECTED" },
-        data: { status: "FROZEN" },
-      });
-
-      if (gp.game.hostId === socket.userId) {
-        // Host didn't reconnect — end game
-        await endGame(gameId, "HOST_DISCONNECTED");
-      } else {
-        io.to(`game:${gameId}`).emit("game:player-frozen", {
-          userId: socket.userId,
-          displayName: socket.displayName,
-          message: "Player did not reconnect. Score frozen.",
-        });
-      }
-    }, reconnectWindowMs);
-
-    disconnectTimers.set(reconnectKey, {
-      timeout,
-      disconnectedAt: new Date(),
-    });
+    armReconnectDeadline(gp.game, { userId: socket.userId, displayName: socket.displayName, disconnectedAt });
   }
+}
+
+/**
+ * Freeze a player of `game` who disconnected at `disconnectedAt` once their reconnect window has
+ * passed, unless they have come back by then (or disconnected again since, which starts a window
+ * of its own). A host who doesn't come back ends the game (HOST_DISCONNECTED); the room is told of
+ * anyone else frozen. Only the server whose freeze changed the player goes on to that, so a
+ * deadline two servers both run (a restart's overlap) ends the game, or tells the room, once.
+ */
+function armReconnectDeadline(game, { userId, displayName, disconnectedAt }) {
+  const gameId = game.id;
+  schedule(async () => {
+    const { count } = await prisma.gamePlayer.updateMany({
+      where: { gameId, userId, status: "DISCONNECTED", disconnectedAt },
+      data: { status: "FROZEN" },
+    });
+    if (!count) return;
+
+    if (game.hostId === userId) {
+      // Host didn't reconnect — end game
+      await endGame(gameId, "HOST_DISCONNECTED");
+    } else {
+      io.to(`game:${gameId}`).emit("game:player-frozen", {
+        userId,
+        displayName,
+        message: "Player did not reconnect. Score frozen.",
+      });
+    }
+  }, disconnectedAt.getTime() + reconnectWindowMs - Date.now());
 }
 
 // ═══════════════════════════════════════════

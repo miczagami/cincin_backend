@@ -1,10 +1,12 @@
 /**
  * Smoke: the host disconnects from a multi-device game and doesn't come back in time, so the
- * server ends the game (#15). The reconnect window is shortened from 2 minutes.
+ * server ends the game (#15). The reconnect window is shortened from 2 minutes, but for the API
+ * restarted in a child process.
  */
 const {
   startServer, client, createUser, connectSocket, emitAck, nextEvent, faultWrites, clearWriteFault, prisma,
 } = require("./helpers");
+const { startApiProcess } = require("./apiProcess");
 
 let server;
 let api;
@@ -18,24 +20,28 @@ afterAll(() => server.close());
 // The database refuses to complete `gameId`, as a dropped connection would, until clearWriteFault
 const failEnds = (gameId) => faultWrites({ op: "UPDATE", table: "games", where: `NEW.id = '${gameId}' AND NEW.status = 'COMPLETED'` });
 
-/** A started multi-device game with the host and a friend in its room over sockets. */
-async function startSocketGame() {
+/**
+ * A started multi-device game with the host and a friend in its room over sockets, on the suite's
+ * server, or the one at `url`.
+ */
+async function startSocketGame({ url = server.url } = {}) {
+  const rest = url === server.url ? api : client(url);
   const host = await createUser({ name: "Gone Host" });
   const friend = await createUser({ name: "Left Friend" });
-  const hostToken = await api.login(host.email);
-  const friendToken = await api.login(friend.email);
+  const hostToken = await rest.login(host.email);
+  const friendToken = await rest.login(friend.email);
   const bottle = await prisma.bottle.create({ data: { name: `Host Gone Shiraz ${Date.now()}`, category: "WINE" } });
-  const created = await api.post("/games", { bottleId: bottle.id, multiplayerType: "MULTI_DEVICE" }, { token: hostToken });
+  const created = await rest.post("/games", { bottleId: bottle.id, multiplayerType: "MULTI_DEVICE" }, { token: hostToken });
   expect(created.status).toBe(201);
   const gameId = created.body.id;
-  expect((await api.post("/games/join", { gameCode: created.body.gameCode }, { token: friendToken })).status).toBe(200);
+  expect((await rest.post("/games/join", { gameCode: created.body.gameCode }, { token: friendToken })).status).toBe(200);
 
-  const hostSocket = await connectSocket(server.url, hostToken);
-  const friendSocket = await connectSocket(server.url, friendToken);
+  const hostSocket = await connectSocket(url, hostToken);
+  const friendSocket = await connectSocket(url, friendToken);
   await emitAck(hostSocket, "game:join", { gameId });
   await emitAck(friendSocket, "game:join", { gameId });
-  expect((await api.post(`/games/${gameId}/start`, undefined, { token: hostToken })).status).toBe(200);
-  return { gameId, hostToken, hostSocket, friendSocket };
+  expect((await rest.post(`/games/${gameId}/start`, undefined, { token: hostToken })).status).toBe(200);
+  return { gameId, hostToken, friendToken, hostSocket, friendSocket };
 }
 
 describe("the host gone from a game whose end then fails", () => {
@@ -110,4 +116,40 @@ describe("coming back to a game whose end failed", () => {
     await prisma.game.update({ where: { id: gameId }, data: { status: "IN_PROGRESS", endedAt: null } });
     expect(await server.comeBack(hostToken, gameId)).toEqual([]);
   });
+});
+
+// The API restarts (a deploy, a crash) while the host is away: the new server has only the database
+// to go on (#37)
+describe("the host gone when the API restarts", () => {
+  const running = [];
+  const opened = [];
+  afterEach(async () => {
+    opened.splice(0).forEach((s) => s.close());
+    await Promise.all(running.splice(0).map((api) => api.stop()));
+  });
+
+  test("still ends the game (HOST_DISCONNECTED) once their 2 minutes have passed", async () => {
+    const before = await startApiProcess();
+    running.push(before);
+    const { gameId, friendToken, hostSocket, friendSocket } = await startSocketGame({ url: before.url });
+    opened.push(hostSocket, friendSocket);
+    const told = nextEvent(friendSocket, "game:host-disconnected");
+    hostSocket.close();
+    await told;
+    await before.stop();
+    // They left 2 minutes before a deadline 3 s from now
+    await prisma.gamePlayer.updateMany({
+      where: { gameId, status: "DISCONNECTED" },
+      data: { disconnectedAt: new Date(Date.now() + 3000 - 2 * 60 * 1000) },
+    });
+
+    const after = await startApiProcess();
+    running.push(after);
+    const friend = await connectSocket(after.url, friendToken);
+    opened.push(friend);
+    const ended = nextEvent(friend, "game:ended", () => true, 10000);
+    await emitAck(friend, "game:join", { gameId });
+
+    expect(await ended).toMatchObject({ gameId, reason: "HOST_DISCONNECTED", status: "COMPLETED" });
+  }, 30000);
 });

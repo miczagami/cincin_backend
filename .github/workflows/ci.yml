@@ -45,6 +45,18 @@ jobs:
       - name: API smoke tests (real Postgres)
         run: npm run test:integration
 
+  # ESLint on the API (eslint.config.js). A job of its own, so a lint finding doesn't hide test results
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: package.json
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+
   # The admin dashboard (admin/, documentation/ADMIN-DASHBOARD.md): it must still build
   admin:
     runs-on: ubuntu-latest

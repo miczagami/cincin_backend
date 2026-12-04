@@ -7,7 +7,7 @@ const { io: ioClient } = require("socket.io-client");
 
 const app = require("../../src/app");
 const prisma = require("../../src/config/database");
-const { initSocketServer } = require("../../src/config/socketServer");
+const { initSocketServer, closeSocketServer } = require("../../src/config/socketServer");
 
 const PASSWORD = "TestPass1";
 
@@ -33,12 +33,13 @@ async function startServer(options) {
       return told;
     },
     closeComeBacks: () => cameBack.splice(0).forEach((socket) => socket.close()),
-    close: () => new Promise((resolve) => {
+    // As the API shuts down: the server's deadlines stop with it
+    close: async () => {
       cameBack.splice(0).forEach((socket) => socket.close());
-      io.close();
+      await closeSocketServer();
       httpServer.closeAllConnections();
-      httpServer.close(() => resolve());
-    }),
+      await new Promise((resolve) => httpServer.close(() => resolve()));
+    },
   };
 }
 

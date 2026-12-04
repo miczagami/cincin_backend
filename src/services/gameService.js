@@ -433,8 +433,10 @@ async function getGameState(gameId, userId) {
       maxRounds: game.maxRounds,
       roundTimerSecs: game.roundTimerSecs,
       // When the current round's timer runs out (multi-device rounds the server times), for the
-      // app's countdown: null when no round timer has run
-      roundDeadline: roundDeadline(game)?.toISOString() ?? null,
+      // app's countdown: null when no round timer has run, or the round has been revealed
+      roundDeadline: game.rounds.find((r) => r.roundNumber === game.currentRound)?.endedAt
+        ? null
+        : roundDeadline(game)?.toISOString() ?? null,
       optOutTiming: game.optOutTiming,
       scoreboardVisible: game.scoreboardVisible,
       hostId: game.hostId,

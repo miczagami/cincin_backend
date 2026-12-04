@@ -35,8 +35,11 @@ async function connect(url, token) {
   return socket;
 }
 
-/** A multi-device game started on `api`, its round 1 open, with the host and a friend in its room. */
-async function startedGame(api) {
+/**
+ * A multi-device game started on `api`, its round 1 open, with the host and a friend in its room;
+ * its round timer `timerSecs` if given.
+ */
+async function startedGame(api, { timerSecs } = {}) {
   const rest = client(api.url);
   const host = await createUser({ name: "Restart Host" });
   const friend = await createUser({ name: "Restart Friend" });
@@ -45,6 +48,8 @@ async function startedGame(api) {
   expect(created.status).toBe(201);
   const gameId = created.body.id;
   expect((await rest.post("/games/join", { gameCode: created.body.gameCode }, { token: tokens[1] })).status).toBe(200);
+  // A timer shorter than a game can be made with, so a test sees it run out
+  if (timerSecs) await prisma.game.update({ where: { id: gameId }, data: { roundTimerSecs: timerSecs } });
   const players = [await connect(api.url, tokens[0]), await connect(api.url, tokens[1])];
   for (const socket of players) await emitAck(socket, "game:join", { gameId });
   const round1 = nextEvent(players[1], "game:round-start", (d) => d.roundNumber === 1);
@@ -457,6 +462,18 @@ describe("while the old and new servers overlap", () => {
     expect(at).toBeGreaterThanOrEqual(deadline - 25);
     expect(at).toBeLessThan(deadline + RESCAN_MS + 1500);
   }, 60000);
+
+  test("players still on the old server see a round that times out revealed", async () => {
+    const old = await startApi();
+    const game = await startedGame(old, { timerSecs: 5 });
+    await startApi(); // the new server, which nobody has joined yet, takes up the round's deadline
+    const [hostSocket] = game.players;
+    await emitAck(hostSocket, "game:guess", { gameId: game.gameId, guessText: "blackberry" });
+
+    const ownResult = nextEvent(hostSocket, "game:my-round-result", () => true, 10000);
+    await Promise.all(game.players.map((s) => nextEvent(s, "game:round-reveal", (d) => d.roundNumber === 1, 10000)));
+    expect(await ownResult).toMatchObject({ roundNumber: 1, guessText: "blackberry" });
+  }, 30000);
 
   test("a player who drops from the old server is frozen once their window has passed", async () => {
     const old = await startApi();

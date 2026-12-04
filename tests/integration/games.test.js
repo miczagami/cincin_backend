@@ -150,7 +150,12 @@ describe("multi-device game over sockets", () => {
 
     const [reveal] = await Promise.all(reveals);
     expect(reveal.claimedThisRound.map((n) => n.note).sort()).toEqual(["blackberry", "cedar"]);
-    await Promise.all(round2); // server advances automatically
+    // Between the reveal and the next round, no round is counting down
+    const between = await api.get(`/games/${gameId}/state`, { token: hostToken });
+    expect(between.body.game.roundDeadline).toBeNull();
+    const [round2Start] = await Promise.all(round2); // server advances automatically
+    const during = await api.get(`/games/${gameId}/state`, { token: hostToken });
+    expect(during.body.game.roundDeadline).toBe(round2Start.deadline);
 
     const ended = [host, p2].map((s) => nextEvent(s, "game:ended"));
     expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(200);

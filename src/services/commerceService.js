@@ -1,5 +1,4 @@
 const prisma = require("../config/database");
-const config = require("../config");
 const { AppError } = require("../utils/helpers");
 const { getSetting } = require("./settingsService");
 

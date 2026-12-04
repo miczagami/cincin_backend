@@ -352,13 +352,6 @@ async function getGameState(gameId, userId) {
   const noteCount = game.bottle.tastingNotes.length;
   const noteRange = getNoteCountRange(noteCount);
 
-  // Collect all claimed note IDs across all players (for competitive mode)
-  const allGuesses = [
-    ...game.players.flatMap(p => p.guesses),
-    ...game.guestPlayers.flatMap(g => g.guesses),
-  ];
-  const claimedNoteIds = allGuesses.filter(g => g.isCorrect).map(g => g.roundId); // will fix below
-
   // Build the interstitial data (Section 3.1.1): notes claimed but not by whom
   const claimedNotesThisGame = await prisma.guess.findMany({
     where: { round: { gameId }, isCorrect: true },
@@ -1757,7 +1750,7 @@ function offlineGuesser(game, guess) {
  * Get bottle data optimised for offline caching.
  * Includes tasting notes (encrypted/sealed) for offline play.
  */
-async function getBottleCacheData(bottleId, userId) {
+async function getBottleCacheData(bottleId, _userId) {
   const bottle = await prisma.bottle.findUnique({
     where: { id: bottleId },
     include: {

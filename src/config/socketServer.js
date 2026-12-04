@@ -11,7 +11,6 @@
 const { Server } = require("socket.io");
 const config = require("./index");
 const prisma = require("./database");
-const { getRedisClient, isRedisConnected } = require("./redis");
 const { authenticateAccessToken } = require("../middleware/auth");
 const { documentsStillRequired } = require("../services/consentService");
 const { AppError } = require("../utils/helpers");
@@ -660,7 +659,7 @@ async function announceEnded(gameId, reason, { userId, unread = false, cancelled
  * Handle socket disconnection.
  * Starts 2-minute reconnect timer for in-progress games.
  */
-async function handleDisconnect(socket, reason) {
+async function handleDisconnect(socket, _reason) {
   // Find all games this user is currently in
   const activeGames = await prisma.gamePlayer.findMany({
     where: {

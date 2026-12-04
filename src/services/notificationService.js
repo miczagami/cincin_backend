@@ -1007,7 +1007,7 @@ function buildQuarterlySummaryEmail({ title, body, data, deepLink }) {
 /**
  * Season End / Season End Report email.
  */
-function buildSeasonEndEmail({ title, body, data, deepLink }) {
+function buildSeasonEndEmail({ body, data, deepLink }) {
   const clubName = data?.clubName || "Your Club";
   const champion = data?.champion || "—";
   const championScore = data?.championScore || "—";
@@ -1049,7 +1049,7 @@ function buildSeasonEndEmail({ title, body, data, deepLink }) {
 /**
  * Payment Failed email — urgent billing alert.
  */
-function buildPaymentFailedEmail({ title, body, data, deepLink }) {
+function buildPaymentFailedEmail({ title, body, deepLink }) {
   return `
     <div style="text-align:center;margin-bottom:16px;">
       <span style="display:inline-block;width:48px;height:48px;border-radius:50%;background-color:rgba(248,113,113,0.15);line-height:48px;font-size:24px;">⚠️</span>
@@ -1078,7 +1078,7 @@ function buildPaymentFailedEmail({ title, body, data, deepLink }) {
 /**
  * Club Membership Reduced email.
  */
-function buildMembershipReducedEmail({ title, body, data, deepLink }) {
+function buildMembershipReducedEmail({ title, body }) {
   return `
     <h1 style="font-size:22px;font-weight:900;color:#FFFFFF;margin:0 0 12px;text-align:center;">
       ${title}

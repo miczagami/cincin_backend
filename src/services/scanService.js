@@ -1,5 +1,4 @@
 const prisma = require("../config/database");
-const config = require("../config");
 const { checkScanLimit, getConfidenceLevel, getNoteCountRange, AppError } = require("../utils/helpers");
 const aiClient = require("./aiClient");
 const { getSetting } = require("./settingsService");
@@ -224,8 +223,6 @@ async function sourceTastingNotes(bottleId) {
 
   // Check existing coverage
   const existingNotes = bottle.tastingNotes;
-  const producerCount = existingNotes.filter(n => n.sourceTier === "PRODUCER").length;
-  const criticCount = existingNotes.filter(n => n.sourceTier === "CRITIC").length;
   const aiCount = existingNotes.filter(n => n.sourceTier === "AI_SYNTHESISED").length;
 
   // If we have fewer than 3 notes total, try to synthesise more. Players trigger this
@@ -601,7 +598,7 @@ async function enforceScanLimit(userId) {
 
   if (user.subscriptionTier === "PRO") return; // unlimited
 
-  const { allowed, remaining, needsReset } = checkScanLimit(user);
+  const { allowed, needsReset } = checkScanLimit(user);
 
   if (needsReset) {
     await prisma.user.update({

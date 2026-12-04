@@ -4,15 +4,67 @@ How the three repos map onto Sevalla, and how to move from the current Vercel + 
 
 | Domain | Repo | Sevalla service | Hosted on today |
 |---|---|---|---|
-| `playcincin.com`, `www.playcincin.com` | `cincin_www` | Static site (no build) | Vercel |
-| `app.playcincin.com` | `cincin_frontend` | Static site (Vite build) | Vercel |
-| `api.playcincin.com` | `cincin_backend` | Application (Dockerfile) | Railway |
-| — | — | PostgreSQL database | Railway |
-| — | — | Redis (optional) | Railway, if `REDIS_URL` is set there |
+| `playcincin.com`, `www.playcincin.com` | `cincin_www` | Static site (no build) | Sevalla |
+| `app.playcincin.com` | `cincin_frontend` | Static site (Vite build) | Sevalla |
+| `api.playcincin.com` | `cincin_backend` | Application (Dockerfile) | Sevalla |
+| `admin.playcincin.com` | `cincin_backend` (`admin/`) | Static site (Vite build) | Sevalla ([ADMIN-DASHBOARD.md](ADMIN-DASHBOARD.md)) |
+| — | — | PostgreSQL database | Sevalla (`cincin-db`, started empty; Railway's data not kept) |
+| — | — | Redis (optional) | None: the API doesn't use it (see "Where the move stands") |
 
 DNS stays on Cloudflare. Nothing changes for players until the DNS records are switched (step 7), so steps 1–5 can be done at any time, except step 2.7, which must be within 7 days of the cutover. Step 6 is the cutover window.
 
 **Where configuration lives:** this runbook covers how to host on Sevalla. The [production configuration checklist](https://github.com/miczagami/cincin_frontend/blob/claude/sharp-gauss-5tdzpq/research/production-config-checklist.md) covers what each feature needs in production: every variable, provider dashboard, webhook and non-Sevalla DNS record, and how to check each one. Update that link when the checklist moves out of `research/`. Where the two disagree about hosting on Sevalla (commas in values, `/health`, the Node version, Stripe's test event, the Stripe webhook's API version, step numbers), this runbook is the newer one.
+
+## Where the move stands (5 December 2026, 01:50 Sydney / 4 December 14:50 UTC)
+
+Check against Sevalla before relying on this; update it as steps are done. Sevalla shows which variables exist, not their values.
+
+**Every domain is on Sevalla and working, and the API runs the latest `main` with no code fixes outstanding.** Production started fresh on the empty `cincin-db` (see "Starting fresh" below). What's left is configuration for the features players can't use yet, and cleanup.
+
+### Fix next
+
+1. **Age checks (Onfido).** The code fix is deployed: the API now sends Onfido `APP_URL` followed by `/*` (`https://app.playcincin.com/*`) as the SDK token's `referrer`, not `CORS_ORIGIN` (miczagami/cincin_backend#63). Set `AGE_VERIFY_API_KEY` (a live token) and `AGE_VERIFY_WEBHOOK_SECRET` (and `AGE_VERIFY_API_BASE` for a non-EU account), then deploy. Until then, starting an age check returns 503 ("Onfido API key not configured").
+2. **Push notifications (Firebase).** No Firebase values: `FIREBASE_SERVICE_ACCOUNT` on the API, the seven `VITE_FIREBASE_*` on the app, then rebuild the app.
+
+Each API deploy drops live multi-device games (step 9), so deploy at a quiet hour in Sydney with all new variables in at once.
+
+**Done on 4 December, 14:22 UTC:** a deploy of `main` at `0ad57e0` shipped the Stripe webhook fix (miczagami/cincin_backend#62: the webhook reads a subscription's period end in both Stripe API versions' shapes, so the destination's API version no longer matters) and the Onfido referrer fix (#63), and turned on `ANTHROPIC_API_KEY` (label scans and AI guess checks). The start-up log doesn't report Anthropic, so the first real label scan is the check.
+
+**Email works (4 December, 14:45 UTC).** `SENDGRID_API_KEY` went live with the 14:22 UTC deploy, but SendGrid refused the first send (`Forbidden`, 14:30 UTC) until `playcincin.com` was authenticated: its records went into Cloudflare at 14:41 UTC and SendGrid verified the domain. A resent verification email then sent (`[Email] Sent to user … | email_verification`), and its link verified the account. Checkout's "verified email" requirement can now be met. Not yet set (optional): the six `SG_TEMPLATE_*` IDs (the API uses its built-in HTML without them) and `SENDGRID_MARKETING_UNSUBSCRIBE_GROUP_ID`.
+
+**Watch for other deploys.** Four other manual API deploys ran on 4 December: three between 14:13 and 14:19 UTC (one briefly putting `0e193cf` back) and one at 14:35 UTC (`0ad57e0` again). Check **Deployments** before deploying, so two people don't deploy over each other.
+
+### Services
+
+| Service | Sevalla name | State |
+|---|---|---|
+| Marketing site | `cincin_www` (`cincinwww-mp12w.kinsta.page`) | **Live** on `playcincin.com`. No build, publish directory `public`, Error file empty, auto-deploy on. `www` redirects to the apex (301s in its access log, including a real visitor on 4 December). The domain is a wildcard (`playcincin.com` and `*.playcincin.com`), so any subdomain without its own Sevalla domain lands here. Its sign-up and log-in links work again since `app` went Active (the last 404 for `/auth/…` here was 13:02 UTC on 4 December). |
+| App | `cincin_frontend` (`cincinfrontend-fg3fi.kinsta.page`) | **Live** on `app.playcincin.com` (Active, SSL). Node 22, `npm run build`, `dist`, Error file empty, auto-deploy on. Build variables: `VITE_API_URL` and `VITE_WS_URL` only. Missing: `VITE_FIREBASE_*` (push) and `VITE_SENTRY_DSN`, `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, `SENTRY_PROJECT` (error monitoring). Each needs a rebuild to take effect. |
+| API | `cincin_backend` (`cincinbackend-kxv3o.sevalla.app`) | **Live** on `api.playcincin.com` (Active, SSL). Latest deploy 4 December 14:36 UTC, commit `0ad57e0` (latest `main`): start-up log `Environment: production`, `Stripe: configured`, `Cron: disabled`, "No pending migrations" (14). Sydney, Dockerfile build, auto-deploy off, web process s1 × 1, readiness `/health` (3 s), liveness `/health/live` (5 s), **Migrate database** job before each deploy. Variables set (all runtime only, except `SENDGRID_API_KEY`, also set for builds until the next deploy picks up runtime only): `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGIN` (`https://app.playcincin.com,https://admin.playcincin.com`), `APP_URL`, `CLIENT_IP_HEADER`, `SENTRY_ENVIRONMENT`, `CRON_ENABLED=false`, `AGE_VERIFY_PROVIDER=onfido`, `STRIPE_SECRET_KEY`, `STRIPE_MONTHLY_PRICE_ID`, `STRIPE_ANNUAL_PRICE_ID`, `STRIPE_WEBHOOK_SECRET`, `ANTHROPIC_API_KEY`, `SENDGRID_API_KEY`. Missing: Onfido keys, Firebase, Sentry DSN. |
+| Admin dashboard | `cincin_admin` (`cincinadmin-8mpuo.kinsta.page`) | **Live** on `admin.playcincin.com` (Active, SSL), and working: on 4 December a staff login loaded the overview, users, clubs and audit log. Built from this repo's `admin/` (`npm ci`, `npm run build`, `dist`, Node 22), auto-deploy on for changes under `admin/**`. Build variable `VITE_API_URL`. See [ADMIN-DASHBOARD.md](ADMIN-DASHBOARD.md). |
+| Database | `cincin-db` (`cincin-db-u8vuo`) | **In use.** PostgreSQL 17 in Sydney, db1 (0.25 CPU, 250 MB RAM, 1 GB storage), database and user `cincin`. Backup target **Daily dump (Sevalla bucket)** in `cincin-db-backups` (Oceania): automatic dumps kept 7 days, manual ones 14. First dump 4 December 05:20 UTC. Resize when storage or memory runs short. No Redis: the API only reports Redis on `/health`. |
+
+### Stripe
+
+Configured on 4 December: a restricted live key (Write on Customers, Checkout Sessions, Subscriptions and Customer portal), the two live price IDs, and a live webhook destination at `https://api.playcincin.com/api/subscription/webhook` for `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted` and `invoice.payment_failed`, on API version `2024-12-18.acacia`. Since #62 was deployed (4 December, 14:22 UTC), any API version works; `2024-12-18.acacia` matches the version the API itself pins.
+- **Not yet seen:** a live webhook delivery. No checkout has happened. After the first subscription, check its delivery shows a 2xx in Stripe → Developers → Webhooks.
+- Cancel any live subscriptions left from Railway, and delete any webhook destination left from Railway.
+
+### Cloudflare DNS (checked 4 December, 14:45 UTC)
+
+`api` → `to.sevalla.app`; `app` and `admin` → `to.kinsta.page`: all DNS only, each with its `_acme-challenge` TXT record. The apex and the `*` wildcard (which covers `www`) → `to.kinsta.page`, **proxied** (orange cloud), unlike step 7's DNS-only advice. That works today; if Sevalla ever fails to renew the marketing site's certificate, switch those two to DNS only first. No Vercel or Railway records are left. SendGrid's domain authentication (added 4 December, 14:41 UTC, all DNS only, as SendGrid requires): `em7550` → `u29378901.wl152.sendgrid.net` (return path), `s1._domainkey` and `s2._domainkey` → SendGrid's DKIM keys, and `_dmarc` TXT `v=DMARC1; p=none;` (reports only; tighten to `quarantine` once mail is flowing and passing).
+
+### Still to do
+- **Scheduled jobs:** `CRON_ENABLED=false` is still set, so weekly standings, season reminders, Wrapped and the deleted-account purge don't run. Once the Railway API is confirmed stopped, delete `CRON_ENABLED` and deploy (step 7, "Finish the cutover").
+- **Step 7 API checks:** the two-network `CLIENT_IP_HEADER` check, and the webhook checks once Stripe and Onfido have sent events.
+- **Sentry** (optional): `SENTRY_DSN` on the API, and the app's Sentry build variables.
+- **Step 10 cleanup:** Railway (API and database), Vercel (both projects, after checking for `getcincin.com`), and `cincin_frontend`'s `vercel.json`. Nothing depends on Vercel any more.
+
+**Starting fresh, not moving Railway's data.** The owner decided not to keep Railway's database, so production started on the empty `cincin-db`. Every earlier account, game, club and subscription link is gone. For this move, that means:
+- **Skip** step 0's database items, step 5.1–5.3, step 6 and the data-restore parts of step 8. Rolling the API back to Railway would also lose everything written on Sevalla since the switch.
+- **`JWT_SECRET` is a new value**, since no earlier login survives anyway.
+- **Cancel live Stripe subscriptions made on Railway**, if there are any: their players no longer exist, but Stripe keeps charging them. Tell earlier players they need to sign up again.
+- Step 10 still applies: delete the Railway database.
 
 ---
 

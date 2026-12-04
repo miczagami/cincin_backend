@@ -54,7 +54,7 @@ export const Facts = ({ rows }) => (
 export function Table({ columns, rows, empty = "Nothing here.", onRow }) {
   if (!rows?.length) return <p className="muted">{empty}</p>;
   return (
-    <div className="table-wrap">
+    <div className="table-wrap stack-on-phone">
       <table>
         <thead>
           <tr>{columns.map((c) => <th key={c.label}>{c.label}</th>)}</tr>
@@ -62,7 +62,7 @@ export function Table({ columns, rows, empty = "Nothing here.", onRow }) {
         <tbody>
           {rows.map((row, i) => (
             <tr key={row.id ?? i} className={onRow ? "clickable" : undefined} onClick={onRow ? () => onRow(row) : undefined}>
-              {columns.map((c) => <td key={c.label}>{c.render(row)}</td>)}
+              {columns.map((c) => <td key={c.label} data-label={c.label}><div className="cell">{c.render(row)}</div></td>)}
             </tr>
           ))}
         </tbody>
@@ -193,6 +193,9 @@ const DETAIL_LABELS = {
   recipientCount: "Players", role: "Role", before: "Was", after: "Now",
 };
 
+// A scheduled job's state in an audit entry ({ enabled, schedule }), as staff would say it
+const jobState = ({ enabled, schedule }) => `${enabled ? "On" : "Off"} · ${schedule ? schedule : "default schedule"}`;
+
 /** An audit entry's details, readably: a player's ID links to their page. */
 function Details({ details }) {
   if (!details) return "—";
@@ -204,7 +207,9 @@ function Details({ details }) {
           <dd>
             {/UserId$/.test(key) && value ? <Link to={`/users/${value}`}>{value}</Link>
               : key === "until" ? fmtDate(value)
-              : value === null ? "none" : typeof value === "string" ? value : JSON.stringify(value)}
+              : value === null ? "none" : typeof value === "string" ? value
+              : value && typeof value === "object" && "enabled" in value ? jobState(value)
+              : JSON.stringify(value)}
           </dd>
         </div>
       ))}

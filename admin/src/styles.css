@@ -120,3 +120,64 @@ textarea { width: 100%; resize: vertical; }
 .login { min-height: 100vh; display: grid; place-items: center; }
 .login-card { width: min(380px, 92vw); padding: 24px; }
 .login-card .brand { padding: 0 0 4px; color: var(--merlot); font-size: 22px; }
+
+/* ─── Phones ───
+   The menu folds into a bar at the top, opened with its button; each table row becomes a card of
+   its own, every value under its column's name; buttons and fields grow to touch size. */
+.topbar { display: none; }
+
+@media (max-width: 760px) {
+  .shell { display: block; }
+  .topbar {
+    display: flex; position: sticky; top: 0; z-index: 6; height: 56px; padding: 0 12px 0 14px;
+    align-items: center; justify-content: space-between; background: var(--merlot-dark); color: #f0e6d2;
+  }
+  .topbar .brand { padding: 0; }
+  .menu-button {
+    font: inherit; font-weight: 600; color: #fff; background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 6px; padding: 0 14px; height: 40px; cursor: pointer;
+  }
+  .sidebar {
+    display: none; position: fixed; top: 56px; left: 0; right: 0; bottom: 0; height: auto; z-index: 5;
+    overflow-y: auto; padding: 6px 12px 16px;
+  }
+  .sidebar.open { display: flex; }
+  .sidebar > .brand { display: none; }
+  .sidebar a { padding: 12px 10px; font-size: 16px; }
+  .whoami { margin-top: 16px; font-size: 14px; }
+
+  .content { padding: 16px 12px 40px; }
+  h1 { font-size: 20px; }
+  .card { padding: 12px; }
+  .grid { grid-template-columns: 1fr; }
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .tile-value { font-size: 22px; }
+  .facts > div { grid-template-columns: minmax(96px, 36%) 1fr; }
+
+  .stack-on-phone { overflow: visible; }
+  .stack-on-phone table, .stack-on-phone tbody, .stack-on-phone tr { display: block; width: 100%; }
+  .stack-on-phone thead { display: none; }
+  .stack-on-phone tr { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; margin-bottom: 8px; background: #fff; }
+  .stack-on-phone td { display: grid; grid-template-columns: minmax(80px, 32%) 1fr; gap: 8px; border: none; padding: 5px 0; }
+  .stack-on-phone td::before { content: attr(data-label); color: var(--muted); font-size: 12px; font-weight: 600; padding-top: 1px; }
+  .stack-on-phone td > * { min-width: 0; }
+  tr.clickable:active { background: #faf7f2; }
+  tr.clickable:hover td { background: none; }
+  .details > div { flex-wrap: wrap; }
+
+  .btn { min-height: 40px; }
+  .actions .btn { flex: 1 1 auto; }
+  .card-head { flex-wrap: wrap; gap: 8px; }
+  input, select, textarea { font-size: 16px; } /* smaller, and iPhones zoom into the field */
+  .search { flex-wrap: wrap; }
+  .search input, .wide-input, .field input, .field select { width: 100%; max-width: none; }
+  .search .btn { flex: 1; }
+  .inline { flex-wrap: wrap; }
+  .inline input[type="text"] { flex: 1 1 200px; min-width: 0; }
+  .setting { grid-template-columns: 1fr; gap: 8px; }
+  .setting-input { align-self: start; }
+
+  .modal-backdrop { place-items: end center; }
+  .modal { width: 100vw; max-height: 90vh; overflow-y: auto; border-radius: 12px 12px 0 0; padding: 16px 14px calc(16px + env(safe-area-inset-bottom)); }
+  .modal-actions .btn { flex: 1; }
+}

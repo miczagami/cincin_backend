@@ -333,9 +333,9 @@ async function handleWebhookEvent(event) {
     case "checkout.session.completed":
       return handleCheckoutCompleted(event.data.object);
     case "customer.subscription.created":
-      return handleSubscriptionCreated(event.data.object);
+      return handleSubscriptionCreated(event.data.object, event.id);
     case "customer.subscription.updated":
-      return handleSubscriptionUpdated(event.data.object);
+      return handleSubscriptionUpdated(event.data.object, event.id);
     case "customer.subscription.deleted":
       return handleSubscriptionDeleted(event.data.object);
     case "invoice.payment_failed":
@@ -372,7 +372,26 @@ async function endedForDeletedAccount(userId, subscriptionId) {
   return true;
 }
 
-async function handleSubscriptionCreated(subscription) {
+/**
+ * When the subscription's current period ends, as the field to write: `{}` when the event doesn't
+ * say, so the stored end is left as it was rather than overwritten with an Invalid Date.
+ *
+ * A webhook endpoint sends events in the API version it was created with in the Stripe Dashboard,
+ * whatever version getStripe() pins. Up to 2024-12-18.acacia the period end is on the
+ * subscription; from 2025-03-31.basil it is on each subscription item instead. With several items,
+ * the subscription runs until the latest of them ends.
+ */
+function currentPeriodEndUpdate(subscription, eventId) {
+  const ends = subscription.current_period_end != null
+    ? [subscription.current_period_end]
+    : (subscription.items?.data ?? []).map((item) => item.current_period_end);
+  const latest = Math.max(...ends.filter(Number.isFinite));
+  if (Number.isFinite(latest)) return { subscriptionCurrentPeriodEnd: new Date(latest * 1000) };
+  console.warn(`[Subscription] Webhook event ${eventId} has no current_period_end on subscription ${subscription.id} or its items; period end left unchanged`);
+  return {};
+}
+
+async function handleSubscriptionCreated(subscription, eventId) {
   const userId = subscription.metadata?.userId;
   if (!userId) {
     // Look up by Stripe customer ID
@@ -380,12 +399,12 @@ async function handleSubscriptionCreated(subscription) {
       where: { stripeCustomerId: subscription.customer },
     });
     if (!user) return;
-    return activateSubscription(user.id, subscription);
+    return activateSubscription(user.id, subscription, eventId);
   }
-  return activateSubscription(userId, subscription);
+  return activateSubscription(userId, subscription, eventId);
 }
 
-async function handleSubscriptionUpdated(subscription) {
+async function handleSubscriptionUpdated(subscription, eventId) {
   const user = await prisma.user.findFirst({
     where: { stripeCustomerId: subscription.customer },
   });
@@ -399,7 +418,7 @@ async function handleSubscriptionUpdated(subscription) {
       // Comped Pro (from staff) outlasts a paid subscription that lapses
       subscriptionTier: ["active", "trialing"].includes(status) || hasLiveComp(user) ? "PRO" : "FREE",
       subscriptionStatus: status,
-      subscriptionCurrentPeriodEnd: new Date(subscription.current_period_end * 1000),
+      ...currentPeriodEndUpdate(subscription, eventId),
     },
   });
 }
@@ -455,7 +474,7 @@ async function handlePaymentFailed(invoice) {
 /**
  * Activate a subscription for a user.
  */
-async function activateSubscription(userId, subscription) {
+async function activateSubscription(userId, subscription, eventId) {
   if (await endedForDeletedAccount(userId, subscription.id)) return;
   const isTrial = subscription.status === "trialing";
 
@@ -465,7 +484,7 @@ async function activateSubscription(userId, subscription) {
       subscriptionTier: "PRO",
       subscriptionId: subscription.id,
       subscriptionStatus: subscription.status,
-      subscriptionCurrentPeriodEnd: new Date(subscription.current_period_end * 1000),
+      ...currentPeriodEndUpdate(subscription, eventId),
       ...(isTrial
         ? {
             trialUsed: true,

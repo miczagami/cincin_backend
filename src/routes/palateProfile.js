@@ -1,7 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const palateProfileService = require("../services/palateProfileService");
-const { requireAuth, requirePro } = require("../middleware/auth");
+const { requireAuth } = require("../middleware/auth");
 
 // ═══════════════════════════════════════════════════════════════
 //  PALATE PROFILE ROUTES — Phase 4

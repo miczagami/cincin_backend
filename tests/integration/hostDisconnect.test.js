@@ -4,7 +4,7 @@
  * restarted in a child process.
  */
 const {
-  startServer, client, createUser, connectSocket, emitAck, nextEvent, faultWrites, clearWriteFault, prisma,
+  startServer, client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, clearWriteFault, prisma,
 } = require("./helpers");
 const { startApiProcess } = require("./apiProcess");
 
@@ -115,6 +115,50 @@ describe("coming back to a game whose end failed", () => {
     // Nothing is left to tell: the failed end was forgotten when the game was seen ended
     await prisma.game.update({ where: { id: gameId }, data: { status: "IN_PROGRESS", endedAt: null } });
     expect(await server.comeBack(hostToken, gameId)).toEqual([]);
+  });
+});
+
+describe("a player who comes back within their window", () => {
+  const sockets = [];
+  afterEach(() => {
+    sockets.splice(0).forEach((s) => s.close());
+    server.closeComeBacks();
+  });
+
+  test("a host back in time keeps the game going", async () => {
+    const { gameId, hostToken, hostSocket, friendSocket } = await startSocketGame();
+    sockets.push(friendSocket);
+    const ended = record(friendSocket, "game:ended");
+    const told = nextEvent(friendSocket, "game:host-disconnected");
+    hostSocket.close();
+    await told;
+    await server.comeBack(hostToken, gameId);
+
+    await new Promise((resolve) => setTimeout(resolve, 600)); // twice the window
+
+    expect(ended).toEqual([]);
+    expect((await api.get(`/games/${gameId}/state`, { token: hostToken })).body.game.status).toBe("IN_PROGRESS");
+  });
+
+  test("who then leaves again gets a whole window from when they left again", async () => {
+    const { gameId, friendToken, hostSocket, friendSocket } = await startSocketGame();
+    sockets.push(hostSocket);
+    const frozen = record(hostSocket, "game:player-frozen");
+    let told = nextEvent(hostSocket, "game:player-disconnected");
+    friendSocket.close();
+    await told;
+    const back = await connectSocket(server.url, friendToken);
+    await emitAck(back, "game:join", { gameId });
+    // Gone again, past half the first window: frozen only a whole window after this
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    told = nextEvent(hostSocket, "game:player-disconnected");
+    back.close();
+    await told;
+    const leftAgainAt = Date.now();
+
+    const { at } = await nextEvent(hostSocket, "game:player-frozen").then(() => ({ at: Date.now() }));
+    expect(at - leftAgainAt).toBeGreaterThanOrEqual(250);
+    expect(frozen).toHaveLength(1);
   });
 });
 

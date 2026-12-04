@@ -5,7 +5,9 @@
  * restart, as a restart late in a round would find them.
  */
 const net = require("net");
-const { client, createUser, connectSocket, emitAck, nextEvent, record, prisma } = require("./helpers");
+const {
+  client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, clearWriteFault, prisma,
+} = require("./helpers");
 const { startApiProcess } = require("./apiProcess");
 
 const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz"; // tasting notes include blackberry, cedar, vanilla
@@ -78,6 +80,15 @@ async function rejoin(api, { gameId, tokens }) {
   return { players, acks };
 }
 
+/** Resolves once `check()` holds, checked every 50 ms, for up to `timeoutMs`. */
+async function waitFor(check, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error("timed out waiting");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 /** A connection to `url` that has sent part of a request, as a slow phone would. */
 function requestOnItsWay(url) {
   const { hostname, port } = new URL(url);
@@ -99,6 +110,7 @@ describe("a restart in the middle of a round", () => {
   test("every player rejoins, and the round reveals at its original deadline", async () => {
     const before = await startApi();
     const game = await startedGame(before);
+    await emitAck(game.players[0], "game:guess", { gameId: game.gameId, guessText: "blackberry" });
     await before.stop();
     const deadline = await roundDeadlineIn(game.gameId, 4000);
 
@@ -109,11 +121,14 @@ describe("a restart in the middle of a round", () => {
       expect.objectContaining({ success: true, reconnected: true }),
     ]);
 
+    const ownResult = nextEvent(players[0], "game:my-round-result", () => true, 10000);
     const reveals = await Promise.all(players.map((s) => timedEvent(s, "game:round-reveal", (d) => d.roundNumber === 1, 10000)));
     for (const { at } of reveals) {
       expect(at).toBeGreaterThanOrEqual(deadline - 25);
       expect(at).toBeLessThan(deadline + 1500);
     }
+    // The host guessed before the restart, and is told how their guess did on the socket they rejoined on
+    expect(await ownResult).toMatchObject({ roundNumber: 1, guessText: "blackberry", isCorrect: true });
   }, 30000);
 });
 
@@ -305,4 +320,51 @@ describe("two servers running the same game's deadlines", () => {
 
     expect(ends.flat()).toEqual([expect.objectContaining({ reason: "HOST_DISCONNECTED" })]);
   }, 40000);
+});
+
+describe("a deadline whose writes fail after a restart", () => {
+  afterEach(() => clearWriteFault());
+
+  test("is reported, and the API carries on", async () => {
+    const before = await startApi();
+    const game = await startedGame(before);
+    await before.stop();
+    await roundDeadlineIn(game.gameId, -1000);
+    // The database refuses to end the round, as a dropped connection would
+    await faultWrites({ op: "UPDATE", table: "rounds", where: `NEW."gameId" = '${game.gameId}'` });
+
+    const after = await startApi();
+    await waitFor(() => /\[WS\] timer failed/.test(after.output()));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    expect((await fetch(`${after.url}/health/live`)).status).toBe(200);
+  }, 30000);
+});
+
+describe("a restart during a pass-the-phone game", () => {
+  test("leaves its players as they were: the game is played on one phone, with no deadlines", async () => {
+    const api = await startApi();
+    const rest = client(api.url);
+    const host = await createUser({ name: "Phone Host" });
+    const friend = await createUser({ name: "Phone Friend" });
+    const hostToken = await rest.login(host.email);
+    const created = await rest.post("/games", { bottleId: BOTTLE_ID, multiplayerType: "PASS_THE_PHONE" }, { token: hostToken });
+    expect(created.status).toBe(201);
+    const gameId = created.body.id;
+    expect((await rest.post("/games/join", { gameCode: created.body.gameCode }, { token: await rest.login(friend.email) })).status).toBe(200);
+    expect((await rest.post(`/games/${gameId}/start`, undefined, { token: hostToken })).status).toBe(200);
+    await api.stop();
+    // Marked disconnected long ago, as a socket of the host's that dropped would have
+    await prisma.gamePlayer.updateMany({
+      where: { gameId, userId: host.id },
+      data: { status: "DISCONNECTED", disconnectedAt: new Date(Date.now() - 10 * 60 * 1000) },
+    });
+
+    const after = await startApi();
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+
+    const state = await client(after.url).get(`/games/${gameId}/state`, { token: hostToken });
+    expect(state.body.game.status).toBe("IN_PROGRESS");
+    expect(state.body.players.map((p) => p.status).sort()).toEqual(["ACTIVE", "DISCONNECTED"]);
+  }, 30000);
 });

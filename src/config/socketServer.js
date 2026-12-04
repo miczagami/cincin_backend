@@ -201,9 +201,11 @@ async function handleJoinRoom(socket, gameId) {
   }
 
   // A player of a game in progress comes back to it: after their socket dropped, a reload, or this
-  // server restarting. Their row in the game says they are one of its players, as nothing held in
-  // this process survives a restart
-  const player = game.status === "IN_PROGRESS" && game.players.find((p) => p.userId === socket.userId);
+  // server restarting. Their row in the game says they are still playing it (active, or
+  // disconnected and within their window), as nothing held in this process survives a restart. A
+  // player out of it (frozen, opted out) has no place to come back to
+  const player = game.status === "IN_PROGRESS"
+    && game.players.find((p) => p.userId === socket.userId && (p.status === "ACTIVE" || p.status === "DISCONNECTED"));
   if (player) return rejoinGame(socket, gameId, player);
 
   // New join — check lobby status
@@ -240,9 +242,8 @@ async function handleJoinRoom(socket, gameId) {
 }
 
 /**
- * A player of a game in progress, `player` their row, joins its room again. One who was
- * disconnected is active again, unless their reconnect window has already passed (they are frozen
- * by then). The room is told they are back.
+ * A player still playing a game in progress, `player` their row, joins its room again. One who was
+ * disconnected is active again. The room is told they are back.
  */
 async function rejoinGame(socket, gameId, player) {
   await prisma.gamePlayer.updateMany({

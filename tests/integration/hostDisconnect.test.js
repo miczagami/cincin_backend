@@ -182,6 +182,47 @@ describe("a player who comes back within their window", () => {
   });
 });
 
+// A player out of the game (frozen, or opted out) has no place to come back to (#37): their row
+// says so, as their missing reconnect timer did before
+describe("a player out of the game", () => {
+  const sockets = [];
+  afterEach(() => sockets.splice(0).forEach((s) => s.close()));
+
+  async function joinsAgain(gameId, token, roomSocket) {
+    const back = await connectSocket(server.url, token);
+    sockets.push(back);
+    const toldBack = record(roomSocket, "game:player-reconnected");
+    const answer = await back.timeout(10000).emitWithAck("game:join", { gameId });
+    return { answer, toldBack };
+  }
+
+  test("frozen once their window passed, can't join the game again", async () => {
+    const { gameId, friendToken, hostSocket, friendSocket } = await startSocketGame();
+    sockets.push(hostSocket);
+    const frozen = nextEvent(hostSocket, "game:player-frozen");
+    friendSocket.close();
+    await frozen;
+
+    const { answer, toldBack } = await joinsAgain(gameId, friendToken, hostSocket);
+
+    expect(answer).toEqual({ success: false, error: "Game already in progress" });
+    expect(toldBack).toEqual([]);
+    const rows = await prisma.gamePlayer.findMany({ where: { gameId, status: "FROZEN" } });
+    expect(rows).toEqual([expect.objectContaining({ socketId: null })]);
+  });
+
+  test("opted out, can't join the game again", async () => {
+    const { gameId, friendToken, hostSocket, friendSocket } = await startSocketGame();
+    sockets.push(hostSocket, friendSocket);
+    expect(await emitAck(friendSocket, "game:opt-out", { gameId })).toMatchObject({ success: true });
+
+    const { answer, toldBack } = await joinsAgain(gameId, friendToken, hostSocket);
+
+    expect(answer).toEqual({ success: false, error: "Game already in progress" });
+    expect(toldBack).toEqual([]);
+  });
+});
+
 // The API restarts (a deploy, a crash) while the host is away: the new server has only the database
 // to go on (#37)
 describe("the host gone when the API restarts", () => {

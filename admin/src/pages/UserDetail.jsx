@@ -4,6 +4,14 @@ import { api } from "../api.js";
 import { ActionButton, AuditList, Badge, Card, Facts, Loading, Table, fmtDate, fmtDay, useFlash, useLoad } from "../ui.jsx";
 import { AccountBadges } from "./Users.jsx";
 
+// The regions the API knows a drinking age for (ageVerifyService DRINKING_AGE)
+const AGE_REGIONS = [
+  { value: "AU", label: "Australia (18+)" },
+  { value: "NZ", label: "New Zealand (18+)" },
+  { value: "GB", label: "United Kingdom (18+)" },
+  { value: "US", label: "United States (21+)" },
+];
+
 export default function UserDetail() {
   const { id } = useParams();
   const staff = useStaff();
@@ -51,6 +59,15 @@ export default function UserDetail() {
                     confirm="Only once the player has replied from this address, so you know it's theirs."
                     run={(v) => api.post(`${path}/verify-email`, v)} onDone={done("Email marked verified.")} />
                 </>
+              )}
+              {isAdmin(staff) && open && !u.ageVerified && (
+                <ActionButton label="Mark age verified" needsReason tone="warn" disabled={self}
+                  confirm="Only once you've seen proof of their age, such as an ID. Enter the date of birth on it: one under the region's drinking age is refused."
+                  fields={[
+                    { name: "dateOfBirth", label: "Date of birth", type: "date", max: new Date().toISOString().slice(0, 10) },
+                    { name: "region", label: "Region", options: AGE_REGIONS },
+                  ]}
+                  run={(v) => api.post(`${path}/age-verify`, v)} onDone={done("Age marked verified.")} />
               )}
               {open && u.subscriptionTier === "FREE" && (
                 <ActionButton label="Reset this month's scans" disabled={self}

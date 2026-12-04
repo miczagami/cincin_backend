@@ -152,6 +152,56 @@ describe("account fixes", () => {
   });
 });
 
+describe("age verification override", () => {
+  const yearsAgo = (n) => `${new Date().getUTCFullYear() - n}-01-15`;
+
+  test("an admin marks a player's age verified, which lets them play, and the audit log keeps no date of birth", async () => {
+    const player = await createUser({ ageVerified: false });
+    const playerToken = await api.login(player.email);
+    expect((await api.get(`/bottles/${BOTTLE_ID}`, { token: playerToken })).status).toBe(403);
+
+    const res = await api.post(`/admin/users/${player.id}/age-verify`,
+      { dateOfBirth: yearsAgo(30), region: "AU", reason: "Ticket 7, saw their licence" }, { token: adminToken });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ageVerified: true, region: "AU" });
+    const after = await prisma.user.findUnique({ where: { id: player.id } });
+    expect(after).toMatchObject({ ageVerified: true, ageVerifyRegion: "AU" });
+    expect(after.dateOfBirth.toISOString().slice(0, 10)).toBe(yearsAgo(30));
+    expect((await api.get(`/bottles/${BOTTLE_ID}`, { token: playerToken })).status).toBe(200);
+    const action = await lastAction(player.id);
+    expect(action.action).toBe("user.mark_age_verified");
+    expect(action.details).toEqual({ reason: "Ticket 7, saw their licence", region: "AU" });
+  });
+
+  test("is refused under the region's drinking age", async () => {
+    const player = await createUser({ ageVerified: false });
+    const res = await api.post(`/admin/users/${player.id}/age-verify`,
+      { dateOfBirth: yearsAgo(19), region: "US", reason: "Ticket 8" }, { token: adminToken });
+
+    expect(res.status).toBe(422);
+    expect((await prisma.user.findUnique({ where: { id: player.id } })).ageVerified).toBe(false);
+  });
+
+  test("needs a date of birth, a known region and a reason", async () => {
+    const player = await createUser({ ageVerified: false });
+    const post = (body) => api.post(`/admin/users/${player.id}/age-verify`, body, { token: adminToken });
+    expect((await post({ region: "AU", reason: "Ticket 9" })).status).toBe(400);
+    expect((await post({ dateOfBirth: "15/01/1990", region: "AU", reason: "Ticket 9" })).status).toBe(400);
+    expect((await post({ dateOfBirth: yearsAgo(30), region: "FR", reason: "Ticket 9" })).status).toBe(400);
+    expect((await post({ dateOfBirth: yearsAgo(30), region: "AU" })).status).toBe(400);
+  });
+
+  test("is for admin staff only, not on their own account, and not twice", async () => {
+    const body = { dateOfBirth: yearsAgo(30), region: "AU", reason: "Ticket 10" };
+    const player = await createUser({ ageVerified: false });
+    expect((await api.post(`/admin/users/${player.id}/age-verify`, body, { token: supportToken })).status).toBe(403);
+    expect((await api.post(`/admin/users/${adminStaff.id}/age-verify`, body, { token: adminToken })).status).toBe(403);
+    const verified = await createUser();
+    expect((await api.post(`/admin/users/${verified.id}/age-verify`, body, { token: adminToken })).status).toBe(409);
+  });
+});
+
 describe("comped Pro", () => {
   const comp = (player, days = 7) =>
     api.post(`/admin/users/${player.id}/comp-pro`, { days, reason: "Ticket 7: app outage" }, { token: adminToken });

@@ -367,23 +367,23 @@ async function beginRound(gameId, roundNumber) {
     activePlayers: game.players.filter((p) => p.status === "ACTIVE").length,
   });
 
-  // Set round timer — auto-skip and reveal when timer expires
-  armRoundDeadline(gameId, roundNumber, game.roundTimerSecs * 1000);
+  // Auto-skip and reveal at the deadline the room was just sent
+  armRoundDeadline(gameId, roundNumber, gameService.roundDeadline(game));
 }
 
-/** Reveal round `roundNumber` of the game in `ms` (at once, if overdue), skipping whoever hasn't guessed. */
-function armRoundDeadline(gameId, roundNumber, ms) {
-  schedule(`round:${gameId}:${roundNumber}`, gameId, () => handleRoundTimeout(gameId, roundNumber), ms);
+/** Reveal round `roundNumber` of the game at `deadline` (at once, if overdue), skipping whoever hasn't guessed. */
+function armRoundDeadline(gameId, roundNumber, deadline) {
+  schedule(`round:${gameId}:${roundNumber}`, gameId, () => handleRoundTimeout(gameId, roundNumber), deadline);
 }
 
 /** Start the round after `revealedRound`, revealed at `revealedAt`, NEXT_ROUND_DELAY_MS after its reveal. */
 function armNextRound(gameId, revealedRound, revealedAt) {
-  schedule(`next:${gameId}:${revealedRound}`, gameId, () => startNewRound(gameId, revealedRound), revealedAt.getTime() + NEXT_ROUND_DELAY_MS - Date.now());
+  schedule(`next:${gameId}:${revealedRound}`, gameId, () => startNewRound(gameId, revealedRound), new Date(revealedAt.getTime() + NEXT_ROUND_DELAY_MS));
 }
 
 /**
- * Run `task` (async), the deadline `key` names in game `gameId`, in `ms` (at once, if `ms` has
- * passed: a negative delay fires at once), unless that deadline is already armed here, so reading
+ * Run `task` (async), the deadline `key` names in game `gameId`, at `deadline` (a Date; at once,
+ * if it has passed), unless that deadline is already armed here, so reading
  * the games again (resumeLiveGames) arms each deadline once. A fault is reported: nobody waits on a
  * timer. The deadline can be armed again once its task has run, so a failed one is tried again at
  * the next read.
@@ -392,7 +392,7 @@ function armNextRound(gameId, revealedRound, revealedAt) {
  * ELSEWHERE_GRACE_MS first: the server the players are on (the old one, during a deploy's overlap)
  * does it, unless it has stopped. A player joining the room here runs it at once (runWaiting).
  */
-function schedule(key, gameId, task, ms) {
+function schedule(key, gameId, task, deadline) {
   if (armed.has(key)) return;
   let ran = false;
   const run = () => {
@@ -409,7 +409,7 @@ function schedule(key, gameId, task, ms) {
     armed.set(key, setTimeout(run, ELSEWHERE_GRACE_MS));
     if (!waiting.has(gameId)) waiting.set(gameId, new Map());
     waiting.get(gameId).set(key, () => { clearTimeout(armed.get(key)); run(); });
-  }, ms));
+  }, deadline.getTime() - Date.now()));
 }
 
 /** Run now the deadlines of game `gameId` waiting for its players (schedule), as one has joined. */
@@ -437,14 +437,13 @@ async function resumeLiveGames() {
       players: { where: { disconnectedAt: { not: null }, ...LEFT_GAME }, include: { user: { select: { displayName: true } } } },
     },
   });
-  const now = Date.now();
   for (const game of games) {
     const round = game.rounds.find((r) => r.roundNumber === game.currentRound);
     if (round?.endedAt) {
       armNextRound(game.id, round.roundNumber, round.endedAt);
     } else if (round && game.roundStartedAt) {
       // A game started over REST has no round timer running (roundStartedAt is unset)
-      armRoundDeadline(game.id, round.roundNumber, require("../services/gameService").roundDeadline(game).getTime() - now);
+      armRoundDeadline(game.id, round.roundNumber, require("../services/gameService").roundDeadline(game));
     }
     for (const player of game.players) {
       armReconnectDeadline(game, { userId: player.userId, displayName: player.user.displayName, disconnectedAt: player.disconnectedAt });
@@ -836,13 +835,13 @@ async function handleDisconnect(socket, reason) {
     if (gp.game.hostId === socket.userId) {
       io.to(`game:${gameId}`).emit("game:host-disconnected", {
         message: "Host disconnected. Waiting 2 minutes for reconnection...",
-        reconnectDeadline: new Date(Date.now() + reconnectWindowMs).toISOString(),
+        reconnectDeadline: reconnectDeadline(disconnectedAt).toISOString(),
       });
     } else {
       io.to(`game:${gameId}`).emit("game:player-disconnected", {
         userId: socket.userId,
         displayName: socket.displayName,
-        reconnectDeadline: new Date(Date.now() + reconnectWindowMs).toISOString(),
+        reconnectDeadline: reconnectDeadline(disconnectedAt).toISOString(),
       });
     }
 
@@ -882,7 +881,12 @@ function armReconnectDeadline(game, { userId, displayName, disconnectedAt }) {
         message: "Player did not reconnect. Score frozen.",
       });
     }
-  }, disconnectedAt.getTime() + reconnectWindowMs - Date.now());
+  }, reconnectDeadline(disconnectedAt));
+}
+
+/** When a player who left at `disconnectedAt` is frozen, unless they have come back. */
+function reconnectDeadline(disconnectedAt) {
+  return new Date(disconnectedAt.getTime() + reconnectWindowMs);
 }
 
 // ═══════════════════════════════════════════

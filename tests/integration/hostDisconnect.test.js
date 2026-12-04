@@ -12,8 +12,11 @@ const { RECONNECT_WINDOW_MS } = require("../../src/config/socketServer");
 let server;
 let api;
 
+// The reconnect window here, long enough for a player to come back well within it
+const WINDOW_MS = 1000;
+
 beforeAll(async () => {
-  server = await startServer({ reconnectWindowMs: 300 });
+  server = await startServer({ reconnectWindowMs: WINDOW_MS });
   api = client(server.url);
 });
 afterAll(() => server.close());
@@ -135,7 +138,7 @@ describe("a player who comes back within their window", () => {
     await told;
     await server.comeBack(hostToken, gameId);
 
-    await new Promise((resolve) => setTimeout(resolve, 600)); // twice the window
+    await new Promise((resolve) => setTimeout(resolve, 2 * WINDOW_MS));
 
     expect(ended).toEqual([]);
     expect((await api.get(`/games/${gameId}/state`, { token: hostToken })).body.game.status).toBe("IN_PROGRESS");
@@ -151,7 +154,7 @@ describe("a player who comes back within their window", () => {
     await emitAck(reloaded, "game:join", { gameId });
     hostSocket.close();
 
-    await new Promise((resolve) => setTimeout(resolve, 600)); // twice the window
+    await new Promise((resolve) => setTimeout(resolve, 2 * WINDOW_MS));
 
     expect(toldGone).toEqual([]);
     expect(ended).toEqual([]);
@@ -166,18 +169,19 @@ describe("a player who comes back within their window", () => {
     const frozen = record(hostSocket, "game:player-frozen");
     let told = nextEvent(hostSocket, "game:player-disconnected");
     friendSocket.close();
-    await told;
+    const first = await told;
     const back = await connectSocket(server.url, friendToken);
     await emitAck(back, "game:join", { gameId });
     // Gone again, past half the first window: frozen only a whole window after this
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise((resolve) => setTimeout(resolve, 0.6 * WINDOW_MS));
     told = nextEvent(hostSocket, "game:player-disconnected");
     back.close();
-    await told;
-    const leftAgainAt = Date.now();
+    const again = await told;
 
-    const { at } = await nextEvent(hostSocket, "game:player-frozen").then(() => ({ at: Date.now() }));
-    expect(at - leftAgainAt).toBeGreaterThanOrEqual(250);
+    await nextEvent(hostSocket, "game:player-frozen", () => true, 3 * WINDOW_MS);
+    const at = Date.now();
+    expect(Date.parse(again.reconnectDeadline) - Date.parse(first.reconnectDeadline)).toBeGreaterThanOrEqual(0.6 * WINDOW_MS);
+    expect(at).toBeGreaterThanOrEqual(Date.parse(again.reconnectDeadline));
     expect(frozen).toHaveLength(1);
   });
 });

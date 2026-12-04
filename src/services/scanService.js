@@ -53,7 +53,7 @@ async function scanLabel(userId, { imageBase64, mimeType = "image/jpeg" }) {
     confidenceLevel: getConfidenceLevel(matchResult.confidence),
     bottle: matchResult.bottle,
     alternatives: matchResult.alternatives,
-    noteRange, // ±2 range, never exact count (Section 2.5)
+    noteRange, // ±2 range, never exact count (Section 2.5); null until the bottle has notes
     // NEVER include tasting note content — reveal-proof (Section 2.6)
   };
 }

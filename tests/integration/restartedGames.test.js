@@ -5,7 +5,7 @@
  * restart, as a restart late in a round would find them.
  */
 const net = require("net");
-const { client, createUser, connectSocket, emitAck, nextEvent, prisma } = require("./helpers");
+const { client, createUser, connectSocket, emitAck, nextEvent, record, prisma } = require("./helpers");
 const { startApiProcess } = require("./apiProcess");
 
 const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz"; // tasting notes include blackberry, cedar, vanilla
@@ -191,4 +191,118 @@ describe("a restart while a player is disconnected", () => {
     expect(at).toBeGreaterThanOrEqual(deadline - 25);
     expect(at).toBeLessThan(deadline + 1500);
   }, 30000);
+});
+
+// While a deploy rolls, the old and new servers both run for a while: both take the game up, and
+// both run its deadlines. The host has a socket on each, so sees what either tells the room.
+describe("two servers running the same game's deadlines", () => {
+  /** `count` servers started at once, and the game's players rejoined on each. */
+  async function startServers(count, game) {
+    const apis = await Promise.all(Array.from({ length: count }, () => startApi()));
+    const rooms = [];
+    for (const api of apis) rooms.push(await rejoin(api, game));
+    return { apis, rooms };
+  }
+
+  test("reveal the round once, and start the next round once", async () => {
+    const before = await startApi();
+    const game = await startedGame(before);
+    await before.stop();
+    await roundDeadlineIn(game.gameId, 4000);
+
+    const { apis, rooms } = await startServers(2, game);
+    const hostSockets = rooms.map(({ players }) => players[0]);
+    const reveals = hostSockets.map((s) => record(s, "game:round-reveal"));
+    const roundStarts = hostSockets.map((s) => record(s, "game:round-start"));
+
+    await Promise.race(hostSockets.map((s) => nextEvent(s, "game:round-start", (d) => d.roundNumber === 2, 15000)));
+    await new Promise((resolve) => setTimeout(resolve, 1500)); // time for a second one to come
+
+    expect(reveals.flat().map((d) => d.roundNumber)).toEqual([1]);
+    expect(roundStarts.flat().map((d) => d.roundNumber)).toEqual([2]);
+    // Each player was skipped once for the round they didn't guess in
+    const state = await client(apis[0].url).get(`/games/${game.gameId}/state`, { token: game.tokens[0] });
+    expect(state.body.players.map((p) => p.guessCount)).toEqual([1, 1]);
+  }, 40000);
+
+  test("start the next round once after a reveal", async () => {
+    const before = await startApi();
+    const game = await startedGame(before);
+    const revealed = nextEvent(game.players[0], "game:round-reveal", (d) => d.roundNumber === 1);
+    await emitAck(game.players[0], "game:guess", { gameId: game.gameId, guessText: "blackberry" });
+    await emitAck(game.players[1], "game:guess", { gameId: game.gameId, guessText: "cedar" });
+    await revealed;
+    await before.stop();
+
+    const { apis, rooms } = await startServers(2, game);
+    const hostSockets = rooms.map(({ players }) => players[0]);
+    const roundStarts = hostSockets.map((s) => record(s, "game:round-start"));
+
+    await Promise.race(hostSockets.map((s) => nextEvent(s, "game:round-start", (d) => d.roundNumber === 2, 15000)));
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    expect(roundStarts.flat().map((d) => d.roundNumber)).toEqual([2]);
+    // Starting a round another server has started is no fault
+    for (const api of apis) expect(api.output()).not.toMatch(/failed/);
+  }, 40000);
+
+  test("don't start a round after one the other server has started already", async () => {
+    const api = await startApi();
+    const game = await startedGame(api);
+    const revealed = nextEvent(game.players[0], "game:round-reveal", (d) => d.roundNumber === 1);
+    await emitAck(game.players[0], "game:guess", { gameId: game.gameId, guessText: "blackberry" });
+    await emitAck(game.players[1], "game:guess", { gameId: game.gameId, guessText: "cedar" });
+    await revealed;
+    const roundStarts = record(game.players[0], "game:round-start");
+    // In the 3 s after the reveal, the other server has started round 2
+    await prisma.round.create({ data: { gameId: game.gameId, roundNumber: 2 } });
+    await prisma.game.update({ where: { id: game.gameId }, data: { currentRound: 2, roundStartedAt: new Date() } });
+
+    await new Promise((resolve) => setTimeout(resolve, 4500));
+
+    expect(roundStarts).toEqual([]);
+  }, 30000);
+
+  test("start the next round after a reveal by the other server, which then stopped", async () => {
+    const before = await startApi();
+    const game = await startedGame(before);
+    await before.stop();
+    const deadline = await roundDeadlineIn(game.gameId, 3000);
+    const after = await startApi();
+    const { players } = await rejoin(after, game);
+    const round2 = timedEvent(players[0], "game:round-start", (d) => d.roundNumber === 2, 15000);
+    // The other server revealed round 1 just before its deadline, and stopped before round 2
+    const revealedAt = deadline - 500;
+    await prisma.round.updateMany({ where: { gameId: game.gameId, roundNumber: 1 }, data: { endedAt: new Date(revealedAt) } });
+
+    const { at } = await round2;
+    expect(at).toBeGreaterThanOrEqual(revealedAt + 3000 - 25);
+    expect(at).toBeLessThan(revealedAt + 3000 + 1500);
+  }, 30000);
+
+  test("end the game once for a host who didn't come back", async () => {
+    const before = await startApi();
+    const game = await startedGame(before);
+    const [hostSocket, friendSocket] = game.players;
+    const told = nextEvent(friendSocket, "game:host-disconnected");
+    hostSocket.close();
+    await told;
+    await before.stop();
+    const hostId = (await prisma.game.findUnique({ where: { id: game.gameId } })).hostId;
+    await reconnectDeadlineIn(game.gameId, hostId, 4000);
+
+    const apis = await Promise.all([startApi(), startApi()]);
+    const friendSockets = [];
+    for (const api of apis) {
+      const socket = await connect(api.url, game.tokens[1]);
+      await emitAck(socket, "game:join", { gameId: game.gameId });
+      friendSockets.push(socket);
+    }
+    const ends = friendSockets.map((s) => record(s, "game:ended"));
+
+    await Promise.race(friendSockets.map((s) => nextEvent(s, "game:ended", () => true, 15000)));
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    expect(ends.flat()).toEqual([expect.objectContaining({ reason: "HOST_DISCONNECTED" })]);
+  }, 40000);
 });

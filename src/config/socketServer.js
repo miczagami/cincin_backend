@@ -290,16 +290,18 @@ async function handleStartGame(socket, gameId) {
 }
 
 /**
- * Start a new simultaneous round for multi-device games.
+ * Start a new simultaneous round for multi-device games, the one after `revealedRound`.
  * All active players get the round timer and submit within it.
+ * Another server may start it at the same time (a restart's overlap): only the one that creates
+ * the round opens it, and once the game has moved past `revealedRound`, nothing is started.
  */
-async function startNewRound(gameId) {
+async function startNewRound(gameId, revealedRound) {
   const game = await prisma.game.findUnique({
     where: { id: gameId },
     include: { players: true },
   });
 
-  if (!game || game.status !== "IN_PROGRESS") return;
+  if (!game || game.status !== "IN_PROGRESS" || game.currentRound !== revealedRound) return;
 
   const newRoundNumber = game.currentRound + 1;
 
@@ -309,9 +311,11 @@ async function startNewRound(gameId) {
     return;
   }
 
-  await prisma.round.create({
-    data: { gameId, roundNumber: newRoundNumber },
+  const { count } = await prisma.round.createMany({
+    data: [{ gameId, roundNumber: newRoundNumber }],
+    skipDuplicates: true,
   });
+  if (!count) return; // another server has started it
 
   await beginRound(gameId, newRoundNumber);
 }
@@ -353,6 +357,11 @@ function armRoundDeadline(gameId, roundNumber, ms) {
   schedule(() => handleRoundTimeout(gameId, roundNumber), ms);
 }
 
+/** Start the round after `revealedRound`, revealed at `revealedAt`, NEXT_ROUND_DELAY_MS after its reveal. */
+function armNextRound(gameId, revealedRound, revealedAt) {
+  schedule(() => startNewRound(gameId, revealedRound), revealedAt.getTime() + NEXT_ROUND_DELAY_MS - Date.now());
+}
+
 /**
  * Run `task` (async) in `ms`, or at once if `ms` has passed. A fault is reported: nobody waits on
  * a timer.
@@ -392,7 +401,7 @@ async function resumeLiveGames() {
     const [round] = game.rounds;
     if (!round || round.roundNumber !== game.currentRound) continue;
     if (round.endedAt) {
-      schedule(() => startNewRound(game.id), round.endedAt.getTime() + NEXT_ROUND_DELAY_MS - now);
+      armNextRound(game.id, round.roundNumber, round.endedAt);
     } else if (game.roundStartedAt) {
       armRoundDeadline(game.id, round.roundNumber, game.roundStartedAt.getTime() + game.roundTimerSecs * 1000 - now);
     }
@@ -525,8 +534,16 @@ async function handleRoundTimeout(gameId, roundNumber) {
     include: { guesses: true },
   });
 
-  // Already revealed (everyone submitted before the timer ran out)
-  if (!round || round.endedAt) return;
+  if (!round) return;
+  // Already revealed (everyone submitted before the timer ran out, or another server's deadline).
+  // The server that revealed it may have stopped before the next round: it starts from here too,
+  // NEXT_ROUND_DELAY_MS after the reveal, unless it has started by then
+  if (round.endedAt) {
+    armNextRound(gameId, roundNumber, round.endedAt);
+    return;
+  }
+  // Another server may run the same deadline: the one that ends the round skips and reveals
+  if (!(await endRound(round.id))) return;
 
   // Auto-skip players who didn't submit
   const submittedPlayerIds = new Set(round.guesses.map((g) => g.gamePlayerId));
@@ -541,14 +558,37 @@ async function handleRoundTimeout(gameId, roundNumber) {
     }
   }
 
-  await revealRoundResults(gameId, roundNumber);
+  await announceReveal(gameId, roundNumber);
 }
 
 /**
- * Reveal round results to all players simultaneously (delayed reveal).
- * Per Section 4.6: reveal which notes were claimed but not by whom.
+ * End the round, `roundId`, unless it has ended already. Resolves to whether this call ended it:
+ * a round is revealed once, by the call that ended it, however many servers or players reach its
+ * end at once.
+ */
+async function endRound(roundId) {
+  const { count } = await prisma.round.updateMany({
+    where: { id: roundId, endedAt: null },
+    data: { endedAt: new Date() },
+  });
+  return count > 0;
+}
+
+/**
+ * Reveal round results to all players simultaneously (delayed reveal), once the round has ended
+ * here (a round already ended has been revealed).
  */
 async function revealRoundResults(gameId, roundNumber) {
+  const round = await prisma.round.findFirst({ where: { gameId, roundNumber } });
+  if (!round || round.endedAt || !(await endRound(round.id))) return;
+  await announceReveal(gameId, roundNumber);
+}
+
+/**
+ * Tell the room round `roundNumber` has ended: which notes were claimed but not by whom (Section
+ * 4.6), and each player their own result. Then end the game, or start the next round.
+ */
+async function announceReveal(gameId, roundNumber) {
   const round = await prisma.round.findFirst({
     where: { gameId, roundNumber },
     include: {
@@ -559,14 +599,6 @@ async function revealRoundResults(gameId, roundNumber) {
         include: { tastingNote: { select: { note: true, genericNote: true } } },
       },
     },
-  });
-
-  if (!round || round.endedAt) return;
-
-  // End the round
-  await prisma.round.update({
-    where: { id: round.id },
-    data: { endedAt: new Date() },
   });
 
   // Build reveal data — notes claimed this round (without attribution)
@@ -637,7 +669,7 @@ async function revealRoundResults(gameId, roundNumber) {
   }
 
   // Auto-advance to next round after a brief delay
-  schedule(() => startNewRound(gameId), NEXT_ROUND_DELAY_MS);
+  schedule(() => startNewRound(gameId, roundNumber), NEXT_ROUND_DELAY_MS);
 }
 
 const END_FAILED = "The game could not be ended. Please try again.";

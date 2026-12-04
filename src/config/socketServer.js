@@ -23,10 +23,6 @@ let io = null;
 // leaving, as they rejoin the server that takes over
 let closing = false;
 
-// ─── Active game room state (in-memory + Redis backed) ───
-// Key: gameId → { players: Map<socketId, playerInfo>, timers: {}, roundState: {} }
-const gameRooms = new Map();
-
 // ─── Games whose room was told their end failed ───
 // By game ID: game:end-failed went to the room, so a player who comes back is told too, until the
 // game is told it ended or is seen not in progress. Held in this process, as the ends running are
@@ -734,7 +730,6 @@ async function announceEnded(gameId, reason, { userId, unread = false, cancelled
   for (const socket of await io.in(`game:${gameId}`).fetchSockets()) {
     socket.emit("game:ended", { gameId, reason, status, results: room?.isInGame(socket.data.userId) ? room.results : null });
   }
-  gameRooms.delete(gameId);
 }
 
 // ═══════════════════════════════════════════

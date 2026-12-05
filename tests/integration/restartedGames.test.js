@@ -507,9 +507,7 @@ describe("the API stopping while a deadline runs", () => {
       stopped = before.stop();
       await waitFor(() => before.output().includes("SIGTERM received"));
       b.players[1].emit("game:guess", { gameId: b.gameId, guessText: "cedar" }, () => {});
-      while (await prisma.guess.count({ where: { round: { gameId: b.gameId, roundNumber: 1 } } }) < 2) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
+      await waitFor(async () => (await prisma.guess.count({ where: { round: { gameId: b.gameId, roundNumber: 1 } } })) === 2);
       await release();
       expect(await bReveal).toMatchObject({ roundNumber: 1 });
       expect(await stopped).toBe(0);
@@ -521,9 +519,10 @@ describe("the API stopping while a deadline runs", () => {
     }
   }, 30000);
 
-  test("stops in time even when what it is finishing holds a player's row", async () => {
+  test("stops in time even when what it is finishing holds a player's row, recording the others", async () => {
     const before = await startApi();
     const game = await startedGame(before);
+    const other = await startedGame(before);
     // A guess's score is being written when the API is told to stop, its player's row locked
     const release = await holdWrites({ op: "UPDATE", table: "game_players", where: `NEW."gameId" = '${game.gameId}' AND NEW."totalScore" <> OLD."totalScore"` });
     try {
@@ -532,11 +531,16 @@ describe("the API stopping while a deadline runs", () => {
       const stopping = Date.now();
       expect(await before.stop()).toBe(0);
       expect(Date.now() - stopping).toBeLessThan(DRAIN_MS + 4000);
-      expect(before.output()).toContain("[WS] players' sockets closing not recorded");
     } finally {
       await release();
       await clearWriteFault();
     }
+
+    // The player whose row was held has left as of the server's last beat; everyone else when it closed
+    const rows = await prisma.gamePlayer.findMany({ where: { gameId: { in: [game.gameId, other.gameId] } } });
+    const left = (gameId) => rows.filter((p) => p.gameId === gameId).map((p) => p.socketId === null && p.disconnectedAt !== null).sort();
+    expect(left(game.gameId)).toEqual([false, true]);
+    expect(left(other.gameId)).toEqual([true, true]);
   }, 40000);
 
   test("stops after 10 s, however long what it is finishing takes", async () => {

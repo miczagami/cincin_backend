@@ -15,7 +15,7 @@ const prisma = require("./database");
 const { getRedisClient, isRedisConnected } = require("./redis");
 const { authenticateAccessToken } = require("../middleware/auth");
 const { documentsStillRequired } = require("../services/consentService");
-const { AppError } = require("../utils/helpers");
+const { AppError, withTimeout } = require("../utils/helpers");
 const { reportError, errorLogText } = require("../monitoring");
 const { errorResponse } = require("../utils/errorStatus");
 
@@ -1079,17 +1079,19 @@ async function closeSocketServer(callback) {
     ]);
   }
   if (socketIds.length) {
-    const recorded = prisma.gamePlayer.updateMany({
-      where: { socketId: { in: socketIds }, game: { status: "IN_PROGRESS" } },
-      data: { socketId: null, disconnectedAt: new Date() },
+    // A row locked by work the drain gave up on is passed over, so it holds neither the others nor
+    // the stop: unrecorded, its player is gone as of this server's last beat instead
+    const recorded = prisma.$transaction(async (tx) => {
+      const free = await tx.$queryRaw`SELECT p.id FROM game_players p JOIN games g ON g.id = p."gameId"
+        WHERE p."socketId" = ANY(${socketIds}) AND g.status = 'IN_PROGRESS' FOR UPDATE OF p SKIP LOCKED`;
+      return tx.gamePlayer.updateMany({
+        where: { id: { in: free.map((row) => row.id) } },
+        data: { socketId: null, disconnectedAt: new Date() },
+      });
     });
     recorded.catch(() => {}); // given up on below, it may still fail as the process exits
-    // A row locked by work the drain gave up on would hold the write, and the stop, past its time:
-    // unrecorded, its player is gone as of this server's last beat instead
-    const gaveUp = new Promise((resolve, reject) => {
-      setTimeout(() => reject(new Error(`not written within ${CLOSE_WRITE_MS} ms`)), CLOSE_WRITE_MS).unref();
-    });
-    await Promise.race([recorded, gaveUp]).catch((err) => {
+    // A database too slow to answer doesn't hold the stop past its time either
+    await withTimeout(recorded, CLOSE_WRITE_MS, `not written within ${CLOSE_WRITE_MS} ms`).catch((err) => {
       console.error(`[WS] players' sockets closing not recorded: ${errorLogText(err)}`);
       reportError(err, { tags: { live_games: "shutdown" } });
     });

@@ -271,10 +271,10 @@ function stripeWithMockedCalls(api) {
   return Stripe;
 }
 
-/** Resolves once `check()` holds, checked every 50 ms, for up to `timeoutMs`. */
+/** Resolves once `check()` (or the promise it returns) holds, checked every 50 ms, for up to `timeoutMs`. */
 async function waitFor(check, timeoutMs = 10000) {
   const deadline = Date.now() + timeoutMs;
-  while (!check()) {
+  while (!(await check())) {
     if (Date.now() > deadline) throw new Error("timed out waiting");
     await new Promise((resolve) => setTimeout(resolve, 50));
   }

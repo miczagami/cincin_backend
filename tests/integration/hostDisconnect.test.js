@@ -290,6 +290,36 @@ describe("a player out of the game", () => {
     expect(await second).toMatchObject({ status: 400, body: { error: "Already opted out" } });
   });
 
+  test("frozen while their opt-out was being written, is told their score is frozen", async () => {
+    const { gameId, friendToken, hostSocket, friendSocket } = await startSocketGame();
+    sockets.push(hostSocket, friendSocket);
+    const friend = await prisma.gamePlayer.findFirst({ where: { gameId, socketId: friendSocket.id } });
+    // The friend's row is held while their opt-out, which read them still in, waits to write it; the
+    // freeze lands first
+    let release;
+    const released = new Promise((resolve) => { release = resolve; });
+    let locked;
+    const lockedYet = new Promise((resolve) => { locked = resolve; });
+    const freezing = prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM game_players WHERE id = ${friend.id} FOR UPDATE`;
+      locked();
+      await released;
+      await tx.gamePlayer.update({ where: { id: friend.id }, data: { status: "FROZEN", socketId: null } });
+    }, { timeout: 30000 });
+    let answer;
+    try {
+      await lockedYet;
+      answer = api.post(`/games/${gameId}/opt-out`, {}, { token: friendToken });
+      await writeWaitingForRow();
+    } finally {
+      release();
+      await freezing;
+    }
+
+    expect(await answer).toMatchObject({ status: 400, body: { error: "Your score is frozen" } });
+    expect(await prisma.gamePlayer.findUnique({ where: { id: friend.id } })).toMatchObject({ status: "FROZEN" });
+  });
+
   test("opted out, can't join the game again", async () => {
     const { gameId, friendToken, hostSocket, friendSocket } = await startSocketGame();
     sockets.push(hostSocket, friendSocket);

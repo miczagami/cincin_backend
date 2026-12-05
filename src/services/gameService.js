@@ -303,6 +303,15 @@ function notInLobby(status) {
 // write that needs it says so itself, so a freeze or an opt-out landing meanwhile stops it
 const STILL_IN_GAME = { status: { notIn: ["FROZEN", "OPTED_OUT"] } };
 
+/**
+ * The refusal for a player a STILL_IN_GAME write found out of the game: frozen, or opted out (when
+ * `optedOut` is what they are told).
+ */
+async function outOfGame(gamePlayerId, optedOut) {
+  const { status } = await prisma.gamePlayer.findUnique({ where: { id: gamePlayerId }, select: { status: true } });
+  return new AppError(status === "FROZEN" ? "Your score is frozen" : optedOut, 400);
+}
+
 const lobbyExpired = () => new AppError("This game lobby has expired.", 400);
 
 // ═══════════════════════════════════════════
@@ -595,8 +604,7 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
     }),
   ]).catch(async (err) => {
     if (err?.code !== "P2025") throw err;
-    const { status } = await prisma.gamePlayer.findUnique({ where: { id: player.id }, select: { status: true } });
-    throw new AppError(status === "FROZEN" ? "Your score is frozen" : "You have opted out", 400);
+    throw await outOfGame(player.id, "You have opted out");
   });
 
   return {
@@ -884,9 +892,7 @@ async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null } 
       });
     } catch (err) {
       if (err?.code !== "P2025") throw err;
-      // Frozen or opted out (a double tap) meanwhile
-      const { status } = await prisma.gamePlayer.findUnique({ where: { id: player.id }, select: { status: true } });
-      throw new AppError(status === "FROZEN" ? "Your score is frozen" : "Already opted out", 400);
+      throw await outOfGame(player.id, "Already opted out"); // frozen, or opted out (a double tap), meanwhile
     }
   }
 

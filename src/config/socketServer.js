@@ -476,7 +476,7 @@ async function resumeLiveGames() {
       armRoundDeadline(game.id, round.roundNumber, require("../services/gameService").roundDeadline(game));
     }
     for (const player of game.players) {
-      const absence = player.socketId ? absenceWithServer(player) : absenceSince(player.disconnectedAt);
+      const absence = player.socketId ? absenceWithServer(player, game) : absenceSince(player.disconnectedAt);
       armReconnectDeadline(game, { userId: player.userId, displayName: player.user.displayName, ...absence });
     }
   }
@@ -915,12 +915,13 @@ const onStoppedServer = (before) => ({ status: "ACTIVE", socketId: { not: null }
 const absenceSince = (disconnectedAt) => ({ leftAt: disconnectedAt, stillLeft: { disconnectedAt, ...LEFT_GAME } });
 
 /**
- * A player, `row` (with its instance), on a server that has stopped beating: they left at its last
- * beat, and are still gone while it hasn't beaten since (a server that only stalled beats again)
- * and they haven't joined elsewhere (armReconnectDeadline).
+ * A player, `row` (with its instance), of `game`, on a server that has stopped beating: they left
+ * at its last beat, or at the game's start if that came later (they were in its lobby, which a
+ * player can sit in without coming back), and are still gone while the server hasn't beaten since
+ * (a server that only stalled beats again) and they haven't joined elsewhere (armReconnectDeadline).
  */
-const absenceWithServer = ({ socketId, instanceId, instance }) => ({
-  leftAt: instance.beatAt,
+const absenceWithServer = ({ socketId, instanceId, instance }, game) => ({
+  leftAt: game.startedAt > instance.beatAt ? game.startedAt : instance.beatAt,
   stillLeft: { status: "ACTIVE", socketId, instanceId, instance: { beatAt: instance.beatAt } },
 });
 

@@ -517,12 +517,15 @@ describe("the API stopping while a deadline runs", () => {
 
 /**
  * Move the last beat of the server the game's players are on to 2 minutes before a deadline `ms`
- * from now. Resolves to the deadline.
+ * from now, and the game's start (if it has started) a minute before that beat, as a game played
+ * for a while before its server stopped. Resolves to the deadline.
  */
 async function lastBeatIn(gameId, ms) {
   const deadline = Date.now() + ms;
+  const beatAt = new Date(deadline - RECONNECT_WINDOW_MS);
   const { instanceId } = await prisma.gamePlayer.findFirst({ where: { gameId, instanceId: { not: null } } });
-  await prisma.apiInstance.update({ where: { id: instanceId }, data: { beatAt: new Date(deadline - RECONNECT_WINDOW_MS) } });
+  await prisma.apiInstance.update({ where: { id: instanceId }, data: { beatAt } });
+  await prisma.game.updateMany({ where: { id: gameId, startedAt: { not: null } }, data: { startedAt: new Date(beatAt.getTime() - 60000) } });
   return deadline;
 }
 
@@ -746,7 +749,7 @@ describe("a player who has moved to the new server before the old one stops", ()
 });
 
 describe("a lobby whose server stopped", () => {
-  test("is started with its players in play", async () => {
+  test("is started with its players in play, each with a whole window from the start", async () => {
     const before = await startApi();
     const rest = client(before.url);
     const host = await createUser({ name: "Lobby Host" });
@@ -758,6 +761,8 @@ describe("a lobby whose server stopped", () => {
     for (const token of tokens) await emitAck(await connect(before.url, token), "game:join", { gameId });
     await before.stop();
     await leftLongAgo(gameId);
+    // The lobby waited long after its server stopped beating
+    await lastBeatIn(gameId, -60000);
 
     const after = await startApi();
     const hostSocket = await connect(after.url, tokens[0]);

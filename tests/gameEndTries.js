@@ -13,9 +13,10 @@ function answerLost(message) {
 }
 
 // A later try of an End: it finds nothing left to end, and the game ended at the time `endedAt`
-// gives (read when the try runs, so it can be the time the first try committed)
-const laterTryFindsEnded = (endedAt) => async (end) => end({
-  game: { updateMany: async () => ({ count: 0 }), findUnique: async () => ({ endedAt: endedAt() }) },
+// gives (read when the try runs, so it can be the time the first try committed): completed by the
+// host's End, unless `status` and `endReason` say how else
+const laterTryFindsEnded = (endedAt, { status = "COMPLETED", endReason = "HOST_ENDED" } = {}) => async (end) => end({
+  game: { updateMany: async () => ({ count: 0 }), findUnique: async () => ({ status, endedAt: endedAt(), endReason }) },
 });
 
 module.exports = { answerLost, laterTryFindsEnded };

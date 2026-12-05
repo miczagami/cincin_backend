@@ -406,16 +406,61 @@ test("the last opt-out's end whose first try commits late, and whose second is c
   }
 });
 
-// It is answered with the game completed, though not by it, and not read
-test("a late end of a game another end completed, whose first try fails and every read after, is answered with the game completed", async () => {
+// It is answered with the game as the later try read it, completed, though not by it, and not read after
+test("a late end of a game another end completed, whose first try fails and every read after, is answered with how that end ended it", async () => {
+  const endedAt = new Date("2026-11-29T09:30:00Z");
   prisma.$transaction
     .mockImplementationOnce(async () => { throw new Error("Connection reset by peer"); })
-    .mockImplementation(laterTryFindsEnded(() => new Date("2026-11-29T09:30:00Z")));
+    .mockImplementation(laterTryFindsEnded(() => endedAt));
   prisma.game.findUnique.mockImplementation(async () => { throw new Error("Connection refused (late end)"); });
 
   expect(await gameService.endGameOnce("game-1", "ALL_OPTED_OUT")).toEqual({
-    game: { id: "game-1", status: "COMPLETED" }, endedNow: false, waited: false, unread: true,
+    game: { id: "game-1", status: "COMPLETED", endedAt, endReason: "HOST_ENDED" }, endedNow: false, waited: false, unread: true,
   });
+});
+
+// The game expired, or was cancelled, after the end's first try failed (#53): the expiry stands,
+// though the later try reads that the game ended at the very time this end would have ended it, and
+// the end is refused as for an ended game
+test.each(["EXPIRED", "CANCELLED"])("an end tried again that finds the game %s at the time it was to end it is refused, and records nothing", async (status) => {
+  let tried = null;
+  prisma.$transaction
+    .mockImplementationOnce(async (end) => end({
+      game: { updateMany: async ({ data }) => { tried = data; throw new Error("Connection reset by peer"); } },
+    }))
+    .mockImplementation(laterTryFindsEnded(() => tried.endedAt, { status, endReason: null }));
+  prisma.game.findUnique.mockImplementation(async () => ({ ...GAME, status, endedAt: tried.endedAt, players: [PLAYER] }));
+
+  await expect(gameService.endGameOnce("game-1", "ALL_OPTED_OUT")).rejects.toMatchObject({ message: "Game is not in progress", statusCode: 400 });
+  expect(palateProfileService.recordGameResults).not.toHaveBeenCalled();
+});
+
+// As the later try read the game, though no read of it works after
+test("an end tried again that finds the game expired, and can't read it after, is refused", async () => {
+  prisma.$transaction
+    .mockImplementationOnce(async () => { throw new Error("Connection reset by peer"); })
+    .mockImplementation(laterTryFindsEnded(() => new Date("2026-11-29T09:30:00Z"), { status: "EXPIRED", endReason: null }));
+  prisma.game.findUnique.mockImplementation(async () => { throw new Error("Connection refused (late end)"); });
+
+  await expect(gameService.endGameOnce("game-1", "ALL_OPTED_OUT")).rejects.toMatchObject({ message: "Game is not in progress", statusCode: 400 });
+});
+
+// The tries' faults came to nothing: the game had expired, and stays so, so the end has nothing to
+// report or tell the room
+test("an end whose tries all fail, and finds the game expired, tells the room nothing and reports nothing", async () => {
+  prisma.$transaction.mockRejectedValue(new Error("Connection reset by peer"));
+  prisma.game.findUnique.mockImplementation(async ({ select }) => (select
+    ? { status: "EXPIRED", endedAt: new Date("2026-11-29T09:30:00Z"), endReason: null } : { ...GAME, status: "EXPIRED" }));
+  const room = await hostInRoom("game-1");
+  try {
+    expect(await endGame("game-1", "ALL_OPTED_OUT")).toBe(true);
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(3);
+    expect(await room.toldSoFar()).toEqual([]);
+    expect(await sentry.events()).toEqual([]);
+  } finally {
+    room.close();
+  }
 });
 
 // It is answered with the game as the check read it, which it did not end

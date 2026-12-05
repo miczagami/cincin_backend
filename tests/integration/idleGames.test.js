@@ -8,9 +8,10 @@
  */
 const {
   startServer, client, createUser, newGameCode, connectSocket, emitAck, holdWrites, faultedWriteStarted,
-  writeWaitingForRow, clearWriteFault, prisma,
+  writeWaitingForRow, clearWriteFault, record, waitFor, prisma,
 } = require("./helpers");
 const { expireIdleGames, cancelExpiredLobbies } = require("../../src/jobs/cronScheduler");
+const gameService = require("../../src/services/gameService");
 
 const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz";
 const MINUTE = 60 * 1000;
@@ -195,18 +196,19 @@ test("a game its host ends after the sweep found it idle keeps the host's end", 
 // stands, and the end is refused as for any game that has ended
 describe("an end that comes to a game as it expires", () => {
   /**
-   * Expire the game as the sweep does, holding the write until `whileHeld` has come to end it and
-   * is waiting on the game: resolves to what `whileHeld` resolves to.
+   * Expire the game as the sweep does (or end it as `status` says), holding the write until
+   * `whileHeld` has come to end it and is `waiting` (by default, on the game): resolves to what
+   * `whileHeld` resolves to.
    */
-  async function endedAsItExpires(gameId, expire, whileHeld) {
-    const release = await holdWrites({ op: "UPDATE", table: "games", where: `NEW.id = '${gameId}' AND NEW.status = 'EXPIRED'` });
+  async function endedAsItExpires(gameId, expire, whileHeld, { status = "EXPIRED", waiting = writeWaitingForRow } = {}) {
+    const release = await holdWrites({ op: "UPDATE", table: "games", where: `NEW.id = '${gameId}' AND NEW.status = '${status}'` });
     let ending;
     let expiring;
     try {
       expiring = expire();
       await faultedWriteStarted();
       ending = whileHeld();
-      await writeWaitingForRow();
+      await waiting();
     } finally {
       await release();
       await clearWriteFault();
@@ -247,14 +249,71 @@ describe("an end that comes to a game as it expires", () => {
     }
   });
 
-  test("the last player opting out keeps their locked score, and the game stays expired", async () => {
+  // The end the last opt-out starts is nobody's to answer: it ended, so there is nothing to report,
+  // and the room is told nothing
+  test("the last player opting out keeps their locked score, the room isn't told, and the game stays expired", async () => {
     const game = await strandedGame();
+    const socket = await connectSocket(server.url, game.token);
+    try {
+      await emitAck(socket, "game:join", { gameId: game.gameId });
+      const told = { ended: record(socket, "game:ended"), endFailed: record(socket, "game:end-failed") };
 
-    const optedOut = await endedAsItExpires(game.gameId, expiredNow(game.gameId),
-      () => api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.token }));
+      const optedOut = await endedAsItExpires(game.gameId, expiredNow(game.gameId),
+        () => api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.token }));
 
-    expect(optedOut).toMatchObject({ status: 200, body: { message: "Score locked" } });
-    expect(await statusOf(game)).toBe("EXPIRED");
+      expect(optedOut).toMatchObject({ status: 200, body: { message: "Score locked" } });
+      // A broadcast to the room reaches the socket before the server answers its next event
+      await emitAck(socket, "game:ping", { gameId: game.gameId });
+      expect(told).toEqual({ ended: [], endFailed: [] });
+      expect(await statusOf(game)).toBe("EXPIRED");
+    } finally {
+      socket.close();
+    }
+  });
+
+  // The host's End over REST comes to end the game, and their End over a socket waits on it
+  test("an End that waits on another End of the game as it expires is refused too", async () => {
+    const game = await strandedGame();
+    const socket = await connectSocket(server.url, game.token);
+    const endOnce = jest.spyOn(gameService, "endGameOnce");
+    try {
+      await emitAck(socket, "game:join", { gameId: game.gameId });
+
+      const [overApi, overSocket] = await endedAsItExpires(game.gameId, expiredNow(game.gameId), () => Promise.all([
+        hostEnd(game),
+        writeWaitingForRow().then(() => socket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId })),
+      ]), { waiting: () => waitFor(() => endOnce.mock.calls.length > 0) });
+
+      expect(overApi).toMatchObject({ status: 400, body: { error: "Game is not in progress" } });
+      expect(overSocket).toEqual({ success: false, error: "Game is not in progress" });
+      expect(await statusOf(game)).toBe("EXPIRED");
+    } finally {
+      endOnce.mockRestore();
+      socket.close();
+    }
+  });
+
+  // No route ends a lobby through an end today (a socket End cancels it, and REST refuses it), so the
+  // end is driven as the service runs it
+  describe("an end of a lobby", () => {
+    const lobbyGame = () => strandedGame({ status: "LOBBY", startedAt: null, roundStartedAt: null, rounds: undefined });
+
+    test("completes it, unplayed", async () => {
+      const game = await lobbyGame();
+
+      expect(await gameService.endGameOnce(game.gameId, "HOST_ENDED")).toMatchObject({ endedNow: true });
+      expect(await statusOf(game)).toBe("COMPLETED");
+    });
+
+    test("that comes to it as its host cancels it is refused, and the lobby stays cancelled", async () => {
+      const game = await lobbyGame();
+
+      const ending = await endedAsItExpires(game.gameId, () => gameService.cancelLobby(game.gameId),
+        () => gameService.endGameOnce(game.gameId, "HOST_ENDED").catch((err) => err), { status: "CANCELLED" });
+
+      expect(ending).toMatchObject({ message: "Game is not in progress", statusCode: 400 });
+      expect(await statusOf(game)).toBe("CANCELLED");
+    });
   });
 });
 

@@ -31,7 +31,7 @@ export default function UserDetail() {
             <p className="crumbs"><Link to="/users">Players</Link> /</p>
             <h1>{u.displayName} <AccountBadges user={u} /></h1>
             {flash}
-            {self && <p className="banner">This is your own account: support changes to it are refused.</p>}
+            {self && <p className="banner">This is your own account: support changes to it are refused, except granting extra scans.</p>}
             {u.deletedAt && !u.purgedAt && (
               <p className="banner banner-danger">
                 Deleted {fmtDate(u.deletedAt)}. Restorable until {fmtDate(u.graceEndsAt)}; after that the daily purge erases it.
@@ -74,6 +74,13 @@ export default function UserDetail() {
                   confirm={`They have used ${u.monthlyScansUsed} scan(s) this month. They get the full allowance back.`}
                   run={() => api.post(`${path}/reset-scans`)} onDone={done("Scans reset.")} />
               )}
+              {isAdmin(staff) && open && (
+                <ActionButton label="Grant extra scans" needsReason
+                  confirm={`Extra scans are used once a month's free scans run out, and carry over to later months until used. ${self ? "This is your own account: the grant is in the audit log." : `They have ${u.bonusScans}.`}`}
+                  fields={[{ name: "amount", label: "Extra scans", type: "number", min: 1, max: 1000 }]}
+                  run={(v) => api.post(`${path}/grant-scans`, { amount: Number(v.amount), reason: v.reason })}
+                  onDone={(r) => done(`Extra scans granted. They now have ${r.bonusScans}.`)()} />
+              )}
               {isAdmin(staff) && open && !u.paidSubscriptionActive && (
                 <ActionButton label={u.compActive ? "Add comped Pro days" : "Comp Pro"} needsReason disabled={self}
                   confirm={u.compActive ? `Adds days after the comp's current end (${fmtDay(u.compProUntil)}).` : "The player gets Pro without paying, until it runs out. Then they go back to Free."}
@@ -110,6 +117,7 @@ export default function UserDetail() {
                   ["Comped Pro", u.compActive ? `Until ${fmtDate(u.compProUntil)}` : "—"],
                   ["Stripe customer", u.stripeDashboardUrl ? <a href={u.stripeDashboardUrl} target="_blank" rel="noreferrer">{u.stripeCustomerId}</a> : "—"],
                   ["Scans this month", u.subscriptionTier === "FREE" ? u.monthlyScansUsed : "Unlimited (Pro)"],
+                  ["Extra scans", u.bonusScans],
                 ]} />
               </Card>
               <Card title="Notifications">

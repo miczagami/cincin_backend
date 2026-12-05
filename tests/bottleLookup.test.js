@@ -4,7 +4,7 @@
  * the catalogue. The database and the Claude client are mocked; nothing calls the API.
  */
 const mockDb = {
-  user: { findUnique: jest.fn(), update: jest.fn() },
+  user: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
   bottle: { findMany: jest.fn(), findFirst: jest.fn(), create: jest.fn() },
   bottleScan: { create: jest.fn() },
   tastingNote: { findMany: jest.fn() },
@@ -28,6 +28,7 @@ const GRANGE = {
 beforeEach(() => {
   jest.clearAllMocks();
   mockDb.user.findUnique.mockResolvedValue({ subscriptionTier: "PRO" });
+  mockDb.user.updateMany.mockResolvedValue({ count: 1 });
   mockDb.bottleScan.create.mockResolvedValue({ id: "scan1" });
   mockDb.tastingNote.findMany.mockResolvedValue([]);
   mockDb.bottle.findMany.mockResolvedValue([]);
@@ -158,7 +159,7 @@ test("a manual lookup saves what the web finds and counts as a scan", async () =
   expect(mockCreateMessage.mock.calls[0][1].content).toMatch(/"penfolds"/);
   expect(result.map((b) => b.id)).toEqual(["g", "b"]);
   expect(mockDb.bottleScan.create.mock.calls[0][0].data).toEqual(expect.objectContaining({ inputMethod: "MANUAL_SEARCH", bottleId: "g" }));
-  expect(mockDb.user.update).toHaveBeenCalled();
+  expect(mockDb.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { monthlyScansUsed: { increment: 1 } } }));
 });
 
 test("a free player out of scans can't look bottles up", async () => {

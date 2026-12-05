@@ -68,6 +68,12 @@ router.post("/users/:id/age-verify", admin, [
   handle((req) => adminService.markAgeVerified(req.staff, req.params.id, req.body)));
 router.post("/users/:id/reset-scans", support, [id("id")], validate,
   handle((req) => adminService.resetScans(req.staff, req.params.id)));
+router.post("/users/:id/grant-scans", admin, [
+  id("id"),
+  body("amount").isInt({ min: 1, max: adminService.MAX_BONUS_SCANS }).withMessage(`Amount must be 1–${adminService.MAX_BONUS_SCANS}`).toInt(),
+  reason,
+], validate,
+  handle((req) => adminService.grantScans(req.staff, req.params.id, req.body.amount, req.body.reason)));
 router.post("/users/:id/comp-pro", admin,
   [id("id"), body("days").isInt({ min: 1, max: 366 }).withMessage("Days must be 1–366").toInt(), reason], validate,
   handle((req) => adminService.compPro(req.staff, req.params.id, req.body.days, req.body.reason)));

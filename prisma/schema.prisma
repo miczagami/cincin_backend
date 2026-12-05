@@ -54,6 +54,8 @@ model User {
   // Scan limits (free tier)
   monthlyScansUsed  Int       @default(0)
   scanResetDate     DateTime  @default(now())
+  // Extra scans staff granted (admin dashboard): used once this month's free scans run out, and kept from month to month
+  bonusScans        Int       @default(0)
 
   // Preferences
   drinkPreferences  DrinkCategory[]

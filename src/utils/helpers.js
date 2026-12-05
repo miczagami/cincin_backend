@@ -54,21 +54,24 @@ function getNoteCountRange(actualCount) {
 }
 
 /**
- * Check if a free-tier user has scans remaining this month (Section 8.1).
+ * Check if a free-tier user has scans remaining (Section 8.1): this month's free scans, then the
+ * extra scans staff granted them (bonusScans), which don't run out at the month's end.
  * Also handles monthly reset logic.
  */
 function checkScanLimit(user) {
   // Required here, not at the top: settingsService needs this module's AppError
   const monthlyScans = require("../services/settingsService").getSetting("freeMonthlyScans");
+  const bonus = Math.max(0, user.bonusScans || 0);
   const now = new Date();
   const resetDate = new Date(user.scanResetDate);
 
   if (now.getMonth() !== resetDate.getMonth() || now.getFullYear() !== resetDate.getFullYear()) {
-    return { allowed: true, remaining: monthlyScans, needsReset: true };
+    const remaining = monthlyScans + bonus;
+    return { allowed: remaining > 0, remaining, needsReset: true };
   }
 
-  const remaining = monthlyScans - user.monthlyScansUsed;
-  return { allowed: remaining > 0, remaining: Math.max(0, remaining), needsReset: false };
+  const remaining = Math.max(0, monthlyScans - user.monthlyScansUsed) + bonus;
+  return { allowed: remaining > 0, remaining, needsReset: false };
 }
 
 /**

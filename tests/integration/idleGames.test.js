@@ -192,9 +192,9 @@ test("a game its host ends after the sweep found it idle keeps the host's end", 
   expect(await endOf(game)).toEqual({ status: "COMPLETED", endReason: "HOST_ENDED" });
 });
 
-// Ends that read the game in progress, and come to end it once it has expired (#53): the expiry
-// stands, and the end is refused as for any game that has ended
-describe("an end that comes to a game as it expires", () => {
+// Ends that read the game in progress (or in its lobby), and come to end it once it has expired, or
+// been cancelled (#53): that stands, and the end is refused as for any game that has ended
+describe("an end that comes to a game as it ends otherwise", () => {
   /**
    * End the game otherwise, with `endOtherwise` (the sweep's expiry, or a cancel, as `status` says),
    * holding the write until `whileHeld` has come to end it and is `waiting` (by default, on the

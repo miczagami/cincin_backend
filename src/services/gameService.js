@@ -1286,8 +1286,8 @@ async function runEnd(gameId, reason, { userId }) {
     return findEndedGame(gameId);
   }).catch((err) => {
     if (!committed) throw err;
-    // A later try read the game expired, or cancelled: it didn't end here, and is refused below
-    if (!endedNow && endedUnplayed(checked?.status)) return { id: gameId, ...checked };
+    // A later try read the game expired, or cancelled: it didn't end here, and is refused (#53)
+    if (!endedNow && endedUnplayed(checked?.status)) throw new EndedOtherwise();
     console.error(`[Game] ended game ${gameId} not read, palate stats not recorded: ${err.message}`);
     reportError(taggedWithEnd(err, reason), { userId });
     unread = true;

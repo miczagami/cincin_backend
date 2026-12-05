@@ -1108,6 +1108,20 @@ class OverlappingEndFailed extends AppError {
 }
 
 /**
+ * An end refused because the game ended otherwise before it could end it: expired by the sweep, or
+ * cancelled (#53). It is refused as an end of any game that has ended is.
+ */
+class EndedOtherwise extends AppError {
+  constructor() {
+    super("Game is not in progress", 400);
+    this.endedOtherwise = true;
+  }
+}
+
+/** Whether a game in `status` ended without being played to its end: expired, or cancelled. */
+const endedOtherwise = (status) => status === "EXPIRED" || status === "CANCELLED";
+
+/**
  * End the game with `reason`. Resolves to { game, endedNow, waited, unread }: the game, with its
  * players and guesses, whether this call ended it, whether it waited on another end, and whether
  * the game this call ended could not be read after (then `game` is only its ID and how it ended). Ends of one game
@@ -1138,6 +1152,7 @@ async function endOrWaitOnEnd(gameId, reason, { userId }) {
     // It ended the game and couldn't read it (and reported that): this end is answered as it was
     if (ran?.unread) return { game: ran.game, endedNow: false, waited: true, unread: true };
     const game = await findEndedGame(gameId);
+    if (endedOtherwise(game.status)) throw new EndedOtherwise();
     if (game.status !== "COMPLETED") throw new OverlappingEndFailed();
     return { game, endedNow: false, waited: true };
   }
@@ -1216,8 +1231,10 @@ async function runEnd(gameId, reason, { userId }) {
       await addBonusPoints(tx, await commerceService.recordSponsoredBonuses(tx, gameId));
       return played;
     }
+    // A game that ended otherwise (expired, or cancelled) stays as it ended: only a lobby is
+    // completed here, unplayed (#53)
     const { count } = await tx.game.updateMany({
-      where: { id: gameId, status: { not: "COMPLETED" } },
+      where: { id: gameId, status: "LOBBY" },
       data: completed,
     });
     if (count || !again) return count;
@@ -1263,6 +1280,8 @@ async function runEnd(gameId, reason, { userId }) {
     unread = true;
     return { id: gameId, ...(endedNow ? completed : { status: "COMPLETED", ...checked }) };
   });
+  // The game expired, or was cancelled, before this end could complete it: it stays so (#53)
+  if (!endedNow && endedOtherwise(game.status)) throw new EndedOtherwise();
 
   // Update palate profile stats + trend snapshots for registered players. The game has ended by
   // now, and ending it again would find nothing to end, so a fault here is reported, not passed on.

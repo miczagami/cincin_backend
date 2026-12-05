@@ -191,6 +191,73 @@ test("a game its host ends after the sweep found it idle keeps the host's end", 
   expect(await endOf(game)).toEqual({ status: "COMPLETED", endReason: "HOST_ENDED" });
 });
 
+// Ends that read the game in progress, and come to end it once it has expired (#53): the expiry
+// stands, and the end is refused as for any game that has ended
+describe("an end that comes to a game as it expires", () => {
+  /**
+   * Expire the game as the sweep does, holding the write until `whileHeld` has come to end it and
+   * is waiting on the game: resolves to what `whileHeld` resolves to.
+   */
+  async function endedAsItExpires(gameId, expire, whileHeld) {
+    const release = await holdWrites({ op: "UPDATE", table: "games", where: `NEW.id = '${gameId}' AND NEW.status = 'EXPIRED'` });
+    let ending;
+    let expiring;
+    try {
+      expiring = expire();
+      await faultedWriteStarted();
+      ending = whileHeld();
+      await writeWaitingForRow();
+    } finally {
+      await release();
+      await clearWriteFault();
+    }
+    await expiring;
+    return ending;
+  }
+  // An async function, as Prisma runs a query only once it is awaited
+  const expiredNow = (gameId) => async () => prisma.game.updateMany({
+    where: { id: gameId, status: "IN_PROGRESS" }, data: { status: "EXPIRED", endedAt: new Date() },
+  });
+
+  test("the host's End over REST is refused, and the game stays expired", async () => {
+    const game = await strandedGame();
+
+    const ending = await endedAsItExpires(game.gameId, () => sweepAfter(31 * MINUTE), () => hostEnd(game));
+
+    expect(ending).toMatchObject({ status: 400, body: { error: "Game is not in progress" } });
+    expect(await statusOf(game)).toBe("EXPIRED");
+  });
+
+  test("the host's End over a socket is refused, the room isn't told it ended, and the game stays expired", async () => {
+    const game = await strandedGame();
+    const socket = await connectSocket(server.url, game.token);
+    try {
+      await emitAck(socket, "game:join", { gameId: game.gameId });
+      const told = [];
+      socket.on("game:ended", (data) => told.push(data));
+
+      const answer = await endedAsItExpires(game.gameId, expiredNow(game.gameId),
+        () => socket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId }));
+
+      expect(answer).toEqual({ success: false, error: "Game is not in progress" });
+      expect(told).toEqual([]);
+      expect(await statusOf(game)).toBe("EXPIRED");
+    } finally {
+      socket.close();
+    }
+  });
+
+  test("the last player opting out keeps their locked score, and the game stays expired", async () => {
+    const game = await strandedGame();
+
+    const optedOut = await endedAsItExpires(game.gameId, expiredNow(game.gameId),
+      () => api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.token }));
+
+    expect(optedOut).toMatchObject({ status: 200, body: { message: "Score locked" } });
+    expect(await statusOf(game)).toBe("EXPIRED");
+  });
+});
+
 test("an expired game shows as expired in its players' history, and counts as no game played", async () => {
   const game = await strandedGame();
   await prisma.guess.create({

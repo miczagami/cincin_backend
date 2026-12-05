@@ -805,6 +805,13 @@ async function endGame(gameId, reason, { userId, answered = false } = {}) {
     ({ endedNow, unread } = await gameService.endGameOnce(gameId, reason, { userId }));
   } catch (err) {
     if (err.waitedOnAnotherEnd) return false;
+    // The game expired, or was cancelled, before the end could complete it (#53): it has ended, and
+    // there is nothing to report or tell the room. The host's own End is refused as for a game that
+    // has ended.
+    if (err.endedOtherwise) {
+      if (answered) throw err;
+      return true;
+    }
     // The end tried again (each read of the live games tries a revealed last round's end again)
     // and failing again has nothing new to tell the room, or to report
     if (!answered && gamesToldEndFailed.has(gameId)) return false;

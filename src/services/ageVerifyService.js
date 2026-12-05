@@ -10,8 +10,12 @@ const { withReportDetail } = require("../monitoring");
 //  Spec ref: Section 7.3
 //  Architecture ref: Age Verification external service
 //
+//  Players declare their date of birth (declareAge): docs/adr/0001-self-declared-age-gate.md.
+//  The provider's ID check is the escalation: only a player who must prove their age
+//  (ageProofRequired) can start one.
+//
 //  Modular design — swap providers without touching routes.
-//  CinCin stores ONLY pass/fail + verified DOB. No ID images.
+//  CinCin stores ONLY pass/fail + DOB. No ID images.
 //
 //  Security model:
 //  - Webhooks are only a trigger. Results are fetched from the provider's
@@ -31,10 +35,50 @@ const DRINKING_AGE = {
   DEFAULT: 18,
 };
 
+// Older than this, a declared date of birth is taken for a mistake
+const MAX_AGE = 120;
+
 const requiredAgeFor = (region) => DRINKING_AGE[(region || "").toUpperCase()] || DRINKING_AGE.DEFAULT;
 
 /**
- * Initiate an age verification check.
+ * The player declares their date of birth (ADR 0001). Of age for the region, their age is verified
+ * as self-declared, keeping the date and region. Under it, nothing they entered is kept and they
+ * can't declare again: they must prove their age (an ID check, or proof shown to staff) to play.
+ * The answer doesn't name the required age, so it doesn't tell a player which date would pass.
+ *
+ * `dateOfBirth` is YYYY-MM-DD; `region` is one of DRINKING_AGE's (the route checks both).
+ */
+async function declareAge(userId, { dateOfBirth, region }) {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { ageVerified: true, ageProofRequired: true },
+  });
+  if (!user) throw new AppError("User not found", 404);
+  if (user.ageVerified) return { status: "already_verified" };
+  if (user.ageProofRequired) return { status: "proof_required" };
+
+  const dob = new Date(`${dateOfBirth}T00:00:00Z`);
+  const now = new Date();
+  if (Number.isNaN(dob.getTime()) || dob > now || calculateAge(dob) > MAX_AGE) {
+    throw new AppError("Give a real date of birth.", 400);
+  }
+  const regionCode = region.toUpperCase();
+  const ofAge = calculateAge(dob) >= requiredAgeFor(regionCode);
+
+  // Only while the player has neither verified nor been refused: of two declarations sent at once,
+  // the second changes nothing
+  const { count } = await prisma.user.updateMany({
+    where: { id: userId, ageVerified: false, ageProofRequired: null },
+    data: ofAge
+      ? { ageVerified: true, ageVerifiedAt: now, dateOfBirth: dob, ageVerifyRegion: regionCode, ageVerifyMethod: "SELF_DECLARED" }
+      : { ageProofRequired: "DECLARED_UNDER_AGE" },
+  });
+  if (count === 0) return declareAge(userId, { dateOfBirth, region }); // answered by what changed meanwhile
+  return { status: ofAge ? "verified" : "proof_required" };
+}
+
+/**
+ * Initiate an age verification check: for a player who must prove their age (ADR 0001).
  *
  * Flow (Onfido):
  * 1. Client calls this endpoint; we create an applicant and return an SDK token
@@ -45,13 +89,15 @@ const requiredAgeFor = (region) => DRINKING_AGE[(region || "").toUpperCase()] ||
 async function initiateVerification(userId, { region = "AU" } = {}) {
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true, email: true, displayName: true, ageVerified: true },
+    select: { id: true, email: true, displayName: true, ageVerified: true, ageProofRequired: true },
   });
 
   if (!user) throw new AppError("User not found", 404);
   if (user.ageVerified) {
     return { status: "already_verified", message: "Age already verified." };
   }
+  // Everyone else declares their date of birth: a check costs a provider fee
+  if (!user.ageProofRequired) throw new AppError("Enter your date of birth to confirm your age.", 409);
 
   const provider = getProvider();
   const requiredAge = requiredAgeFor(region);
@@ -149,6 +195,8 @@ async function processWebhook(rawBody, headers) {
         ageVerifiedAt: new Date(),
         dateOfBirth: result.dateOfBirth,
         ageVerifyRef: null,
+        ageVerifyMethod: "DOCUMENT_CHECK",
+        ageProofRequired: null,
       },
     });
   }
@@ -185,6 +233,9 @@ async function manualVerify(userId, { passed, dateOfBirth, region = "AU" } = {})
       ageVerified: passed,
       ageVerifiedAt: passed ? new Date() : null,
       dateOfBirth: dateOfBirth ? new Date(dateOfBirth) : null,
+      // It stands in for the provider's check
+      ageVerifyMethod: passed ? "DOCUMENT_CHECK" : null,
+      ...(passed && { ageProofRequired: null }),
     },
   });
 
@@ -200,6 +251,8 @@ async function getVerificationStatus(userId) {
     select: {
       ageVerified: true,
       ageVerifiedAt: true,
+      ageVerifyMethod: true,
+      ageProofRequired: true,
     },
   });
 
@@ -208,6 +261,10 @@ async function getVerificationStatus(userId) {
   return {
     verified: user.ageVerified,
     verifiedAt: user.ageVerifiedAt,
+    method: user.ageVerifyMethod,
+    // The player can't declare their age, and must prove it to play. Why isn't said: a player
+    // reported as under age isn't told by whom.
+    proofRequired: Boolean(user.ageProofRequired),
   };
 }
 
@@ -421,6 +478,7 @@ function calculateAge(dob) {
 }
 
 module.exports = {
+  declareAge,
   initiateVerification,
   submitVerification,
   processWebhook,

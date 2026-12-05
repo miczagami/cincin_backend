@@ -66,6 +66,8 @@ router.post("/users/:id/age-verify", admin, [
   reason,
 ], validate,
   handle((req) => adminService.markAgeVerified(req.staff, req.params.id, req.body)));
+router.post("/users/:id/require-age-proof", support, [id("id"), reason], validate,
+  handle((req) => adminService.requireAgeProof(req.staff, req.params.id, req.body.reason)));
 router.post("/users/:id/reset-scans", support, [id("id")], validate,
   handle((req) => adminService.resetScans(req.staff, req.params.id)));
 router.post("/users/:id/grant-scans", admin, [

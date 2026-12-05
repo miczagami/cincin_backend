@@ -28,6 +28,8 @@ model User {
   ageVerifiedAt     DateTime?
   ageVerifyRef      String?   @unique // provider-side reference (e.g. Onfido applicant ID) for the pending check
   ageVerifyRegion   String?   // region the check was started for — sets the required age
+  ageVerifyMethod   AgeVerifyMethod? // how the age was confirmed; null until it is (ADR 0001)
+  ageProofRequired  AgeProofReason?  // set while the player must prove their age to play; they can't declare it again (ADR 0001)
   emailVerified     Boolean   @default(false)
   emailVerifiedAt   DateTime?
 
@@ -182,6 +184,19 @@ enum ConsentType {
   marketing_email
   marketing_push
   biometric_id_check
+}
+
+// How a player's age was confirmed (docs/adr/0001-self-declared-age-gate.md)
+enum AgeVerifyMethod {
+  SELF_DECLARED  // the player entered their date of birth
+  DOCUMENT_CHECK // the age-check provider read it from an ID document
+  STAFF          // staff saw proof of age
+}
+
+// Why a player must prove their age (an ID check, or proof shown to staff) before they can play
+enum AgeProofReason {
+  DECLARED_UNDER_AGE // they declared a date of birth under their region's drinking age
+  REPORTED           // staff asked for proof, such as after a report that the player is under age
 }
 
 enum AuthProvider {

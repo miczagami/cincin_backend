@@ -12,6 +12,20 @@ const AGE_REGIONS = [
   { value: "US", label: "United States (21+)" },
 ];
 
+// How the age was confirmed (ADR 0001), and why a player must prove it
+const AGE_METHODS = { SELF_DECLARED: "Self-declared", DOCUMENT_CHECK: "ID check passed", STAFF: "Staff saw proof" };
+const AGE_PROOF_REASONS = { DECLARED_UNDER_AGE: "declared a date of birth under age", REPORTED: "staff asked for proof" };
+
+function ageCheck(u) {
+  if (u.ageVerified) {
+    return `${AGE_METHODS[u.ageVerifyMethod] || "Passed"} ${fmtDate(u.ageVerifiedAt)}${u.ageVerifyRegion ? ` (${u.ageVerifyRegion})` : ""}`;
+  }
+  if (u.ageProofRequired) {
+    return <><Badge tone="danger">Proof required</Badge> {AGE_PROOF_REASONS[u.ageProofRequired]}{u.ageCheckPending ? "; ID check pending" : ""}</>;
+  }
+  return u.ageCheckPending ? <Badge tone="warn">Pending</Badge> : <Badge tone="warn">Not done</Badge>;
+}
+
 export default function UserDetail() {
   const { id } = useParams();
   const staff = useStaff();
@@ -62,12 +76,17 @@ export default function UserDetail() {
               )}
               {isAdmin(staff) && open && !u.ageVerified && (
                 <ActionButton label="Mark age verified" needsReason tone="warn" disabled={self}
-                  confirm="Only once you've seen proof of their age, such as an ID. Enter the date of birth on it: one under the region's drinking age is refused."
+                  confirm="Only once you've seen proof of their age, such as an ID, not a date they tell you. Enter the date of birth on it: one under the region's drinking age is refused."
                   fields={[
                     { name: "dateOfBirth", label: "Date of birth", type: "date", max: new Date().toISOString().slice(0, 10) },
                     { name: "region", label: "Region", options: AGE_REGIONS },
                   ]}
                   run={(v) => api.post(`${path}/age-verify`, v)} onDone={done("Age marked verified.")} />
+              )}
+              {open && !u.ageProofRequired && (
+                <ActionButton label="Require proof of age" needsReason tone="danger" disabled={self}
+                  confirm="For a player reported as under age. They stop playing now, and can't enter their date of birth again: they play once an admin has seen proof of their age and marked it verified."
+                  run={(v) => api.post(`${path}/require-age-proof`, v)} onDone={done("The player must now prove their age.")} />
               )}
               {open && u.subscriptionTier === "FREE" && (
                 <ActionButton label="Reset this month's scans" disabled={self}
@@ -101,7 +120,7 @@ export default function UserDetail() {
                   ["Email", u.email],
                   ["Sign-in", u.authProvider === "EMAIL" ? "Email and password" : u.authProvider],
                   ["Email verified", u.emailVerified ? (u.emailVerifiedAt ? fmtDate(u.emailVerifiedAt) : "Yes") : <Badge tone="warn">No</Badge>],
-                  ["Age check", u.ageVerified ? `Passed ${fmtDate(u.ageVerifiedAt)}${u.ageVerifyRegion ? ` (${u.ageVerifyRegion})` : ""}` : u.ageCheckPending ? <Badge tone="warn">Pending</Badge> : <Badge tone="warn">Not done</Badge>],
+                  ["Age check", ageCheck(u)],
                   ["Joined", fmtDate(u.createdAt)],
                   ["Location", u.location],
                   ["Terms / Privacy accepted", `${u.termsVersion || "—"} / ${u.privacyVersion || "—"}`],

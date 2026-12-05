@@ -135,8 +135,54 @@ describe("age verification (mock provider)", () => {
     expect((await api.get("/scan/search?q=Penfolds", { token })).status).toBe(403);
   });
 
+  test("a declared date of birth of age lets the player play, as self-declared", async () => {
+    const user = await createUser({ ageVerified: false });
+    const token = await api.login(user.email);
+
+    const res = await api.post("/auth/age-verify/declare", { dateOfBirth: "1990-01-15", region: "AU" }, { token });
+
+    expect(res.body).toEqual({ status: "verified" });
+    expect((await api.get("/auth/age-verify/status", { token })).body).toMatchObject({ verified: true, method: "SELF_DECLARED", proofRequired: false });
+    expect((await api.get("/scan/search?q=Penfolds", { token })).status).not.toBe(403);
+  });
+
+  test("a declared date of birth under age requires proof, keeps nothing and can't be retried", async () => {
+    const user = await createUser({ ageVerified: false });
+    const token = await api.login(user.email);
+    const underAge = `${new Date().getUTCFullYear() - 19}-01-01`; // 19 this year, 21 in the US
+
+    expect((await api.post("/auth/age-verify/declare", { dateOfBirth: underAge, region: "US" }, { token })).body)
+      .toEqual({ status: "proof_required" });
+    expect((await api.post("/auth/age-verify/declare", { dateOfBirth: "1990-01-15", region: "AU" }, { token })).body)
+      .toEqual({ status: "proof_required" });
+
+    const stored = await prisma.user.findUnique({ where: { id: user.id } });
+    expect(stored).toMatchObject({ ageVerified: false, ageProofRequired: "DECLARED_UNDER_AGE", dateOfBirth: null, ageVerifyRegion: null });
+    expect((await api.get("/auth/age-verify/status", { token })).body).toMatchObject({ verified: false, proofRequired: true });
+    expect((await api.get("/scan/search?q=Penfolds", { token })).status).toBe(403);
+  });
+
+  test("a declaration needs a real date and a known region", async () => {
+    const user = await createUser({ ageVerified: false });
+    const token = await api.login(user.email);
+    const declare = (body) => api.post("/auth/age-verify/declare", body, { token });
+
+    expect((await declare({ dateOfBirth: "15/01/1990", region: "AU" })).status).toBe(400);
+    expect((await declare({ dateOfBirth: "1990-02-30", region: "AU" })).status).toBe(400);
+    expect((await declare({ dateOfBirth: "1990-01-15", region: "FR" })).status).toBe(400);
+    expect((await declare({ dateOfBirth: "1990-01-15" })).status).toBe(400);
+    expect((await prisma.user.findUnique({ where: { id: user.id } })).ageVerified).toBe(false);
+  });
+
+  test("only a player who must prove their age can start an ID check", async () => {
+    const user = await createUser({ ageVerified: false });
+    const token = await api.login(user.email);
+    expect((await api.post("/auth/age-verify/initiate", { region: "AU" }, { token })).status).toBe(409);
+  });
+
   test("provider result maps to the user and enforces the region's age", async () => {
     const user = await createUser({ ageVerified: false });
+    await prisma.user.update({ where: { id: user.id }, data: { ageProofRequired: "REPORTED" } });
     const token = await api.login(user.email);
 
     const initiate = await api.post("/auth/age-verify/initiate", { region: "US" }, { token });
@@ -151,7 +197,8 @@ describe("age verification (mock provider)", () => {
 
     const ofAge = await api.post("/auth/age-verify/webhook", { ref, dateOfBirth: yearsAgo(30) });
     expect(ofAge.body).toMatchObject({ passed: true, userId: user.id });
-    expect((await api.get("/auth/age-verify/status", { token })).body.verified).toBe(true);
+    expect((await api.get("/auth/age-verify/status", { token })).body)
+      .toMatchObject({ verified: true, method: "DOCUMENT_CHECK", proofRequired: false });
   });
 
   test("dev manual verification works with the mock provider", async () => {

@@ -109,6 +109,8 @@ async function getUserDetail(userId) {
       ageVerifiedAt: true,
       ageVerifyRegion: true,
       ageVerifyRef: true,
+      ageVerifyMethod: true,
+      ageProofRequired: true,
       subscriptionId: true,
       stripeCustomerId: true,
       subscriptionStatus: true,
@@ -266,9 +268,9 @@ async function markEmailVerified(staff, userId, reason) {
 
 /**
  * Mark the player's age verified without the provider's check (admin staff): for when the check
- * can't run or wrongly failed, once staff have seen proof of age such as an ID. Records the date of
- * birth seen and the region, as a passed check does, and refuses a date of birth under that
- * region's drinking age. The audit entry keeps the reason and region, not the date of birth.
+ * can't run or wrongly failed, or a player who must prove their age shows staff proof such as an
+ * ID. Records the date of birth seen and the region, as a passed check does, and refuses a date of
+ * birth under that region's drinking age. The audit entry keeps the reason and region, not the date of birth.
  */
 async function markAgeVerified(staff, userId, { dateOfBirth, region, reason }) {
   const user = await targetUser(staff, userId, { ageVerified: true });
@@ -284,11 +286,31 @@ async function markAgeVerified(staff, userId, { dateOfBirth, region, reason }) {
   await prisma.$transaction([
     prisma.user.update({
       where: { id: userId },
-      data: { ageVerified: true, ageVerifiedAt, dateOfBirth: dob, ageVerifyRegion: region },
+      data: { ageVerified: true, ageVerifiedAt, dateOfBirth: dob, ageVerifyRegion: region, ageVerifyMethod: "STAFF", ageProofRequired: null },
     }),
     audit(staff, "user.mark_age_verified", { type: "user", id: userId }, { reason, region }),
   ]);
   return { ageVerified: true, ageVerifiedAt, region };
+}
+
+/**
+ * Require the player to prove their age before they play again (ADR 0001), such as after a report
+ * that they are under age: their age is no longer verified, the date of birth they gave goes, and
+ * they can't declare it again. They prove it with the ID check, or by showing staff proof (then
+ * markAgeVerified).
+ */
+async function requireAgeProof(staff, userId, reason) {
+  const user = await targetUser(staff, userId, { ageProofRequired: true });
+  requireOpen(user);
+  if (user.ageProofRequired) throw new AppError("This player already has to prove their age.", 409);
+  await prisma.$transaction([
+    prisma.user.update({
+      where: { id: userId },
+      data: { ageVerified: false, ageVerifiedAt: null, dateOfBirth: null, ageVerifyMethod: null, ageProofRequired: "REPORTED" },
+    }),
+    audit(staff, "user.require_age_proof", { type: "user", id: userId }, { reason }),
+  ]);
+  return { ageVerified: false, ageProofRequired: "REPORTED" };
 }
 
 /** Give a Free player this month's bottle scans back. */
@@ -662,6 +684,7 @@ module.exports = {
   resendVerification,
   markEmailVerified,
   markAgeVerified,
+  requireAgeProof,
   resetScans,
   grantScans,
   MAX_BONUS_SCANS,

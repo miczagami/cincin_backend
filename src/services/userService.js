@@ -229,6 +229,8 @@ async function exportDataCSV(userId) {
     `bio,"${escapeCSV(user.bio || "")}"`,
     `subscription_tier,${user.subscriptionTier}`,
     `age_verified,${user.ageVerified}`,
+    // How: self_declared (the date of birth the player gave), document_check or staff
+    `age_verify_method,${user.ageVerifyMethod?.toLowerCase() || ""}`,
     `email_verified,${user.emailVerified}`,
     `b2b_data_opt_in,${user.b2bDataOptIn}`,
     `created_at,${user.createdAt.toISOString()}`,

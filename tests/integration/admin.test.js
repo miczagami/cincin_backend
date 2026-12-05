@@ -233,7 +233,7 @@ describe("age verification override", () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ ageVerified: true, region: "AU" });
     const after = await prisma.user.findUnique({ where: { id: player.id } });
-    expect(after).toMatchObject({ ageVerified: true, ageVerifyRegion: "AU" });
+    expect(after).toMatchObject({ ageVerified: true, ageVerifyRegion: "AU", ageVerifyMethod: "STAFF" });
     expect(after.dateOfBirth.toISOString().slice(0, 10)).toBe(yearsAgo(30));
     expect((await api.get(`/bottles/${BOTTLE_ID}`, { token: playerToken })).status).toBe(200);
     const action = await lastAction(player.id);
@@ -257,6 +257,31 @@ describe("age verification override", () => {
     expect((await post({ dateOfBirth: "15/01/1990", region: "AU", reason: "Ticket 9" })).status).toBe(400);
     expect((await post({ dateOfBirth: yearsAgo(30), region: "FR", reason: "Ticket 9" })).status).toBe(400);
     expect((await post({ dateOfBirth: yearsAgo(30), region: "AU" })).status).toBe(400);
+  });
+
+  test("support staff require a reported player to prove their age, which stops them playing until an admin sees proof", async () => {
+    const player = await createUser();
+    const playerToken = await api.login(player.email);
+    await api.post("/auth/age-verify/declare", { dateOfBirth: "1990-01-15", region: "AU" }, { token: playerToken });
+    const requireProof = (body) => api.post(`/admin/users/${player.id}/require-age-proof`, body, { token: supportToken });
+
+    expect((await requireProof({})).status).toBe(400); // a reason is needed
+    const res = await requireProof({ reason: "Ticket 11: reported as under age" });
+
+    expect(res.status).toBe(200);
+    const after = await prisma.user.findUnique({ where: { id: player.id } });
+    expect(after).toMatchObject({ ageVerified: false, ageProofRequired: "REPORTED", dateOfBirth: null, ageVerifyMethod: null });
+    expect((await api.get(`/bottles/${BOTTLE_ID}`, { token: playerToken })).status).toBe(403);
+    expect((await api.post("/auth/age-verify/declare", { dateOfBirth: "1990-01-15", region: "AU" }, { token: playerToken })).body)
+      .toEqual({ status: "proof_required" });
+    expect((await lastAction(player.id))).toMatchObject({ action: "user.require_age_proof", details: { reason: "Ticket 11: reported as under age" } });
+    expect((await requireProof({ reason: "Ticket 12" })).status).toBe(409);
+
+    await api.post(`/admin/users/${player.id}/age-verify`,
+      { dateOfBirth: yearsAgo(30), region: "AU", reason: "Ticket 11: saw their passport" }, { token: adminToken });
+    expect(await prisma.user.findUnique({ where: { id: player.id } }))
+      .toMatchObject({ ageVerified: true, ageProofRequired: null, ageVerifyMethod: "STAFF" });
+    expect((await api.get(`/bottles/${BOTTLE_ID}`, { token: playerToken })).status).toBe(200);
   });
 
   test("is for admin staff only, not on their own account, and not twice", async () => {

@@ -14,7 +14,7 @@ const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz"; // tasting notes incl
 
 // Each server reads the live games again every RESCAN_MS, so it also runs deadlines another
 // server set after it started (owner decision on #37)
-const { RESCAN_MS, RECONNECT_WINDOW_MS } = require("../../src/config/socketServer");
+const { RESCAN_MS, RECONNECT_WINDOW_MS, DRAIN_MS } = require("../../src/config/socketServer");
 
 const running = [];
 const sockets = [];
@@ -439,6 +439,7 @@ describe("the API stopping while a deadline runs", () => {
     const before = await startApi();
     const game = await startedGame(before, { timerSecs: 3 });
     const reveal = nextEvent(game.players[0], "game:round-reveal", (d) => d.roundNumber === 1, 15000);
+    const ownResults = game.players.map((socket) => nextEvent(socket, "game:my-round-result", () => true, 15000));
     // The deadline has started skipping who didn't guess when the API is told to stop
     const release = await holdWrites({ op: "INSERT", table: "guesses", where: `NEW."guessText" = '[auto-skip]'` });
     let stopped;
@@ -452,6 +453,8 @@ describe("the API stopping while a deadline runs", () => {
     }
 
     expect(await reveal).toMatchObject({ roundNumber: 1 });
+    // Each player is told their own result too, as in any reveal
+    expect(await Promise.all(ownResults)).toHaveLength(2);
     expect(await stopped).toBe(0);
     const round1 = await prisma.round.findFirst({ where: { gameId: game.gameId, roundNumber: 1 }, include: { guesses: true } });
     expect(round1.guesses.map((g) => g.guessText)).toEqual(["[auto-skip]", "[auto-skip]"]);
@@ -478,6 +481,59 @@ describe("the API stopping while a deadline runs", () => {
 
     expect(await reveal).toMatchObject({ roundNumber: 1 });
     expect(await stopped).toBe(0);
+  }, 30000);
+
+  test("finishes a reveal that started while it was finishing another", async () => {
+    const before = await startApi();
+    const a = await startedGame(before);
+    const b = await startedGame(before);
+    await emitAck(a.players[0], "game:guess", { gameId: a.gameId, guessText: "blackberry" });
+    await emitAck(b.players[0], "game:guess", { gameId: b.gameId, guessText: "blackberry" });
+    const bReveal = nextEvent(b.players[0], "game:round-reveal", (d) => d.roundNumber === 1, 15000);
+    // Game A's last guess is counted slowly, and game B's round, its last guess in during the
+    // stop, ends more slowly still
+    await prisma.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION test_slow_games() RETURNS trigger AS $$
+      BEGIN
+        IF NEW.id = '${a.gameId}' AND NEW."roundSubmissions" = 2 THEN PERFORM pg_sleep(1.5); END IF;
+        RETURN NEW;
+      END $$ LANGUAGE plpgsql`);
+    await prisma.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION test_slow_rounds() RETURNS trigger AS $$
+      BEGIN
+        IF NEW."gameId" = '${b.gameId}' AND NEW."endedAt" IS NOT NULL AND OLD."endedAt" IS NULL THEN PERFORM pg_sleep(2); END IF;
+        RETURN NEW;
+      END $$ LANGUAGE plpgsql`);
+    await prisma.$executeRawUnsafe("CREATE TRIGGER test_slow_games BEFORE UPDATE ON games FOR EACH ROW EXECUTE FUNCTION test_slow_games()");
+    await prisma.$executeRawUnsafe("CREATE TRIGGER test_slow_rounds BEFORE UPDATE ON rounds FOR EACH ROW EXECUTE FUNCTION test_slow_rounds()");
+    let stopped;
+    try {
+      a.players[1].emit("game:guess", { gameId: a.gameId, guessText: "cedar" }, () => {});
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      stopped = before.stop();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      b.players[1].emit("game:guess", { gameId: b.gameId, guessText: "cedar" }, () => {});
+      expect(await bReveal).toMatchObject({ roundNumber: 1 });
+      expect(await stopped).toBe(0);
+    } finally {
+      await prisma.$executeRawUnsafe("DROP TRIGGER IF EXISTS test_slow_games ON games");
+      await prisma.$executeRawUnsafe("DROP TRIGGER IF EXISTS test_slow_rounds ON rounds");
+      await prisma.$executeRawUnsafe("DROP FUNCTION IF EXISTS test_slow_games");
+      await prisma.$executeRawUnsafe("DROP FUNCTION IF EXISTS test_slow_rounds");
+    }
+  }, 30000);
+
+  test("stops after 10 s, however long what it is finishing takes", async () => {
+    const before = await startApi();
+    const game = await startedGame(before, { timerSecs: 3 });
+    const release = await holdWrites({ op: "INSERT", table: "guesses", where: `NEW."guessText" = '[auto-skip]'` });
+    try {
+      await faultedWriteStarted();
+      const stopping = Date.now();
+      expect(await before.stop()).toBe(0);
+      expect(Date.now() - stopping).toBeLessThan(DRAIN_MS + 4000);
+    } finally {
+      await release();
+      await clearWriteFault();
+    }
   }, 30000);
 
   test("refuses a player joining as it closes, who then has 2 minutes to join the next server", async () => {

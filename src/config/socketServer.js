@@ -1053,10 +1053,10 @@ function isGameLive(gameId) {
  * Each player of a game in progress whose socket this is has left as of now, still active, with
  * no socket, so one who doesn't rejoin any server within the reconnect window is frozen (a host,
  * the game ended), as if they had disconnected (owner decision on #37). This server runs no more
- * deadlines, and takes no more joins, but finishes what it has started (a deadline running, an
- * event being handled), for at most DRAIN_MS, so a reveal under way reaches its room and is
- * written whole. Resolves once that is written (or has failed, which is reported) and that work
- * is done; `callback` runs once the server has closed.
+ * deadlines, and takes no more joins, but first finishes what it has started (a deadline running,
+ * an event being handled), for at most DRAIN_MS, so a reveal under way reaches its room and each
+ * player, and is written whole. Resolves once that work is done and the sockets' closing written
+ * (or has failed, which is reported); `callback` runs once the server has closed.
  */
 async function closeSocketServer(callback) {
   closing = true;
@@ -1065,7 +1065,17 @@ async function closeSocketServer(callback) {
   armed.forEach((timer) => clearTimeout(timer));
   armed.clear();
   waiting.clear();
+  // The sockets open now close with the server: their players are still told what the work
+  // finished below sends them (a reveal, their own result), before that is recorded
   const socketIds = [...io.sockets.sockets.keys()];
+  // Work that starts while it finishes (another game's last guess) is finished too, by the same time
+  const until = Date.now() + DRAIN_MS;
+  while (running.size && Date.now() < until) {
+    await Promise.race([
+      Promise.allSettled([...running]),
+      new Promise((resolve) => setTimeout(resolve, until - Date.now()).unref()),
+    ]);
+  }
   if (socketIds.length) {
     await prisma.gamePlayer.updateMany({
       where: { socketId: { in: socketIds }, game: { status: "IN_PROGRESS" } },
@@ -1075,10 +1085,6 @@ async function closeSocketServer(callback) {
       reportError(err, { tags: { live_games: "shutdown" } });
     });
   }
-  await Promise.race([
-    Promise.allSettled([...running]),
-    new Promise((resolve) => setTimeout(resolve, DRAIN_MS).unref()),
-  ]);
   io.close(callback);
 }
 
@@ -1093,6 +1099,7 @@ module.exports = {
   initSocketServer,
   RESCAN_MS,
   RECONNECT_WINDOW_MS,
+  DRAIN_MS,
   startLiveGames,
   closeSocketServer,
   endGame,

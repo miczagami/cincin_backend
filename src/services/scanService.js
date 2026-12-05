@@ -3,6 +3,8 @@ const config = require("../config");
 const { checkScanLimit, getConfidenceLevel, getNoteCountRange, AppError } = require("../utils/helpers");
 const aiClient = require("./aiClient");
 const { getSetting } = require("./settingsService");
+const { findBottleImage } = require("./bottleImageService");
+const storageService = require("./storageService");
 
 // ═══════════════════════════════════════════════════════════════
 //  AI PIPELINE v1 — Label Recognition & Tasting Note Sourcing
@@ -32,10 +34,12 @@ async function scanLabel(userId, { imageBase64, mimeType = "image/jpeg" }) {
       bottleId: matchResult.bottle?.id || null,
       confidence: matchResult.confidence,
       inputMethod: "CAMERA",
-      rawImageUrl: null, // TODO: upload to S3 in production
       aiResponse: visionResult,
     },
   });
+
+  // 4a. Keep the photo, so the player and staff can check the scan against the bottle found
+  const photo = await keepScanPhoto(userId, scan.id, imageBase64, mimeType);
 
   // 5. Increment scan counter for free users
   await incrementScanCount(userId);
@@ -50,6 +54,7 @@ async function scanLabel(userId, { imageBase64, mimeType = "image/jpeg" }) {
 
   return {
     scanId: scan.id,
+    photoUrl: photo,
     confidence: matchResult.confidence,
     confidenceLevel: getConfidenceLevel(matchResult.confidence),
     bottle: matchResult.bottle,
@@ -129,6 +134,22 @@ async function searchBottles(query, { limit = 10, category = null } = {}) {
   });
 
   return bottles;
+}
+
+/**
+ * Keep a scan's photo in storage and note where on the scan. Returns a link to it, or null when
+ * photos aren't kept. A failed upload is logged and doesn't fail the scan.
+ */
+async function keepScanPhoto(userId, scanId, imageBase64, mimeType) {
+  if (!storageService.isEnabled()) return null;
+  try {
+    const key = await storageService.saveScanPhoto({ userId, scanId, imageBase64, mimeType });
+    await prisma.bottleScan.update({ where: { id: scanId }, data: { rawImageUrl: key } });
+    return await storageService.scanPhotoUrl(key);
+  } catch (err) {
+    console.error(`[Scan] Photo of scan ${scanId} not kept:`, err.message);
+    return null;
+  }
 }
 
 /**
@@ -702,7 +723,9 @@ Reply with ONLY a JSON array, no markdown and no other text. Each item:
   "varietal": "grape varieties for a wine, or null",
   "abv": alcohol by volume as a number, e.g. 14.5, or null,
   "volume": "bottle size, e.g. 750ml, or null",
-  "description": "one or two plain sentences about the product, or null"
+  "description": "one or two plain sentences about the product, or null",
+  "pageUrl": "the URL of the web page you found this exact product on, best the producer's or a retailer's product page, or null",
+  "imageUrl": "the URL of a photo of this product's bottle or label that you saw on the web, or null; never make one up"
 }
 If nothing matches, reply with [].`;
 
@@ -724,7 +747,18 @@ async function findBottlesOnline(request, limit) {
     return [];
   }
   if (!Array.isArray(parsed)) parsed = [parsed];
-  return parsed.map(cleanBottleDetails).filter(Boolean).slice(0, limit);
+  const found = parsed.filter((raw) => cleanBottleDetails(raw)).slice(0, limit);
+  return Promise.all(found.map(withPicture));
+}
+
+/**
+ * Cleaned bottle details, with the bottle's public picture as its imageUrl when the web has one
+ * (the page or image the lookup found, checked to be a real image). No imageUrl when it hasn't.
+ */
+async function withPicture(raw) {
+  const details = cleanBottleDetails(raw);
+  const imageUrl = await findBottleImage({ imageUrl: raw.imageUrl, pageUrl: raw.pageUrl });
+  return imageUrl ? { ...details, imageUrl } : details;
 }
 
 const CATEGORIES = ["WINE", "BEER", "SPIRITS", "OTHER"];
@@ -770,7 +804,13 @@ async function saveBottle(details) {
     },
     select: bottleSelectFields(),
   });
-  if (existing) return existing;
+  if (existing) {
+    // A bottle saved without a picture gets the one this lookup found
+    if (!existing.imageUrl && details.imageUrl) {
+      return prisma.bottle.update({ where: { id: existing.id }, data: { imageUrl: details.imageUrl }, select: bottleSelectFields() });
+    }
+    return existing;
+  }
   return prisma.bottle.create({ data: details, select: bottleSelectFields() });
 }
 

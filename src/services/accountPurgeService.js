@@ -3,6 +3,7 @@ const config = require("../config");
 const subscriptionService = require("./subscriptionService");
 const ageVerifyService = require("./ageVerifyService");
 const { eraseConsentPersonalData } = require("./consentService");
+const storageService = require("./storageService");
 const { reportError } = require("../monitoring");
 
 // ═══════════════════════════════════════════════════════════════
@@ -49,6 +50,9 @@ async function purgeDeletedAccounts() {
   });
 
   for (const account of accounts) {
+    // Photos of the player's scans. Should this fail, the bucket's lifecycle rule still deletes
+    // them within 90 days of being taken.
+    await processorStep(account.id, "Scan photos", () => storageService.deleteScanPhotos(account.id));
     try {
       await eraseLocalData(account.id); // again, harmlessly, for an account with a step to retry
     } catch (err) {

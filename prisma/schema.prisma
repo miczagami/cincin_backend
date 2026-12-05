@@ -281,7 +281,7 @@ model BottleScan {
   bottleId   String?  // null if AI couldn't match
   inputMethod ScanMethod
   confidence Float?
-  rawImageUrl String?
+  rawImageUrl String?  // storage key of the label photo (storageService), while it's kept; not a URL
   aiResponse Json?    // raw AI response for debugging
   createdAt  DateTime @default(now())
 

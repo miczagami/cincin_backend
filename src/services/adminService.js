@@ -13,6 +13,7 @@ const { RANK } = require("../middleware/staff");
 const settingsService = require("./settingsService");
 const scheduledJobService = require("./scheduledJobService");
 const subscriptionService = require("./subscriptionService");
+const storageService = require("./storageService");
 const ageVerifyService = require("./ageVerifyService");
 const { restoreDeletedAccount } = require("./userService");
 const { withAppPath } = require("./notificationLinks");
@@ -96,7 +97,7 @@ async function searchUsers(q) {
 }
 
 /** Everything support needs to see about one player. 404 when there is no such player. */
-async function getUserDetail(userId) {
+async function getUserDetail(userId, staff = null) {
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: {
@@ -134,7 +135,7 @@ async function getUserDetail(userId) {
   if (!user) throw new AppError("No player has that ID.", 404);
 
   const now = new Date();
-  const [sessions, pushTokens, memberships, games, notifications, consents, staffActions] = await Promise.all([
+  const [sessions, pushTokens, memberships, games, notifications, consents, staffActions, scans] = await Promise.all([
     prisma.session.findMany({
       where: { userId, expiresAt: { gt: now } },
       select: { id: true, createdAt: true, expiresAt: true },
@@ -176,7 +177,20 @@ async function getUserDetail(userId) {
       take: 20,
     }),
     listStaffActions({ targetType: "user", targetId: userId, limit: 20 }),
+    prisma.bottleScan.findMany({
+      where: { userId },
+      select: { id: true, inputMethod: true, confidence: true, rawImageUrl: true, createdAt: true, bottle: { select: { id: true, name: true, vintage: true } } },
+      orderBy: { createdAt: "desc" },
+      take: 20,
+    }),
   ]);
+  // Admin staff can look at the label photos, to check what a scan found against what was scanned
+  const showPhotos = staff?.role === "ADMIN";
+  const recentScans = await Promise.all(scans.map(async ({ rawImageUrl, ...scan }) => ({
+    ...scan,
+    hasPhoto: storageService.isKept(rawImageUrl, scan.createdAt),
+    photoUrl: showPhotos ? await storageService.scanPhotoUrl(rawImageUrl, scan.createdAt) : null,
+  })));
 
   const { ageVerifyRef, ...rest } = user;
   return {
@@ -195,6 +209,7 @@ async function getUserDetail(userId) {
     clubs: memberships.map((m) => ({ ...m.club, role: m.role, joinedAt: m.joinedAt, leftAt: m.leftAt, isAdmin: m.club.adminId === userId })),
     recentGames: games.map((g) => ({ ...g.game, bottle: g.game.bottle?.name ?? null, isHost: g.game.hostId === userId, totalScore: g.totalScore, playerStatus: g.status })),
     recentNotifications: notifications,
+    recentScans,
     consents,
     staffActions: staffActions.entries,
   };

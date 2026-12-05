@@ -5,7 +5,7 @@
  */
 const mockDb = {
   user: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
-  bottle: { findMany: jest.fn(), findFirst: jest.fn(), create: jest.fn() },
+  bottle: { findMany: jest.fn(), findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
   bottleScan: { create: jest.fn() },
   tastingNote: { findMany: jest.fn() },
 };
@@ -13,6 +13,9 @@ jest.mock("../src/config/database", () => mockDb);
 
 const mockCreateMessage = jest.fn();
 jest.mock("../src/services/aiClient", () => ({ createMessage: (...args) => mockCreateMessage(...args) }));
+
+const mockFindBottleImage = jest.fn();
+jest.mock("../src/services/bottleImageService", () => ({ findBottleImage: (...args) => mockFindBottleImage(...args) }));
 
 const scanService = require("../src/services/scanService");
 
@@ -34,6 +37,8 @@ beforeEach(() => {
   mockDb.bottle.findMany.mockResolvedValue([]);
   mockDb.bottle.findFirst.mockResolvedValue(null);
   mockDb.bottle.create.mockImplementation(async ({ data }) => ({ id: "new1", ...data }));
+  mockDb.bottle.update.mockImplementation(async ({ where, data }) => ({ id: where.id, ...data }));
+  mockFindBottleImage.mockResolvedValue(null);
 });
 
 const scan = () => scanService.scanLabel("u1", { imageBase64: "aGk=", mimeType: "image/jpeg" });
@@ -190,4 +195,48 @@ test("a reply that isn't JSON finds nothing", async () => {
   jest.spyOn(console, "error").mockImplementation(() => {});
 
   expect(await scanService.lookUpBottles("u1", "zzzz")).toEqual([]);
+});
+
+test("a bottle found on the web is saved with its public picture", async () => {
+  const picture = "https://penfolds.example/grange-2018.jpg";
+  mockCreateMessage.mockResolvedValueOnce(web([{ ...GRANGE, pageUrl: "https://penfolds.example/grange", imageUrl: "https://made.up/x.jpg" }]));
+  mockFindBottleImage.mockResolvedValue(picture);
+
+  const [bottle] = await scanService.lookUpBottles("u1", "grange");
+
+  expect(mockFindBottleImage).toHaveBeenCalledWith({ imageUrl: "https://made.up/x.jpg", pageUrl: "https://penfolds.example/grange" });
+  expect(mockDb.bottle.create.mock.calls[0][0].data).toEqual({ ...GRANGE, imageUrl: picture });
+  expect(bottle.imageUrl).toBe(picture);
+});
+
+test("the page and image the web gave are not saved as bottle details", async () => {
+  mockCreateMessage.mockResolvedValueOnce(web([{ ...GRANGE, pageUrl: "https://penfolds.example/grange", imageUrl: "https://made.up/x.jpg" }]));
+
+  await scanService.lookUpBottles("u1", "grange");
+
+  expect(mockDb.bottle.create.mock.calls[0][0].data).toEqual(GRANGE);
+});
+
+test("a catalogue bottle without a picture gets the one a later lookup finds", async () => {
+  const picture = "https://penfolds.example/grange-2018.jpg";
+  mockCreateMessage.mockResolvedValueOnce(web([GRANGE]));
+  mockFindBottleImage.mockResolvedValue(picture);
+  mockDb.bottle.findFirst.mockResolvedValue({ id: "saved1", name: "Grange", imageUrl: null });
+
+  const [bottle] = await scanService.lookUpBottles("u1", "grange");
+
+  expect(mockDb.bottle.create).not.toHaveBeenCalled();
+  expect(mockDb.bottle.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "saved1" }, data: { imageUrl: picture } }));
+  expect(bottle.imageUrl).toBe(picture);
+});
+
+test("a catalogue bottle's picture is kept when a lookup finds another", async () => {
+  mockCreateMessage.mockResolvedValueOnce(web([GRANGE]));
+  mockFindBottleImage.mockResolvedValue("https://elsewhere.example/other.jpg");
+  mockDb.bottle.findFirst.mockResolvedValue({ id: "saved1", name: "Grange", imageUrl: "https://cincin.example/grange.jpg" });
+
+  const [bottle] = await scanService.lookUpBottles("u1", "grange");
+
+  expect(mockDb.bottle.update).not.toHaveBeenCalled();
+  expect(bottle.imageUrl).toBe("https://cincin.example/grange.jpg");
 });

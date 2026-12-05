@@ -505,6 +505,8 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
   }
 
   if (player.status === "OPTED_OUT") throw new AppError("You have opted out", 400);
+  // A player frozen once their reconnect window passed keeps the score the room was told is frozen
+  if (player.status === "FROZEN") throw new AppError("Your score is frozen", 400);
 
   // Check if player already guessed this round
   const existingGuess = isGuest

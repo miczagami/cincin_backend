@@ -406,6 +406,30 @@ describe("a deadline whose writes fail after a restart", () => {
   }, 40000);
 });
 
+// The last round revealed, the game's end keeps failing (#37): the room is told once, and the end
+// is tried again at each read of the live games until it goes through
+describe("a game whose end keeps failing", () => {
+  afterEach(() => clearWriteFault());
+
+  test("tells the room once, and ends the game once the database writes again", async () => {
+    const api = await startApi();
+    const game = await startedGame(api);
+    await prisma.game.update({ where: { id: game.gameId }, data: { maxRounds: 1 } });
+    await faultWrites({ op: "UPDATE", table: "games", where: `NEW.id = '${game.gameId}' AND NEW.status = 'COMPLETED'` });
+    const endFailed = record(game.players[0], "game:end-failed");
+    const told = nextEvent(game.players[0], "game:end-failed", () => true, 15000);
+    await emitAck(game.players[0], "game:guess", { gameId: game.gameId, guessText: "blackberry" });
+    await emitAck(game.players[1], "game:guess", { gameId: game.gameId, guessText: "cedar" });
+    await told;
+    await new Promise((resolve) => setTimeout(resolve, RESCAN_MS + 1500));
+
+    expect(endFailed).toHaveLength(1);
+    expect(api.output().match(/\[WS\] endGame failed/g)).toHaveLength(1);
+    await clearWriteFault();
+    expect(await nextEvent(game.players[0], "game:ended", () => true, RESCAN_MS + 5000)).toMatchObject({ reason: "MAX_ROUNDS_REACHED" });
+  }, 60000);
+});
+
 describe("a restart during a pass-the-phone game", () => {
   test("leaves its players as they were: the game is played on one phone, with no deadlines", async () => {
     const api = await startApi();

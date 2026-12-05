@@ -14,7 +14,7 @@ const BOTTLE_ID = "seed-penfolds-bin-389-cabernet-shiraz"; // tasting notes incl
 
 // Each server reads the live games again every RESCAN_MS, so it also runs deadlines another
 // server set after it started (owner decision on #37)
-const { RESCAN_MS, RECONNECT_WINDOW_MS, DRAIN_MS } = require("../../src/config/socketServer");
+const { RESCAN_MS, RECONNECT_WINDOW_MS, DRAIN_MS, CLOSE_WRITE_MS } = require("../../src/config/socketServer");
 
 const running = [];
 const sockets = [];
@@ -542,6 +542,50 @@ describe("the API stopping while a deadline runs", () => {
     expect(left(game.gameId)).toEqual([false, true]);
     expect(left(other.gameId)).toEqual([true, true]);
   }, 40000);
+
+  test("records a player whose row another server's write only refers to", async () => {
+    const before = await startApi();
+    const game = await startedGame(before);
+    const round = await prisma.round.findFirst({ where: { gameId: game.gameId, roundNumber: 1 } });
+    const players = await prisma.gamePlayer.findMany({ where: { gameId: game.gameId } });
+    // Another server (a deploy's overlap) is writing a guess for a player here: the guess names their
+    // row, which doesn't keep this server from recording their socket closing
+    let release;
+    const released = new Promise((resolve) => { release = resolve; });
+    let inserted;
+    const insertedYet = new Promise((resolve) => { inserted = resolve; });
+    const writing = prisma.$transaction(async (tx) => {
+      await tx.guess.create({ data: { roundId: round.id, gamePlayerId: players[0].id, guessText: "[auto-skip]" } });
+      inserted();
+      await released;
+      throw new Error("rolled back");
+    }, { timeout: 30000 }).catch(() => {});
+    try {
+      await insertedYet;
+      expect(await before.stop()).toBe(0);
+    } finally {
+      release();
+      await writing;
+    }
+
+    const rows = await prisma.gamePlayer.findMany({ where: { gameId: game.gameId } });
+    expect(rows.map((p) => p.socketId === null && p.disconnectedAt !== null)).toEqual([true, true]);
+  }, 30000);
+
+  test("stops in time when the database is too slow to record its players' sockets closing", async () => {
+    const before = await startApi();
+    await startedGame(before);
+    const release = await holdWrites({ op: "UPDATE", table: "game_players", where: `NEW."socketId" IS NULL AND NEW."disconnectedAt" IS NOT NULL` });
+    try {
+      const stopping = Date.now();
+      expect(await before.stop()).toBe(0);
+      expect(Date.now() - stopping).toBeLessThan(CLOSE_WRITE_MS + 3000);
+      expect(before.output()).toContain("[WS] players' sockets closing not recorded");
+    } finally {
+      await release();
+      await clearWriteFault();
+    }
+  }, 30000);
 
   test("stops after 10 s, however long what it is finishing takes", async () => {
     const before = await startApi();

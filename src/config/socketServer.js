@@ -1079,13 +1079,14 @@ async function closeSocketServer(callback) {
     ]);
   }
   if (socketIds.length) {
-    // A row locked by work the drain gave up on is passed over, so it holds neither the others nor
-    // the stop: unrecorded, its player is gone as of this server's last beat instead
+    // A row being written (by work the drain gave up on) is passed over, so it holds neither the
+    // others nor the stop: unrecorded, its player is gone as of this server's last beat instead. A
+    // write that only refers to the row (a guess another server adds) doesn't hold it
     const recorded = prisma.$transaction(async (tx) => {
-      const free = await tx.$queryRaw`SELECT p.id FROM game_players p JOIN games g ON g.id = p."gameId"
-        WHERE p."socketId" = ANY(${socketIds}) AND g.status = 'IN_PROGRESS' FOR UPDATE OF p SKIP LOCKED`;
+      const unlocked = await tx.$queryRaw`SELECT p.id FROM game_players p JOIN games g ON g.id = p."gameId"
+        WHERE p."socketId" = ANY(${socketIds}) AND g.status = 'IN_PROGRESS' FOR NO KEY UPDATE OF p SKIP LOCKED`;
       return tx.gamePlayer.updateMany({
-        where: { id: { in: free.map((row) => row.id) } },
+        where: { id: { in: unlocked.map((row) => row.id) } },
         data: { socketId: null, disconnectedAt: new Date() },
       });
     });
@@ -1111,6 +1112,7 @@ module.exports = {
   RESCAN_MS,
   RECONNECT_WINDOW_MS,
   DRAIN_MS,
+  CLOSE_WRITE_MS,
   startLiveGames,
   closeSocketServer,
   endGame,

@@ -515,6 +515,139 @@ describe("the API stopping while a deadline runs", () => {
   }, 30000);
 });
 
+// A crash (SIGKILL, out of memory) closes no socket and records nothing: each server beats in the
+// database, and a player on a server that has stopped beating has left as of its last beat, with 2
+// minutes from then to rejoin (owner decision on #37)
+describe("players on a server that crashed", () => {
+  /** A game on a server that has crashed since, and its players' user IDs: [host, friend]. */
+  async function gameOnCrashedServer() {
+    const before = await startApi();
+    const game = await startedGame(before);
+    before.kill("SIGKILL");
+    await before.stop();
+    const { hostId, players } = await prisma.game.findUnique({ where: { id: game.gameId }, include: { players: true } });
+    return { ...game, hostId, friendId: players.find((p) => p.userId !== hostId).userId };
+  }
+
+  /**
+   * Move the last beat of the server the game's players are on to 2 minutes before a deadline `ms`
+   * from now. Resolves to the deadline.
+   */
+  async function lastBeatIn(gameId, ms) {
+    const deadline = Date.now() + ms;
+    const { instanceId } = await prisma.gamePlayer.findFirst({ where: { gameId, instanceId: { not: null } } });
+    await prisma.apiInstance.update({ where: { id: instanceId }, data: { beatAt: new Date(deadline - RECONNECT_WINDOW_MS) } });
+    return deadline;
+  }
+
+  test("a player who doesn't come back is frozen 2 minutes after its last beat", async () => {
+    const game = await gameOnCrashedServer();
+    const deadline = await lastBeatIn(game.gameId, 3000);
+
+    const after = await startApi();
+    const host = await connect(after.url, game.tokens[0]);
+    await emitAck(host, "game:join", { gameId: game.gameId });
+
+    const { data, at } = await timedEvent(host, "game:player-frozen", () => true, 10000);
+    expect(data.userId).toBe(game.friendId);
+    expect(at).toBeGreaterThanOrEqual(deadline - 25);
+    expect(at).toBeLessThan(deadline + 1500);
+  }, 30000);
+
+  test("a host who doesn't come back ends the game (HOST_DISCONNECTED)", async () => {
+    const game = await gameOnCrashedServer();
+    await lastBeatIn(game.gameId, 3000);
+
+    const after = await startApi();
+    const friend = await connect(after.url, game.tokens[1]);
+    const ended = nextEvent(friend, "game:ended", () => true, 10000);
+    await emitAck(friend, "game:join", { gameId: game.gameId });
+
+    expect(await ended).toMatchObject({ gameId: game.gameId, reason: "HOST_DISCONNECTED", status: "COMPLETED" });
+  }, 30000);
+
+  test("players who rejoin in time play on", async () => {
+    const game = await gameOnCrashedServer();
+    const deadline = await lastBeatIn(game.gameId, 3000);
+
+    const after = await startApi();
+    const { players } = await rejoin(after, game);
+    const frozen = record(players[0], "game:player-frozen");
+    const ended = record(players[1], "game:ended");
+    await new Promise((resolve) => setTimeout(resolve, deadline + 1500 - Date.now()));
+
+    expect(frozen).toEqual([]);
+    expect(ended).toEqual([]);
+    const state = await client(after.url).get(`/games/${game.gameId}/state`, { token: game.tokens[0] });
+    expect(state.body.players.map((p) => p.status)).toEqual(["ACTIVE", "ACTIVE"]);
+  }, 30000);
+
+  test("a player who rejoined after one crash is frozen after the next, from that server's last beat", async () => {
+    const game = await gameOnCrashedServer();
+    const second = await startApi();
+    await rejoin(second, game);
+    const { id: secondId } = await prisma.apiInstance.findFirst({ orderBy: { startedAt: "desc" } });
+    second.kill("SIGKILL");
+    await second.stop();
+    const deadline = Date.now() + 3000;
+    await prisma.apiInstance.update({ where: { id: secondId }, data: { beatAt: new Date(deadline - RECONNECT_WINDOW_MS) } });
+
+    const third = await startApi();
+    const host = await connect(third.url, game.tokens[0]);
+    await emitAck(host, "game:join", { gameId: game.gameId });
+
+    const { data, at } = await timedEvent(host, "game:player-frozen", () => true, 10000);
+    expect(data.userId).toBe(game.friendId);
+    expect(at).toBeLessThan(deadline + 1500);
+  }, 40000);
+
+  test("a player rejoining a server that hasn't yet beaten plays on, once it has", async () => {
+    const before = await startApi();
+    const game = await startedGame(before);
+    await before.stop();
+    // The new server's first beat is held until the players have asked to rejoin
+    const release = await holdWrites({ op: "INSERT", table: "api_instances", where: "true" });
+    let acks;
+    try {
+      const after = await startApi();
+      const players = [await connect(after.url, game.tokens[0]), await connect(after.url, game.tokens[1])];
+      const answering = players.map((socket) => socket.timeout(10000).emitWithAck("game:join", { gameId: game.gameId }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await release();
+      acks = await Promise.all(answering);
+    } finally {
+      await clearWriteFault();
+    }
+
+    expect(acks).toEqual([
+      expect.objectContaining({ success: true, reconnected: true }),
+      expect.objectContaining({ success: true, reconnected: true }),
+    ]);
+  }, 30000);
+
+  test("a server that stalled, then beats again, keeps its players", async () => {
+    const before = await startApi();
+    const game = await startedGame(before);
+    const frozen = record(game.players[0], "game:player-frozen");
+    before.kill("SIGSTOP");
+    let deadline;
+    try {
+      // Seen from another server, it stopped beating long enough ago that its players' windows
+      // end after its next beat
+      deadline = await lastBeatIn(game.gameId, RESCAN_MS + 2000);
+      await startApi();
+    } finally {
+      before.kill("SIGCONT");
+    }
+    await new Promise((resolve) => setTimeout(resolve, deadline + 7000 - Date.now()));
+
+    expect(frozen).toEqual([]);
+    const rows = await prisma.gamePlayer.findMany({ where: { gameId: game.gameId } });
+    expect(rows.map((p) => p.status)).toEqual(["ACTIVE", "ACTIVE"]);
+  }, 40000);
+});
+
+
 describe("a restart during a pass-the-phone game", () => {
   test("leaves its players as they were: the game is played on one phone, with no deadlines", async () => {
     const api = await startApi();

@@ -8,6 +8,7 @@
  * Timeline: Weeks 10–12
  */
 
+const { randomUUID } = require("crypto");
 const { Server } = require("socket.io");
 const config = require("./index");
 const prisma = require("./database");
@@ -49,6 +50,13 @@ const ELSEWHERE_GRACE_MS = 5 * 1000;
 // opens a round or a player drops from it (owner decision on #37)
 const RESCAN_MS = 10 * 1000;
 let rescanTimer = null;
+
+// This server, as the database knows it: it beats (ApiInstance.beatAt) at each read of the live
+// games, and each player's row names the server holding their socket. A server that hasn't beaten
+// for STALE_MS has stopped without closing its sockets (a crash): its players have left as of its
+// last beat (owner decision on #37)
+const INSTANCE_ID = randomUUID();
+const STALE_MS = 3 * RESCAN_MS;
 
 // ─── Games whose room was told their end failed ───
 // By game ID: game:end-failed went to the room, so a player who comes back is told too, until the
@@ -233,9 +241,10 @@ async function handleJoinRoom(socket, gameId) {
     const existingPlayer = game.players.find((p) => p.userId === socket.userId);
     if (existingPlayer) {
       // Update socket ID
+      await instanceReady();
       await prisma.gamePlayer.update({
         where: { id: existingPlayer.id },
-        data: { socketId: socket.id },
+        data: { socketId: socket.id, instanceId: INSTANCE_ID },
       });
     }
 
@@ -266,7 +275,8 @@ async function rejoinGame(socket, gameId, player) {
     where: { id: player.id, status: "DISCONNECTED" },
     data: { status: "ACTIVE", reconnectedAt: new Date() },
   });
-  await prisma.gamePlayer.update({ where: { id: player.id }, data: { socketId: socket.id } });
+  await instanceReady();
+  await prisma.gamePlayer.update({ where: { id: player.id }, data: { socketId: socket.id, instanceId: INSTANCE_ID } });
 
   socket.join(`game:${gameId}`);
   runWaiting(gameId);
@@ -442,8 +452,8 @@ function runWaiting(gameId) {
  * read from the game (when the round started, and its timer), and a revealed round's next round
  * starts NEXT_ROUND_DELAY_MS after its reveal; a disconnected player is frozen (a host, the game
  * ended) once the reconnect window from their disconnectedAt has passed, as is a player whose
- * socket closed as a server stopped and who hasn't rejoined. A deadline that has passed fires at
- * once. Deadlines already armed here are left as they are. Resolves to how many games are live.
+ * socket closed as a server stopped and who hasn't rejoined, and one on a server that has stopped
+ * beating (a crash), from its last beat. A deadline that has passed fires at once. Deadlines already armed here are left as they are. Resolves to how many games are live.
  */
 async function resumeLiveGames() {
   const games = await prisma.game.findMany({
@@ -451,7 +461,10 @@ async function resumeLiveGames() {
     include: {
       // The current round, and one made after it but not opened (its server stopped in between)
       rounds: { orderBy: { roundNumber: "desc" }, take: 2 },
-      players: { where: { disconnectedAt: { not: null }, ...LEFT_GAME }, include: { user: { select: { displayName: true } } } },
+      players: {
+        where: { OR: [{ AND: [{ disconnectedAt: { not: null } }, LEFT_GAME] }, onStoppedServer(new Date(Date.now() - STALE_MS))] },
+        include: { user: { select: { displayName: true } }, instance: true },
+      },
     },
   });
   for (const game of games) {
@@ -463,18 +476,36 @@ async function resumeLiveGames() {
       armRoundDeadline(game.id, round.roundNumber, require("../services/gameService").roundDeadline(game));
     }
     for (const player of game.players) {
-      armReconnectDeadline(game, { userId: player.userId, displayName: player.user.displayName, disconnectedAt: player.disconnectedAt });
+      const left = player.socketId ? leftWithServer(player) : leftAt(player.disconnectedAt);
+      armReconnectDeadline(game, { userId: player.userId, displayName: player.user.displayName, ...left });
     }
   }
   return games.length;
 }
 
+// Resolves once this server's row exists, so a player's row can name it: from its first beat,
+// which a player joining before the first read of the live games waits on (tried again if it fails)
+let instanceRow = null;
+function instanceReady() {
+  instanceRow ??= beat().catch((err) => {
+    instanceRow = null;
+    throw err;
+  });
+  return instanceRow;
+}
+
+/** Record that this server is running, as of now (INSTANCE_ID). */
+function beat() {
+  const beatAt = new Date();
+  return prisma.apiInstance.upsert({ where: { id: INSTANCE_ID }, create: { id: INSTANCE_ID, beatAt }, update: { beatAt } });
+}
+
 /**
  * Take up the live games once this server is listening (resumeLiveGames), and again every
- * RESCAN_MS until it shuts down. A read that fails is reported.
+ * RESCAN_MS until it shuts down, each time after beating. A read that fails is reported.
  */
 function startLiveGames() {
-  const read = (first) => resumeLiveGames().then((count) => {
+  const read = (first) => (first ? instanceReady() : beat()).then(resumeLiveGames).then((count) => {
     if (first && count) console.log(`[WS] Resumed ${count} live game(s)`);
   }, (err) => {
     console.error(`[WS] live games not read: ${errorLogText(err)}`);
@@ -867,7 +898,7 @@ async function handleDisconnect(socket, reason) {
     }
 
     // Start 2-minute reconnect timer
-    armReconnectDeadline(gp.game, { userId: socket.userId, displayName: socket.displayName, disconnectedAt });
+    armReconnectDeadline(gp.game, { userId: socket.userId, displayName: socket.displayName, ...leftAt(disconnectedAt) });
   }
 }
 
@@ -876,18 +907,36 @@ async function handleDisconnect(socket, reason) {
 // gives them a socket again (rejoinGame).
 const LEFT_GAME = { OR: [{ status: "DISCONNECTED" }, { status: "ACTIVE", socketId: null }] };
 
+// A player still active on a socket held by a server that hasn't beaten since `before` (a Date): it
+// has stopped without closing its sockets (a crash)
+const onStoppedServer = (before) => ({ status: "ACTIVE", socketId: { not: null }, instance: { beatAt: { lt: before } } });
+
+/** A player who left at `disconnectedAt`, and is still gone as of then (armReconnectDeadline). */
+const leftAt = (disconnectedAt) => ({ leftAt: disconnectedAt, stillLeft: { disconnectedAt, ...LEFT_GAME } });
+
 /**
- * Freeze a player of `game` who disconnected at `disconnectedAt` once their reconnect window has
- * passed, unless they have come back by then (or disconnected again since, which starts a window
- * of its own). A host who doesn't come back ends the game (HOST_DISCONNECTED); the room is told of
- * anyone else frozen. Only the server whose freeze changed the player goes on to that, so a
- * deadline two servers both run (a restart's overlap) ends the game, or tells the room, once.
+ * A player, `row` (with its instance), on a server that has stopped beating: they left at its last
+ * beat, and are still gone while it hasn't beaten since (a server that only stalled beats again)
+ * and they haven't joined elsewhere (armReconnectDeadline).
  */
-function armReconnectDeadline(game, { userId, displayName, disconnectedAt }) {
+const leftWithServer = ({ socketId, instanceId, instance }) => ({
+  leftAt: instance.beatAt,
+  stillLeft: { status: "ACTIVE", socketId, instanceId, instance: { beatAt: instance.beatAt } },
+});
+
+/**
+ * Freeze a player of `game` who left at `leftAt` once their reconnect window from then has passed,
+ * unless they have come back by then (or left again since, which starts a window of its own):
+ * `stillLeft` (a filter on their row) says they are still gone as they were. A host who doesn't
+ * come back ends the game (HOST_DISCONNECTED); the room is told of anyone else frozen. Only the
+ * server whose freeze changed the player goes on to that, so a deadline two servers both run (a
+ * restart's overlap) ends the game, or tells the room, once.
+ */
+function armReconnectDeadline(game, { userId, displayName, leftAt: left, stillLeft }) {
   const gameId = game.id;
-  schedule(`freeze:${gameId}:${userId}:${disconnectedAt.getTime()}`, gameId, async () => {
+  schedule(`freeze:${gameId}:${userId}:${left.getTime()}`, gameId, async () => {
     const { count } = await prisma.gamePlayer.updateMany({
-      where: { gameId, userId, disconnectedAt, ...LEFT_GAME },
+      where: { gameId, userId, ...stillLeft },
       data: { status: "FROZEN" },
     });
     if (!count) return;
@@ -902,7 +951,7 @@ function armReconnectDeadline(game, { userId, displayName, disconnectedAt }) {
         message: "Player did not reconnect. Score frozen.",
       });
     }
-  }, reconnectDeadline(disconnectedAt));
+  }, reconnectDeadline(left));
 }
 
 /** When a player who left at `disconnectedAt` is frozen, unless they have come back. */

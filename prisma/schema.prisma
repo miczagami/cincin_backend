@@ -432,18 +432,32 @@ model GamePlayer {
 
   // Phase 3: WebSocket session tracking
   socketId     String?
+  // The API server holding socketId: if it stops beating (a crash), the player has left (#37)
+  instanceId   String?
   lastPingAt   DateTime?
   disconnectedAt DateTime?
   reconnectedAt  DateTime?
 
   game     Game    @relation(fields: [gameId], references: [id], onDelete: Cascade)
   user     User    @relation(fields: [userId], references: [id])
+  instance ApiInstance? @relation(fields: [instanceId], references: [id], onDelete: SetNull)
   guesses  Guess[]
 
   @@unique([gameId, userId])
   @@index([gameId])
   @@index([userId])
   @@map("game_players")
+}
+
+// One running API server (process), from its start: it writes beatAt every 10 s while it runs, so
+// the others can tell when it has stopped without a word, as in a crash (#37)
+model ApiInstance {
+  id        String       @id
+  startedAt DateTime     @default(now())
+  beatAt    DateTime
+  players   GamePlayer[]
+
+  @@map("api_instances")
 }
 
 model GuestPlayer {

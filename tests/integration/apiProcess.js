@@ -20,8 +20,8 @@ function freePort() {
 
 /**
  * Start the API on a free port, with this suite's environment (setupEnv.js). Resolves once it
- * answers /health/live, to { url, output(), stop() }: stop() sends SIGTERM and resolves to the exit
- * code.
+ * answers /health/live, to { url, output(), stop(), kill(signal) }: stop() sends SIGTERM and resolves
+ * to the exit code.
  */
 async function startApiProcess() {
   const port = await freePort();
@@ -50,6 +50,8 @@ async function startApiProcess() {
       if (child.exitCode === null) child.kill("SIGTERM");
       return exited;
     },
+    // Send `signal` as a crash (SIGKILL) or a stall (SIGSTOP, then SIGCONT) would
+    kill: (signal) => child.kill(signal),
   };
 }
 

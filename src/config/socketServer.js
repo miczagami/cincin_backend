@@ -32,6 +32,8 @@ const armed = new Map();
 // has started is told to its room and written whole
 const running = new Set();
 const DRAIN_MS = 10 * 1000;
+// How long it then tries to record its players' sockets closing before it closes anyway
+const CLOSE_WRITE_MS = 2000;
 
 /** Track `work` (a promise) as running until it settles. */
 function track(work) {
@@ -1077,10 +1079,17 @@ async function closeSocketServer(callback) {
     ]);
   }
   if (socketIds.length) {
-    await prisma.gamePlayer.updateMany({
+    const recorded = prisma.gamePlayer.updateMany({
       where: { socketId: { in: socketIds }, game: { status: "IN_PROGRESS" } },
       data: { socketId: null, disconnectedAt: new Date() },
-    }).catch((err) => {
+    });
+    recorded.catch(() => {}); // given up on below, it may still fail as the process exits
+    // A row locked by work the drain gave up on would hold the write, and the stop, past its time:
+    // unrecorded, its player is gone as of this server's last beat instead
+    const gaveUp = new Promise((resolve, reject) => {
+      setTimeout(() => reject(new Error(`not written within ${CLOSE_WRITE_MS} ms`)), CLOSE_WRITE_MS).unref();
+    });
+    await Promise.race([recorded, gaveUp]).catch((err) => {
       console.error(`[WS] players' sockets closing not recorded: ${errorLogText(err)}`);
       reportError(err, { tags: { live_games: "shutdown" } });
     });

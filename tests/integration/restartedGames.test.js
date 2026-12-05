@@ -521,6 +521,24 @@ describe("the API stopping while a deadline runs", () => {
     }
   }, 30000);
 
+  test("stops in time even when what it is finishing holds a player's row", async () => {
+    const before = await startApi();
+    const game = await startedGame(before);
+    // A guess's score is being written when the API is told to stop, its player's row locked
+    const release = await holdWrites({ op: "UPDATE", table: "game_players", where: `NEW."gameId" = '${game.gameId}' AND NEW."totalScore" <> OLD."totalScore"` });
+    try {
+      game.players[1].emit("game:guess", { gameId: game.gameId, guessText: "cedar" }, () => {});
+      await faultedWriteStarted();
+      const stopping = Date.now();
+      expect(await before.stop()).toBe(0);
+      expect(Date.now() - stopping).toBeLessThan(DRAIN_MS + 4000);
+      expect(before.output()).toContain("[WS] players' sockets closing not recorded");
+    } finally {
+      await release();
+      await clearWriteFault();
+    }
+  }, 40000);
+
   test("stops after 10 s, however long what it is finishing takes", async () => {
     const before = await startApi();
     const game = await startedGame(before, { timerSecs: 3 });

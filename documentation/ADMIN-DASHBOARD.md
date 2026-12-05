@@ -105,9 +105,10 @@ on every other within 30 seconds. **reset** puts a setting back to its default f
 | Game rules | Most rounds; shortest and longest guess timer; lobby expiry; sponsored bottle bonus |
 | Feature flags | Require Terms and Privacy acceptance; maintenance mode and its message |
 
-The API always enforces the values set here. The player app still has its own copy of some of them
-(its guess timer choices, the "1 Cellar Club" wording), so its wording can disagree until it reads
-them from `GET /api/app-config` (no sign-in), which serves the settings meant for players.
+The API always enforces the values set here. The player app reads the ones meant for players from
+`GET /api/app-config` (no sign-in) when it starts and every 5 minutes (cincin_frontend#88), so a
+change reaches its choices and wording within a few minutes. Until it has read them, or when it
+can't, it uses the defaults.
 
 **Maintenance mode** answers players' API requests with 503 `{ error: "maintenance", message }`.
 Still open: this dashboard, signing in and out, `/api/app-config`, unsubscribe links and provider

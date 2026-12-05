@@ -38,3 +38,7 @@ test("the app's config holds only the settings meant for players", () => {
   expect(Object.keys(publicSettings())).not.toContain("consentRequired");
   expect(publicSettings()).toMatchObject({ freeMonthlyScans: 5, maintenanceMode: false });
 });
+
+test("the app's config has the lobby expiry, for the lobby's countdown", () => {
+  expect(publicSettings().lobbyTimeoutMinutes).toBe(config.game.lobbyTimeoutMinutes);
+});

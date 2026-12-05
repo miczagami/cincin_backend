@@ -253,6 +253,22 @@ describe("a player out of the game", () => {
     expect(rows).toEqual([expect.objectContaining({ totalScore: 0, guesses: [] })]);
   });
 
+  test("frozen, can't opt out", async () => {
+    const { gameId, friendToken, hostSocket, friendSocket } = await startSocketGame();
+    sockets.push(hostSocket);
+    const frozen = nextEvent(hostSocket, "game:player-frozen");
+    friendSocket.close();
+    await frozen;
+    const back = await connectSocket(server.url, friendToken);
+    sockets.push(back);
+    const toldOptedOut = record(hostSocket, "game:player-opted-out");
+
+    expect(await back.timeout(10000).emitWithAck("game:opt-out", { gameId }))
+      .toEqual({ success: false, error: "Your score is frozen" });
+    expect(toldOptedOut).toEqual([]);
+    expect(await prisma.gamePlayer.count({ where: { gameId, status: "FROZEN" } })).toBe(1);
+  });
+
   test("opted out, can't join the game again", async () => {
     const { gameId, friendToken, hostSocket, friendSocket } = await startSocketGame();
     sockets.push(hostSocket, friendSocket);

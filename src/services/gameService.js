@@ -870,11 +870,18 @@ async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null } 
     player = await prisma.gamePlayer.findFirst({ where: { gameId, userId } });
     if (!player) throw new AppError("You are not in this game", 403);
     if (player.status === "OPTED_OUT") throw new AppError("Already opted out", 400);
+    // A player frozen once their reconnect window passed is out of the game already
+    if (player.status === "FROZEN") throw new AppError("Your score is frozen", 400);
 
-    await prisma.gamePlayer.update({
-      where: { id: player.id },
-      data: { status: "OPTED_OUT", optedOutAt: new Date() },
-    });
+    try {
+      await prisma.gamePlayer.update({
+        where: { id: player.id, status: { notIn: ["FROZEN", "OPTED_OUT"] } },
+        data: { status: "OPTED_OUT", optedOutAt: new Date() },
+      });
+    } catch (err) {
+      if (err?.code === "P2025") throw new AppError("Your score is frozen", 400); // frozen meanwhile
+      throw err;
+    }
   }
 
   return { message: "Score locked", finalScore: player.totalScore, allOut: await everyoneOut(gameId) };

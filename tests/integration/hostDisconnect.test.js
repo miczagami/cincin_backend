@@ -4,7 +4,8 @@
  * restarted in a child process.
  */
 const {
-  startServer, client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, clearWriteFault, prisma,
+  startServer, client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, holdWrites, faultedWriteStarted,
+  clearWriteFault, prisma,
 } = require("./helpers");
 const { startApiProcess } = require("./apiProcess");
 const { RECONNECT_WINDOW_MS } = require("../../src/config/socketServer");
@@ -226,6 +227,28 @@ describe("a player out of the game", () => {
 
     expect(await back.timeout(10000).emitWithAck("game:guess", { gameId, guessText: "blackberry" }))
       .toEqual({ success: false, error: "Your score is frozen" });
+    const rows = await prisma.gamePlayer.findMany({ where: { gameId, status: "FROZEN" }, include: { guesses: true } });
+    expect(rows).toEqual([expect.objectContaining({ totalScore: 0, guesses: [] })]);
+  });
+
+  test("frozen while their guess was being scored, doesn't score it", async () => {
+    const { gameId, friendToken, hostSocket, friendSocket } = await startSocketGame();
+    sockets.push(hostSocket);
+    // The friend's guess has passed every check and is being written (a slow AI, a slow database)
+    const release = await holdWrites({ op: "INSERT", table: "guesses", where: `NEW."guessText" = 'racer'` });
+    let answer;
+    try {
+      answer = api.post(`/games/${gameId}/guess`, { guessText: "racer" }, { token: friendToken });
+      await faultedWriteStarted();
+      const frozen = nextEvent(hostSocket, "game:player-frozen");
+      friendSocket.close();
+      await frozen;
+    } finally {
+      await release();
+      await clearWriteFault();
+    }
+
+    expect(await answer).toMatchObject({ status: 400, body: { error: "Your score is frozen" } });
     const rows = await prisma.gamePlayer.findMany({ where: { gameId, status: "FROZEN" }, include: { guesses: true } });
     expect(rows).toEqual([expect.objectContaining({ totalScore: 0, guesses: [] })]);
   });

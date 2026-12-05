@@ -569,6 +569,8 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
     };
   }
 
+  // The score is written only if the player is still in the game: frozen or opted out while the
+  // guess was evaluated, it isn't (the row's status is checked again by the write itself)
   const [guess] = await prisma.$transaction([
     prisma.guess.create({
       data: {
@@ -584,10 +586,14 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
       },
     }),
     prisma.gamePlayer.update({
-      where: { id: player.id },
+      where: { id: player.id, status: { notIn: ["FROZEN", "OPTED_OUT"] } },
       data: { totalScore: { increment: points } },
     }),
-  ]);
+  ]).catch(async (err) => {
+    if (err?.code !== "P2025") throw err;
+    const { status } = await prisma.gamePlayer.findUnique({ where: { id: player.id }, select: { status: true } });
+    throw new AppError(status === "FROZEN" ? "Your score is frozen" : "You have opted out", 400);
+  });
 
   return {
     guessId: guess.id,

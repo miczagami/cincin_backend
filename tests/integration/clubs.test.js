@@ -74,6 +74,35 @@ test("create → join by invite code → tag game → approve → leaderboard", 
   expect(board.body.leaderboard).toEqual([expect.objectContaining({ displayName: "Test Host", gamesPlayed: 1, rank: 1 })]);
 });
 
+test("each club in the list says where the player stands in its season, once they have an approved game", async () => {
+  const { id: clubId, inviteCode } = (await api.post("/clubs", { name: `Rank Club ${Date.now()}`, seasonType: "ROLLING" }, { token: hostToken })).body;
+  const member = await createUser();
+  const memberToken = await api.login(member.email);
+  await api.post("/clubs/join", { inviteCode }, { token: memberToken });
+  const listed = async (token) => (await api.get("/clubs", { token })).body.find((c) => c.id === clubId);
+
+  // Nobody has played yet
+  expect(await listed(hostToken)).toMatchObject({ myRank: null, rankedPlayers: 0 });
+
+  // A game counts once it's approved
+  const gameId = await completedGame();
+  await api.post(`/clubs/${clubId}/games/${gameId}/tag`, undefined, { token: hostToken });
+  expect(await listed(hostToken)).toMatchObject({ myRank: null, rankedPlayers: 0 });
+  await api.post(`/clubs/${clubId}/games/${gameId}/approve`, undefined, { token: hostToken });
+
+  expect(await listed(hostToken)).toMatchObject({ myRank: 1, rankedPlayers: 1 });
+  // A member who hasn't played isn't ranked, but sees how many players are
+  expect(await listed(memberToken)).toMatchObject({ myRank: null, rankedPlayers: 1 });
+});
+
+test("a club with no season under way lists no rank", async () => {
+  const { id: clubId } = (await api.post("/clubs", { name: `Idle Club ${Date.now()}`, seasonType: "ROLLING" }, { token: hostToken })).body;
+  await prisma.season.updateMany({ where: { clubId }, data: { status: "ENDED" } });
+
+  const club = (await api.get("/clubs", { token: hostToken })).body.find((c) => c.id === clubId);
+  expect(club).toMatchObject({ currentSeason: null, myRank: null, rankedPlayers: null });
+});
+
 test("unverified users can't create or join clubs", async () => {
   const user = await createUser({ emailVerified: false });
   const token = await api.login(user.email);

@@ -5,7 +5,7 @@
  */
 const {
   startServer, client, createUser, connectSocket, emitAck, nextEvent, record, faultWrites, holdWrites, faultedWriteStarted,
-  clearWriteFault, prisma,
+  writeWaitingForRow, clearWriteFault, prisma,
 } = require("./helpers");
 const { startApiProcess } = require("./apiProcess");
 const { RECONNECT_WINDOW_MS } = require("../../src/config/socketServer");
@@ -267,6 +267,27 @@ describe("a player out of the game", () => {
       .toEqual({ success: false, error: "Your score is frozen" });
     expect(toldOptedOut).toEqual([]);
     expect(await prisma.gamePlayer.count({ where: { gameId, status: "FROZEN" } })).toBe(1);
+  });
+
+  test("opting out twice at once, is told the second time they already opted out", async () => {
+    const { gameId, friendToken, hostSocket, friendSocket } = await startSocketGame();
+    sockets.push(hostSocket, friendSocket);
+    // The first opt-out is being written when the second (a double tap) reads the player still in
+    const release = await holdWrites({ op: "UPDATE", table: "game_players", where: `NEW."gameId" = '${gameId}' AND NEW.status = 'OPTED_OUT'` });
+    let first;
+    let second;
+    try {
+      first = api.post(`/games/${gameId}/opt-out`, {}, { token: friendToken });
+      await faultedWriteStarted();
+      second = api.post(`/games/${gameId}/opt-out`, {}, { token: friendToken });
+      await writeWaitingForRow();
+    } finally {
+      await release();
+      await clearWriteFault();
+    }
+
+    expect(await first).toMatchObject({ status: 200, body: { message: "Score locked" } });
+    expect(await second).toMatchObject({ status: 400, body: { error: "Already opted out" } });
   });
 
   test("opted out, can't join the game again", async () => {

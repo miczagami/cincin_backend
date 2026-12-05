@@ -138,6 +138,8 @@ async function eraseLocalData(userId) {
         ageVerified: false,
         ageVerifiedAt: null,
         ageVerifyRegion: null,
+        ageVerifyMethod: null,
+        ageProofRequired: null,
         // A consent and settings are the player's own choices, with no one left to make them;
         // the email they verified is gone
         b2bDataOptIn: false,

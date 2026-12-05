@@ -1,11 +1,12 @@
 /**
- * Age verification: webhooks are a trigger only, results are fetched from the
+ * Age verification: players declare their date of birth, and only a player who must prove their
+ * age can start an ID check (ADR 0001). Webhooks are a trigger only, results are fetched from the
  * provider and mapped via the stored reference; dev shortcuts stay dev-only.
  */
 const crypto = require("crypto");
 
 jest.mock("../src/config/database", () => ({
-  user: { findUnique: jest.fn(), update: jest.fn() },
+  user: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
 }));
 
 const prisma = require("../src/config/database");
@@ -48,6 +49,68 @@ beforeEach(() => {
 });
 afterAll(() => { process.env = savedEnv; });
 
+describe("a declared date of birth", () => {
+  const declare = (dateOfBirth, region = "AU") => ageVerifyService.declareAge("user-1", { dateOfBirth, region });
+  beforeEach(() => {
+    prisma.user.findUnique.mockResolvedValue({ ageVerified: false, ageProofRequired: null });
+    prisma.user.updateMany.mockResolvedValue({ count: 1 });
+  });
+
+  test("of age for the region verifies the player as self-declared, keeping the date and region", async () => {
+    await expect(declare(yearsAgo(19), "nz")).resolves.toEqual({ status: "verified" });
+
+    const { where, data } = prisma.user.updateMany.mock.calls[0][0];
+    expect(where).toEqual({ id: "user-1", ageVerified: false, ageProofRequired: null });
+    expect(data).toMatchObject({ ageVerified: true, ageVerifyMethod: "SELF_DECLARED", ageVerifyRegion: "NZ" });
+    expect(data.dateOfBirth.toISOString().slice(0, 10)).toBe(yearsAgo(19));
+  });
+
+  test("under the region's age keeps nothing the player entered, and requires proof", async () => {
+    await expect(declare(yearsAgo(20), "US")).resolves.toEqual({ status: "proof_required" });
+
+    expect(prisma.user.updateMany.mock.calls[0][0].data).toEqual({ ageProofRequired: "DECLARED_UNDER_AGE" });
+  });
+
+  test("can't be made again by a player who must prove their age", async () => {
+    prisma.user.findUnique.mockResolvedValue({ ageVerified: false, ageProofRequired: "DECLARED_UNDER_AGE" });
+
+    await expect(declare(yearsAgo(40))).resolves.toEqual({ status: "proof_required" });
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+
+  test("changes nothing for a player already verified", async () => {
+    prisma.user.findUnique.mockResolvedValue({ ageVerified: true, ageProofRequired: null });
+
+    await expect(declare(yearsAgo(40))).resolves.toEqual({ status: "already_verified" });
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+
+  test("sent twice at once, is answered by the first: the second changes nothing", async () => {
+    prisma.user.findUnique
+      .mockResolvedValueOnce({ ageVerified: false, ageProofRequired: null })
+      .mockResolvedValueOnce({ ageVerified: false, ageProofRequired: "DECLARED_UNDER_AGE" });
+    prisma.user.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(declare(yearsAgo(40))).resolves.toEqual({ status: "proof_required" });
+    expect(prisma.user.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([["in the future", "2999-01-01"], ["over 120 years ago", "1890-01-01"]])("%s is refused with 400", async (_when, dob) => {
+    await expect(declare(dob)).rejects.toMatchObject({ statusCode: 400 });
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("starting an ID check", () => {
+  test("is refused, before any provider call, for a player who hasn't been asked for proof", async () => {
+    prisma.user.findUnique.mockResolvedValue({ id: "user-1", email: "a@b.c", displayName: "A", ageVerified: false, ageProofRequired: null });
+    global.fetch = jest.fn();
+
+    await expect(ageVerifyService.initiateVerification("user-1")).rejects.toMatchObject({ statusCode: 409 });
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+});
+
 describe("Onfido webhook", () => {
   test("rejects a bad signature with 403", async () => {
     await expect(ageVerifyService.processWebhook(completedEvent, { "x-sha2-signature": "0".repeat(64) }))
@@ -73,7 +136,9 @@ describe("Onfido webhook", () => {
 
     expect(prisma.user.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { ageVerifyRef: "applicant-1" } }));
     expect(res).toMatchObject({ userId: "user-1", passed: true });
-    expect(prisma.user.update.mock.calls[0][0].data).toMatchObject({ ageVerified: true, ageVerifyRef: null });
+    expect(prisma.user.update.mock.calls[0][0].data).toMatchObject({
+      ageVerified: true, ageVerifyRef: null, ageVerifyMethod: "DOCUMENT_CHECK", ageProofRequired: null,
+    });
   });
 
   test("does not verify a user who is under age for their region", async () => {
@@ -112,7 +177,7 @@ describe("the Onfido SDK token", () => {
   afterEach(() => { config.appUrl = savedAppUrl; });
 
   async function referrerSent() {
-    prisma.user.findUnique.mockResolvedValue({ id: "user-7f3a", email: "jane@ex.com", displayName: "Jane Citizen", ageVerified: false });
+    prisma.user.findUnique.mockResolvedValue({ id: "user-7f3a", email: "jane@ex.com", displayName: "Jane Citizen", ageVerified: false, ageProofRequired: "REPORTED" });
     global.fetch = jest.fn(async (url) => {
       if (url.endsWith("/applicants")) return { ok: true, json: async () => ({ id: "applicant-1" }) };
       if (url.endsWith("/sdk_token")) return { ok: true, json: async () => ({ token: "sdk-token" }) };
@@ -149,7 +214,7 @@ describe("a refused Onfido request", () => {
   };
   const REQUESTS = [
     ["creating the applicant", "/applicants", "POST /applicants", () => {
-      prisma.user.findUnique.mockResolvedValue({ id: "user-7f3a", email: "jane@ex.com", displayName: "Jane Citizen", ageVerified: false });
+      prisma.user.findUnique.mockResolvedValue({ id: "user-7f3a", email: "jane@ex.com", displayName: "Jane Citizen", ageVerified: false, ageProofRequired: "REPORTED" });
       return ageVerifyService.initiateVerification("user-7f3a");
     }],
     ["reading the check's reports", "/reports", "GET /reports", () => ageVerifyService.processWebhook(completedEvent, { "x-sha2-signature": sign(completedEvent) })],

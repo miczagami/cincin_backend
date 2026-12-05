@@ -17,7 +17,7 @@ Apple sign-in). An account is staff when it has a **staff role**, which only the
 
 | Role | Can |
 |---|---|
-| `SUPPORT` | Look players and clubs up; restore a deleted account; sign a player out everywhere; resend verification or mark an email verified; reset a Free player's monthly scans; hand a club over, archive or unarchive it; view settings, configuration and scheduled jobs. |
+| `SUPPORT` | Look players and clubs up; restore a deleted account; sign a player out everywhere; resend verification or mark an email verified; require a player to prove their age; reset a Free player's monthly scans; hand a club over, archive or unarchive it; view settings, configuration and scheduled jobs. |
 | `ADMIN` | All of that, and: mark a player's age verified; grant extra scans; comp Pro and end a comp; change settings and flags; turn scheduled jobs off or on, change their schedules and run them now; send announcements; read the whole audit log; change another staff member's account. |
 
 Nobody can make support changes to their own account, except an admin granting themselves extra
@@ -72,7 +72,8 @@ Each change asks for confirmation, and the ones a player didn't make themselves 
 | Sign out everywhere | Player → **Sign out everywhere** | For a lost phone, or someone else signed in. |
 | Verification email never came | Player → **Resend verification** | Goes to the account's email. |
 | Mark email verified | Player → **Mark email verified** | Only once the player has replied from that address, so you know it's theirs. |
-| Age check can't run, or wrongly failed (admin) | Player → **Mark age verified** | Only once you've seen proof of age, such as an ID: enter its date of birth and the player's region. One under that region's drinking age (AU, NZ, GB 18; US 21) is refused. The date of birth is kept on the account, as a passed check keeps it; the audit log keeps the reason and region, not the date. |
+| Player reported as under age | Player → **Require proof of age** | Players declare their own date of birth (docs/adr/0001-self-declared-age-gate.md). This stops them playing, and they can't declare it again, until an admin marks their age verified. The player page shows **Proof required**, as it does for a player who declared a date under their region's age. |
+| Player has to prove their age (admin) | Player → **Mark age verified** | Only once you've seen proof of age, such as an ID, not a date they tell you: enter its date of birth and the player's region. One under that region's drinking age (AU, NZ, GB 18; US 21) is refused. The date of birth is kept on the account, as a passed check keeps it; the audit log keeps the reason and region, not the date. |
 | Scans used up by mistake | Player → **Reset this month's scans** | Free players only. |
 | Extra scans, as a goodwill gesture or prize (admin) | Player → **Grant extra scans** | 1–1000 at a time, up to 1000 held. They are used once the month's free scans run out, and carry over from month to month until used; the player's Home screen counts them. Works on your own account too. |
 | Comp Pro (admin) | Player → **Comp Pro** | See below. |

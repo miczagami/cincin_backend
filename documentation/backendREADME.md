@@ -55,7 +55,8 @@ For age verification in development, set `AGE_VERIFY_PROVIDER=mock` in `.env`.
 ### Age Verification
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/api/auth/age-verify/initiate` | Start ID verification session |
+| POST | `/api/auth/age-verify/declare` | The player declares their date of birth (docs/adr/0001-self-declared-age-gate.md) |
+| POST | `/api/auth/age-verify/initiate` | Start an ID check: only for a player who must prove their age |
 | POST | `/api/auth/age-verify/webhook` | Provider callback (Onfido/Jumio) |
 | GET | `/api/auth/age-verify/status` | Check verification status |
 | POST | `/api/auth/age-verify/manual` | Dev-only manual verify |

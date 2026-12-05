@@ -418,7 +418,7 @@ function schedule(key, gameId, task, deadline) {
     waiting.get(gameId)?.delete(key);
     track(task()).catch((err) => {
       console.error(`[WS] timer failed: ${errorLogText(err)}`);
-      reportError(err);
+      reportError(err, { tags: { live_games: "deadline" } });
     }).finally(() => armed.delete(key));
   };
   armed.set(key, setTimeout(() => {

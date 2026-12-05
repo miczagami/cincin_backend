@@ -430,6 +430,91 @@ describe("a game whose end keeps failing", () => {
   }, 60000);
 });
 
+// The API stopping while a deadline is running (#37): what it had started is finished before it
+// closes, and a player can't take up a seat on it any more
+describe("the API stopping while a deadline runs", () => {
+  afterEach(() => clearWriteFault());
+
+  test("finishes revealing the round to its players first", async () => {
+    const before = await startApi();
+    const game = await startedGame(before, { timerSecs: 3 });
+    const reveal = nextEvent(game.players[0], "game:round-reveal", (d) => d.roundNumber === 1, 15000);
+    // The deadline has started skipping who didn't guess when the API is told to stop
+    const release = await holdWrites({ op: "INSERT", table: "guesses", where: `NEW."guessText" = '[auto-skip]'` });
+    let stopped;
+    try {
+      await faultedWriteStarted();
+      stopped = before.stop();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await release();
+    } finally {
+      await clearWriteFault();
+    }
+
+    expect(await reveal).toMatchObject({ roundNumber: 1 });
+    expect(await stopped).toBe(0);
+    const round1 = await prisma.round.findFirst({ where: { gameId: game.gameId, roundNumber: 1 }, include: { guesses: true } });
+    expect(round1.guesses.map((g) => g.guessText)).toEqual(["[auto-skip]", "[auto-skip]"]);
+  }, 30000);
+
+  test("finishes revealing a round its last guess completed first", async () => {
+    const before = await startApi();
+    const game = await startedGame(before);
+    const reveal = nextEvent(game.players[0], "game:round-reveal", (d) => d.roundNumber === 1, 15000);
+    await emitAck(game.players[0], "game:guess", { gameId: game.gameId, guessText: "blackberry" });
+    // The last guess is being counted when the API is told to stop
+    const release = await holdWrites({ op: "UPDATE", table: "games", where: `NEW.id = '${game.gameId}' AND NEW."roundSubmissions" = 2` });
+    let stopped;
+    try {
+      const lastGuess = emitAck(game.players[1], "game:guess", { gameId: game.gameId, guessText: "cedar" });
+      await faultedWriteStarted();
+      stopped = before.stop();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await release();
+      await lastGuess;
+    } finally {
+      await clearWriteFault();
+    }
+
+    expect(await reveal).toMatchObject({ roundNumber: 1 });
+    expect(await stopped).toBe(0);
+  }, 30000);
+
+  test("refuses a player joining as it closes, who then has 2 minutes to join the next server", async () => {
+    const before = await startApi();
+    const game = await startedGame(before);
+    // The API records its players' sockets closing, held until the join has been answered
+    const release = await holdWrites({ op: "UPDATE", table: "game_players", where: `NEW."socketId" IS NULL AND NEW."disconnectedAt" IS NOT NULL` });
+    let answer;
+    let stopped;
+    try {
+      const back = await connect(before.url, game.tokens[1]);
+      stopped = before.stop();
+      await faultedWriteStarted();
+      const answering = back.timeout(10000).emitWithAck("game:join", { gameId: game.gameId });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await release();
+      answer = await answering;
+    } finally {
+      await clearWriteFault();
+    }
+    await stopped;
+
+    expect(answer).toEqual({ success: false, error: expect.stringMatching(/restarting/i) });
+    const rows = await prisma.gamePlayer.findMany({ where: { gameId: game.gameId } });
+    expect(rows.map((p) => [p.status, p.socketId, p.disconnectedAt === null])).toEqual([["ACTIVE", null, false], ["ACTIVE", null, false]]);
+  }, 30000);
+
+  test("that can't record its players' sockets closing reports it, and still stops", async () => {
+    const before = await startApi();
+    const game = await startedGame(before);
+    await faultWrites({ op: "UPDATE", table: "game_players", where: `NEW."gameId" = '${game.gameId}' AND NEW."socketId" IS NULL` });
+
+    expect(await before.stop()).toBe(0);
+    expect(before.output()).toContain("[WS] players' sockets closing not recorded");
+  }, 30000);
+});
+
 describe("a restart during a pass-the-phone game", () => {
   test("leaves its players as they were: the game is played on one phone, with no deadlines", async () => {
     const api = await startApi();

@@ -26,6 +26,19 @@ let closing = false;
 // The deadlines armed in this process and not yet run, by key (schedule), each to its timer
 const armed = new Map();
 
+// The work running in this process: socket events being handled, and deadlines running. The
+// server finishes it before it closes (closeSocketServer), for at most DRAIN_MS, so a reveal it
+// has started is told to its room and written whole
+const running = new Set();
+const DRAIN_MS = 10 * 1000;
+
+/** Track `work` (a promise) as running until it settles. */
+function track(work) {
+  running.add(work);
+  work.finally(() => running.delete(work)).catch(() => {});
+  return work;
+}
+
 // Deadlines that have come while nobody was in their game's room here, by game ID, then key: each
 // runs when a player joins, or after ELSEWHERE_GRACE_MS (schedule)
 const waiting = new Map();
@@ -109,7 +122,8 @@ function initSocketServer(httpServer, { reconnectWindowMs: windowMs = RECONNECT_
     // Every event names its game. A client can send anything, or nothing (then the ack comes
     // first), so a payload without a string gameId that holds more than whitespace is refused
     // before a handler sees it.
-    const on = (event, handler) => socket.on(event, async (...args) => {
+    const on = (event, handler) => socket.on(event, (...args) => track(handle(event, handler, args)));
+    const handle = async (event, handler, args) => {
       const [data] = args;
       const ack = typeof args.at(-1) === "function" ? args.at(-1) : null;
       try {
@@ -125,7 +139,7 @@ function initSocketServer(httpServer, { reconnectWindowMs: windowMs = RECONNECT_
         // with ids in it) stays on the server
         if (ack) ack({ success: false, error: errorResponse(err).body.error });
       }
-    });
+    };
 
     // ── Join game room (lobby or in-progress) ──
     on("game:join", ({ gameId }) => handleJoinRoom(socket, gameId));
@@ -179,6 +193,8 @@ function initSocketServer(httpServer, { reconnectWindowMs: windowMs = RECONNECT_
  * Supports both lobby joins and reconnections to in-progress games.
  */
 async function handleJoinRoom(socket, gameId) {
+  // This server is closing: the player joins the server that takes over, once their socket closes
+  if (closing) throw new AppError("The server is restarting. Join again in a moment.", 409);
   const game = await prisma.game.findUnique({
     where: { id: gameId },
     include: {
@@ -393,13 +409,14 @@ function armNextRound(gameId, revealedRound, revealedAt) {
  * does it, unless it has stopped. A player joining the room here runs it at once (runWaiting).
  */
 function schedule(key, gameId, task, deadline) {
-  if (armed.has(key)) return;
+  // A closing server leaves its deadlines to the server that takes over
+  if (closing || armed.has(key)) return;
   let ran = false;
   const run = () => {
     if (ran) return;
     ran = true;
     waiting.get(gameId)?.delete(key);
-    task().catch((err) => {
+    track(task()).catch((err) => {
       console.error(`[WS] timer failed: ${errorLogText(err)}`);
       reportError(err);
     }).finally(() => armed.delete(key));
@@ -986,8 +1003,10 @@ function isGameLive(gameId) {
  * Each player of a game in progress whose socket this is has left as of now, still active, with
  * no socket, so one who doesn't rejoin any server within the reconnect window is frozen (a host,
  * the game ended), as if they had disconnected (owner decision on #37). This server runs no more
- * deadlines. Resolves once that is written (or has failed, which is reported); `callback` runs
- * once the server has closed.
+ * deadlines, and takes no more joins, but finishes what it has started (a deadline running, an
+ * event being handled), for at most DRAIN_MS, so a reveal under way reaches its room and is
+ * written whole. Resolves once that is written (or has failed, which is reported) and that work
+ * is done; `callback` runs once the server has closed.
  */
 async function closeSocketServer(callback) {
   closing = true;
@@ -1006,6 +1025,10 @@ async function closeSocketServer(callback) {
       reportError(err, { tags: { live_games: "shutdown" } });
     });
   }
+  await Promise.race([
+    Promise.allSettled([...running]),
+    new Promise((resolve) => setTimeout(resolve, DRAIN_MS).unref()),
+  ]);
   io.close(callback);
 }
 

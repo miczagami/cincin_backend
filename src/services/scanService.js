@@ -22,8 +22,8 @@ async function scanLabel(userId, { imageBase64, mimeType = "image/jpeg" }) {
   // 2. Send to vision AI for label recognition (Section 2.2)
   const visionResult = await callVisionAPI(imageBase64, mimeType);
 
-  // 3. Match against bottle database
-  const matchResult = await matchBottle(visionResult);
+  // 3. Match against the bottle catalogue, and find a bottle it doesn't have on the web
+  const matchResult = await identifyBottle(visionResult);
 
   // 4. Record the scan
   const scan = await prisma.bottleScan.create({
@@ -132,6 +132,36 @@ async function searchBottles(query, { limit = 10, category = null } = {}) {
 }
 
 /**
+ * Find bottles matching a manual search on the web, when the catalogue has none that fit
+ * (Section 2.1.3). Each one found is saved to the catalogue, so later searches find it
+ * there. A web lookup is paid for, so it counts as a scan against the monthly allowance.
+ */
+async function lookUpBottles(userId, query) {
+  await enforceScanLimit(userId);
+
+  const found = await findBottlesOnline(
+    `Find the products a player means by this search: "${query.trim()}". ` +
+    `Return up to ${config.scan.lookupResults} products, the closest match first.`,
+    config.scan.lookupResults
+  );
+  const bottles = [];
+  for (const details of found) bottles.push(await saveBottle(details));
+
+  await prisma.bottleScan.create({
+    data: {
+      userId,
+      bottleId: bottles[0]?.id || null,
+      confidence: bottles.length ? 1.0 : 0.0,
+      inputMethod: "MANUAL_SEARCH",
+      aiResponse: { query, found: bottles.map((b) => b.id) },
+    },
+  });
+  await incrementScanCount(userId);
+
+  return bottles;
+}
+
+/**
  * Confirm a bottle selection from scan or search (Section 2.6).
  * Returns the confirmation screen data without exposing tasting notes.
  */
@@ -224,8 +254,6 @@ async function sourceTastingNotes(bottleId) {
 
   // Check existing coverage
   const existingNotes = bottle.tastingNotes;
-  const producerCount = existingNotes.filter(n => n.sourceTier === "PRODUCER").length;
-  const criticCount = existingNotes.filter(n => n.sourceTier === "CRITIC").length;
   const aiCount = existingNotes.filter(n => n.sourceTier === "AI_SYNTHESISED").length;
 
   // If we have fewer than 3 notes total, try to synthesise more. Players trigger this
@@ -247,6 +275,8 @@ async function sourceTastingNotes(bottleId) {
   return {
     bottleId,
     totalNotes: allNotes.length,
+    // The range players see, now that the notes are written (null while there are none)
+    noteRange: getNoteCountRange(allNotes.length),
     byTier: {
       producer: allNotes.filter(n => n.sourceTier === "PRODUCER").length,
       critic: allNotes.filter(n => n.sourceTier === "CRITIC").length,
@@ -568,7 +598,7 @@ async function matchBottle(visionResult) {
     // Name similarity
     if (product && b.name.toLowerCase().includes(product.toLowerCase())) score += 0.4;
     if (brand && b.producer?.toLowerCase().includes(brand.toLowerCase())) score += 0.2;
-    if (vintage && b.vintage === vintage) score += 0.15;
+    if (vintage && b.vintage === String(vintage)) score += 0.15;
     if (category && b.category === category) score += 0.1;
 
     // Blend with AI's own confidence
@@ -587,6 +617,164 @@ async function matchBottle(visionResult) {
 }
 
 /**
+ * The bottle a label shows: the catalogue's, when it has that product, or else the one
+ * found on the web (saved to the catalogue, so the next scan of it is a plain lookup).
+ * The catalogue's near misses (same producer, another wine) become alternatives.
+ */
+async function identifyBottle(visionResult) {
+  const matchResult = await matchBottle(visionResult);
+  if (isSameProduct(matchResult.bottle, visionResult)) return matchResult;
+  if (!visionResult.product && !visionResult.brand) return matchResult;
+  if ((visionResult.confidence || 0) < config.scan.lookupMinConfidence) return matchResult;
+
+  const nearMisses = [matchResult.bottle, ...matchResult.alternatives].filter(Boolean);
+  const details = await findLabelOnline(visionResult);
+  if (!details) return matchResult;
+
+  const bottle = await saveBottle(details);
+  return {
+    bottle,
+    confidence: visionResult.confidence,
+    alternatives: nearMisses.filter((b) => b.id !== bottle.id).slice(0, 3),
+  };
+}
+
+/**
+ * Whether a catalogue bottle is the product a label shows, not just another one by the
+ * same producer: the names contain one another, and the vintages agree when both are known.
+ */
+function isSameProduct(bottle, { product, vintage }) {
+  if (!bottle || !product) return false;
+  const name = bottle.name.toLowerCase();
+  const read = product.toLowerCase();
+  if (!name.includes(read) && !read.includes(name)) return false;
+  return !vintage || !bottle.vintage || bottle.vintage === String(vintage);
+}
+
+/**
+ * The product a label shows, from the web; or, when the web has nothing, as Claude read it
+ * off a clearly read label. Null when neither will do. A failed lookup doesn't fail the scan.
+ */
+async function findLabelOnline(visionResult) {
+  const { brand, product, vintage, region, country, category, subcategory } = visionResult;
+  const label = [
+    brand && `Producer or brand: ${brand}`,
+    product && `Product: ${product}`,
+    vintage && `Vintage: ${vintage}`,
+    region && `Region: ${region}`,
+    country && `Country: ${country}`,
+    category && `Type: ${category}`,
+    subcategory && `Style: ${subcategory}`,
+  ].filter(Boolean).join("\n");
+
+  let found = [];
+  try {
+    found = await findBottlesOnline(
+      `A player photographed a bottle label. It reads:\n${label}\n\n` +
+      "Find this exact product. Return it alone, or [] if no product matches the label.",
+      1
+    );
+  } catch (err) {
+    console.error(`[AI] Web lookup failed for a label (${product || brand}):`, err.message);
+  }
+  // The label's vintage stands when the web didn't say which vintage it found
+  if (found.length > 0) return { ...found[0], vintage: found[0].vintage || cleanBottleDetails({ name: "-", vintage }).vintage };
+
+  if (!product || (visionResult.confidence || 0) < config.scan.saveFromLabelMinConfidence) return null;
+  return cleanBottleDetails({
+    name: product, producer: brand, vintage, region, country, category, subcategory,
+  });
+}
+
+const WEB_SEARCH_TOOL = { type: "web_search_20260318", name: "web_search", max_uses: 3 };
+
+const LOOKUP_SYSTEM = `You find real drinks (wine, beer, spirits and other alcoholic drinks) that are or were sold commercially, by searching the web, for a tasting game's bottle catalogue.
+Only return products you found on the web. Never invent a product, and leave a field null rather than guess it.
+Reply with ONLY a JSON array, no markdown and no other text. Each item:
+{
+  "name": "the product's name as its producer sells it, without the vintage, e.g. Bin 389 Cabernet Shiraz",
+  "producer": "producer, winery, brewery or distillery",
+  "vintage": "the year as 4 digits, or null for non-vintage or unknown",
+  "region": "region of origin, or null",
+  "country": "country of origin, or null",
+  "category": "WINE" or "BEER" or "SPIRITS" or "OTHER",
+  "subcategory": "style, e.g. Shiraz, Pale Ale, Single Malt, or null",
+  "varietal": "grape varieties for a wine, or null",
+  "abv": alcohol by volume as a number, e.g. 14.5, or null,
+  "volume": "bottle size, e.g. 750ml, or null",
+  "description": "one or two plain sentences about the product, or null"
+}
+If nothing matches, reply with [].`;
+
+/**
+ * Search the web for drinks, with Claude. Returns cleaned bottle details (not saved), at most `limit`.
+ * Throws when the AI call fails.
+ */
+async function findBottlesOnline(request, limit) {
+  const { text } = await aiClient.createMessage("lookup", {
+    system: LOOKUP_SYSTEM,
+    content: request,
+    tools: [WEB_SEARCH_TOOL],
+  });
+  let parsed;
+  try {
+    parsed = JSON.parse(text.replace(/```json\s*|```\s*/g, "").trim());
+  } catch {
+    console.error("[AI] Web lookup reply was not JSON:", text.slice(0, 200));
+    return [];
+  }
+  if (!Array.isArray(parsed)) parsed = [parsed];
+  return parsed.map(cleanBottleDetails).filter(Boolean).slice(0, limit);
+}
+
+const CATEGORIES = ["WINE", "BEER", "SPIRITS", "OTHER"];
+
+/** Bottle details fit to save, from an AI reply: known fields only, trimmed and bounded. Null without a name. */
+function cleanBottleDetails(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const text = (value, max) => {
+    if (typeof value !== "string" && typeof value !== "number") return null;
+    const clean = String(value).replace(/\s+/g, " ").trim();
+    return clean ? clean.slice(0, max) : null;
+  };
+  const name = text(raw.name, 200);
+  if (!name) return null;
+  const vintage = text(raw.vintage, 4);
+  const abv = typeof raw.abv === "number" && raw.abv > 0 && raw.abv <= 100 ? raw.abv : null;
+  const category = typeof raw.category === "string" ? raw.category.toUpperCase() : null;
+  return {
+    name,
+    producer: text(raw.producer, 200),
+    vintage: vintage && /^\d{4}$/.test(vintage) ? vintage : null,
+    region: text(raw.region, 200),
+    country: text(raw.country, 100),
+    category: CATEGORIES.includes(category) ? category : "OTHER",
+    subcategory: text(raw.subcategory, 100),
+    varietal: text(raw.varietal, 200),
+    abv,
+    volume: text(raw.volume, 50),
+    description: text(raw.description, 600),
+  };
+}
+
+/**
+ * Save a bottle found on the web to the catalogue, or return the one already there with the
+ * same name, producer and vintage.
+ */
+async function saveBottle(details) {
+  const existing = await prisma.bottle.findFirst({
+    where: {
+      name: { equals: details.name, mode: "insensitive" },
+      producer: details.producer ? { equals: details.producer, mode: "insensitive" } : null,
+      vintage: details.vintage,
+    },
+    select: bottleSelectFields(),
+  });
+  if (existing) return existing;
+  return prisma.bottle.create({ data: details, select: bottleSelectFields() });
+}
+
+/**
  * Enforce free-tier scan limit (Section 8.1).
  */
 async function enforceScanLimit(userId) {
@@ -596,19 +784,20 @@ async function enforceScanLimit(userId) {
       subscriptionTier: true,
       monthlyScansUsed: true,
       scanResetDate: true,
+      bonusScans: true,
     },
   });
 
   if (user.subscriptionTier === "PRO") return; // unlimited
 
-  const { allowed, remaining, needsReset } = checkScanLimit(user);
+  const { allowed, needsReset } = checkScanLimit(user);
 
   if (needsReset) {
     await prisma.user.update({
       where: { id: userId },
       data: { monthlyScansUsed: 0, scanResetDate: new Date() },
     });
-    return; // reset happened, they have full allowance
+    if (allowed) return; // reset happened, they have full allowance
   }
 
   if (!allowed) {
@@ -620,13 +809,25 @@ async function enforceScanLimit(userId) {
 }
 
 /**
- * Increment the monthly scan counter.
+ * Count a scan: against this month's free scans while any are left (and always for Pro, which
+ * counts but has no limit), else it uses one of the player's extra scans (bonusScans).
  */
 async function incrementScanCount(userId) {
-  await prisma.user.update({
-    where: { id: userId },
+  const monthly = await prisma.user.updateMany({
+    where: {
+      id: userId,
+      OR: [{ subscriptionTier: "PRO" }, { monthlyScansUsed: { lt: getSetting("freeMonthlyScans") } }],
+    },
     data: { monthlyScansUsed: { increment: 1 } },
   });
+  if (monthly.count) return;
+  const extra = await prisma.user.updateMany({
+    where: { id: userId, bonusScans: { gt: 0 } },
+    data: { bonusScans: { decrement: 1 } },
+  });
+  if (extra.count) return;
+  // Neither left: two scans at once both passed the check. Count it over the allowance.
+  await prisma.user.update({ where: { id: userId }, data: { monthlyScansUsed: { increment: 1 } } });
 }
 
 /**
@@ -651,6 +852,7 @@ module.exports = {
   scanLabel,
   scanBarcode,
   searchBottles,
+  lookUpBottles,
   confirmBottle,
   getTastingNotes,
   sourceTastingNotes,

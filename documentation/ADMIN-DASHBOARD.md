@@ -17,10 +17,11 @@ Apple sign-in). An account is staff when it has a **staff role**, which only the
 
 | Role | Can |
 |---|---|
-| `SUPPORT` | Look players and clubs up; restore a deleted account; sign a player out everywhere; resend verification or mark an email verified; reset a Free player's monthly scans; hand a club over, archive or unarchive it; view settings and configuration. |
-| `ADMIN` | All of that, and: mark a player's age verified; comp Pro and end a comp; change settings and flags; send announcements; read the whole audit log; change another staff member's account. |
+| `SUPPORT` | Look players and clubs up; restore a deleted account; sign a player out everywhere; resend verification or mark an email verified; reset a Free player's monthly scans; hand a club over, archive or unarchive it; view settings, configuration and scheduled jobs. |
+| `ADMIN` | All of that, and: mark a player's age verified; grant extra scans; comp Pro and end a comp; change settings and flags; turn scheduled jobs off or on, change their schedules and run them now; send announcements; read the whole audit log; change another staff member's account. |
 
-Nobody can make support changes to their own account. The role is checked on every request, so
+Nobody can make support changes to their own account, except an admin granting themselves extra
+scans (the audit log marks it "Own account"). The role is checked on every request, so
 taking it away works at once (and the script signs them out everywhere).
 
 ### Grant, change or remove a role
@@ -73,6 +74,7 @@ Each change asks for confirmation, and the ones a player didn't make themselves 
 | Mark email verified | Player → **Mark email verified** | Only once the player has replied from that address, so you know it's theirs. |
 | Age check can't run, or wrongly failed (admin) | Player → **Mark age verified** | Only once you've seen proof of age, such as an ID: enter its date of birth and the player's region. One under that region's drinking age (AU, NZ, GB 18; US 21) is refused. The date of birth is kept on the account, as a passed check keeps it; the audit log keeps the reason and region, not the date. |
 | Scans used up by mistake | Player → **Reset this month's scans** | Free players only. |
+| Extra scans, as a goodwill gesture or prize (admin) | Player → **Grant extra scans** | 1–1000 at a time, up to 1000 held. They are used once the month's free scans run out, and carry over from month to month until used; the player's Home screen counts them. Works on your own account too. |
 | Comp Pro (admin) | Player → **Comp Pro** | See below. |
 | Club admin wants to hand over, or left | Club → **Hand over** | To a current member; the old admin stays a member. The app has no way to do this itself. |
 | Club breaking the rules | Club → **Archive club** | Read-only, its active season ends. **Unarchive** opens it again (its admin must still have an account). |
@@ -105,9 +107,10 @@ on every other within 30 seconds. **reset** puts a setting back to its default f
 | Game rules | Most rounds; shortest and longest guess timer; lobby expiry; sponsored bottle bonus |
 | Feature flags | Require Terms and Privacy acceptance; maintenance mode and its message |
 
-The API always enforces the values set here. The player app still has its own copy of some of them
-(its guess timer choices, the "1 Cellar Club" wording), so its wording can disagree until it reads
-them from `GET /api/app-config` (no sign-in), which serves the settings meant for players.
+The API always enforces the values set here. The player app reads the ones meant for players from
+`GET /api/app-config` (no sign-in) when it starts and every 5 minutes (cincin_frontend#88), so a
+change reaches its choices and wording within a few minutes. Until it has read them, or when it
+can't, it uses the defaults.
 
 **Maintenance mode** answers players' API requests with 503 `{ error: "maintenance", message }`.
 Still open: this dashboard, signing in and out, `/api/app-config`, unsubscribe links and provider
@@ -116,6 +119,31 @@ webhooks. Games already running over the live connection carry on.
 **Require Terms and Privacy acceptance** stops every player who hasn't accepted the current
 documents (409 `consent_required`). Only turn it on once the app version with the acceptance step
 is live (frontend#73), or every player is locked out.
+
+## Scheduled jobs
+
+**Scheduled jobs** lists the API's jobs (`src/jobs/cronScheduler.js`): what each does, its schedule,
+when it next runs and how its last run went. Each job's page shows its runs of the last 30 days, on
+its schedule or started by staff, how long each took and the error of one that failed.
+
+Admin staff can:
+
+- **Run now:** runs the job once, at once, on the API server that gets the request, whether or not
+  the job is on. Refused while a run of it is going.
+- **Turn off** and **Turn on:** an off job doesn't run on its schedule on any server until it's
+  turned on again.
+- **Change its schedule:** a cron expression of five fields (minute, hour, day of month, month,
+  day of week) in the server's time zone (UTC on Sevalla). One that is invalid, or doesn't run within
+  a year, is refused.
+- **Reset to default:** on again, on the schedule in the code.
+
+A change applies at once on the server that made it, and within 30 seconds on the others. Every
+change and every **Run now** is in the audit log. A run still going after 6 hours shows as
+**Cut off**: its server stopped mid-run.
+
+The jobs run only on an API with `CRON_ENABLED` not `false`; the page says when they don't. Each API
+server runs them, so with more than one web instance a job runs once on each: keep the web process
+at one instance, or run the jobs on one process only (`CRON_ENABLED=false` on the others).
 
 ## Configuration
 

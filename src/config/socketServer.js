@@ -12,7 +12,6 @@ const { randomUUID } = require("crypto");
 const { Server } = require("socket.io");
 const config = require("./index");
 const prisma = require("./database");
-const { getRedisClient, isRedisConnected } = require("./redis");
 const { authenticateAccessToken } = require("../middleware/auth");
 const { documentsStillRequired } = require("../services/consentService");
 const { AppError, withTimeout } = require("../utils/helpers");
@@ -857,7 +856,7 @@ async function announceEnded(gameId, reason, { userId, unread = false, cancelled
  * Handle socket disconnection.
  * Starts 2-minute reconnect timer for in-progress games.
  */
-async function handleDisconnect(socket, reason) {
+async function handleDisconnect(socket, _reason) {
   if (closing) return;
   // Find all games this user is currently in, on this socket: a player who has joined again on
   // another (a reload, or another server after a restart) is still there

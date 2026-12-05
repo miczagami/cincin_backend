@@ -299,9 +299,12 @@ const onfidoProvider = {
       },
     });
 
+    // The token only works on pages matching `referrer`: one scheme://host/path pattern, here every
+    // page of the player app (APP_URL). Not CORS_ORIGIN, which lists every origin that calls the
+    // API, the admin dashboard's included, and matches no page once it lists two.
     const tokenData = await this.request("/sdk_token", {
       method: "POST",
-      body: { applicant_id: applicant.id, referrer: process.env.CORS_ORIGIN || "*" },
+      body: { applicant_id: applicant.id, referrer: `${config.appUrl.replace(/\/+$/, "")}/*` },
     });
 
     return { sdkToken: tokenData.token, ref: applicant.id };

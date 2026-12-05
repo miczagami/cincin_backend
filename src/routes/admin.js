@@ -1,7 +1,7 @@
 /**
  * The admin dashboard's API (documentation/ADMIN-DASHBOARD.md). Staff only: requireStaff checks
  * the signed-in account's staffRole on every request. SUPPORT staff look players and clubs up and
- * make the account and club fixes; ADMIN staff also mark a player's age verified, comp Pro, change settings, send announcements
+ * make the account and club fixes; ADMIN staff also mark a player's age verified, comp Pro, change settings and scheduled jobs, send announcements
  * and read the whole audit log. Every change is recorded in the audit log (adminService).
  */
 const express = require("express");
@@ -10,6 +10,7 @@ const router = express.Router();
 const { requireStaff } = require("../middleware/staff");
 const adminService = require("../services/adminService");
 const settingsService = require("../services/settingsService");
+const scheduledJobService = require("../services/scheduledJobService");
 const { DRINKING_AGE } = require("../services/ageVerifyService");
 
 // Regions with a drinking age of their own (ageVerifyService); any other region is held to the default
@@ -67,6 +68,12 @@ router.post("/users/:id/age-verify", admin, [
   handle((req) => adminService.markAgeVerified(req.staff, req.params.id, req.body)));
 router.post("/users/:id/reset-scans", support, [id("id")], validate,
   handle((req) => adminService.resetScans(req.staff, req.params.id)));
+router.post("/users/:id/grant-scans", admin, [
+  id("id"),
+  body("amount").isInt({ min: 1, max: adminService.MAX_BONUS_SCANS }).withMessage(`Amount must be 1–${adminService.MAX_BONUS_SCANS}`).toInt(),
+  reason,
+], validate,
+  handle((req) => adminService.grantScans(req.staff, req.params.id, req.body.amount, req.body.reason)));
 router.post("/users/:id/comp-pro", admin,
   [id("id"), body("days").isInt({ min: 1, max: 366 }).withMessage("Days must be 1–366").toInt(), reason], validate,
   handle((req) => adminService.compPro(req.staff, req.params.id, req.body.days, req.body.reason)));
@@ -91,6 +98,27 @@ router.put("/settings/:key", admin, [param("key").isString(), body("value").exis
 router.delete("/settings/:key", admin, [param("key").isString()], validate,
   handle((req) => adminService.resetSetting(req.staff, req.params.key)));
 router.get("/config", support, (req, res) => res.json(adminService.configOverview()));
+
+// ─── Scheduled jobs ───
+const jobName = param("name").isString().isLength({ min: 1, max: 64 });
+router.get("/jobs", support, handle(() => scheduledJobService.listJobs()));
+router.get("/jobs/:name", support, [jobName], validate, handle((req) => scheduledJobService.getJob(req.params.name)));
+router.patch("/jobs/:name", admin, [
+  jobName,
+  body("enabled").optional().isBoolean({ strict: true }).withMessage("enabled must be true or false"),
+  body("schedule").optional({ values: "null" }).isString().isLength({ max: 100 }).withMessage("schedule must be a cron expression"),
+], validate, handle((req) => adminService.updateJob(req.staff, req.params.name, {
+  enabled: req.body.enabled,
+  schedule: req.body.schedule,
+})));
+router.delete("/jobs/:name", admin, [jobName], validate, handle((req) => adminService.resetJob(req.staff, req.params.name)));
+router.post("/jobs/:name/run", admin, [jobName], validate, async (req, res, next) => {
+  try {
+    res.status(202).json(await adminService.runJobNow(req.staff, req.params.name));
+  } catch (err) {
+    next(err);
+  }
+});
 
 // ─── Announcements ───
 router.get("/announcements", admin, handle(() => adminService.listAnnouncements().then((announcements) => ({ announcements }))));

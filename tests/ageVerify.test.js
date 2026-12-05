@@ -104,6 +104,36 @@ describe("Onfido webhook", () => {
   });
 });
 
+// Onfido's SDK token only loads on a page matching its referrer: one URL pattern, the player
+// app's. CORS_ORIGIN lists every origin allowed to call the API (the admin dashboard's too), so it
+// can't be that pattern.
+describe("the Onfido SDK token", () => {
+  const savedAppUrl = config.appUrl;
+  afterEach(() => { config.appUrl = savedAppUrl; });
+
+  async function referrerSent() {
+    prisma.user.findUnique.mockResolvedValue({ id: "user-7f3a", email: "jane@ex.com", displayName: "Jane Citizen", ageVerified: false });
+    global.fetch = jest.fn(async (url) => {
+      if (url.endsWith("/applicants")) return { ok: true, json: async () => ({ id: "applicant-1" }) };
+      if (url.endsWith("/sdk_token")) return { ok: true, json: async () => ({ token: "sdk-token" }) };
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    await ageVerifyService.initiateVerification("user-7f3a");
+    const [, request] = global.fetch.mock.calls.find(([url]) => url.endsWith("/sdk_token"));
+    return JSON.parse(request.body).referrer;
+  }
+
+  test.each([
+    ["https://app.playcincin.com", "https://app.playcincin.com/*"],
+    ["https://app.playcincin.com/", "https://app.playcincin.com/*"],
+  ])("is for the player app's pages (APP_URL %s), however many origins CORS_ORIGIN lists", async (appUrl, referrer) => {
+    process.env.CORS_ORIGIN = "https://app.playcincin.com,https://admin.playcincin.com";
+    config.appUrl = appUrl;
+
+    expect(await referrerSent()).toBe(referrer);
+  });
+});
+
 // A refused Onfido request is reported with what Onfido answered, scrubbed: which request it was
 // and how Onfido answered stay, so it can be diagnosed, and the personal fields Onfido echoes go.
 // The player, and the server's log, are told only that age verification is unavailable.

@@ -10,7 +10,7 @@ const http = require("http");
 const app = require("./app");
 const config = require("./config");
 const { initSocketServer, startLiveGames, closeSocketServer } = require("./config/socketServer");
-const { initCronJobs } = require("./jobs/cronScheduler");
+const { initCronJobs, stopCronJobs } = require("./jobs/cronScheduler");
 const { warnIfMonitoringNotStarted, flushReports } = require("./monitoring");
 const { startSettings, stopSettings } = require("./services/settingsService");
 
@@ -61,6 +61,7 @@ settingsLoaded.then(() => httpServer.listen(PORT, () => {
 process.on("SIGTERM", async () => {
   console.log("[Server] SIGTERM received. Shutting down...");
   stopSettings();
+  stopCronJobs();
   // Players connected now are not leaving: they rejoin the server that takes over, and have the
   // reconnect window to do so (#37)
   await closeSocketServer(() => {

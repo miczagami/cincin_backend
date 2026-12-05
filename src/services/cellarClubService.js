@@ -163,7 +163,12 @@ async function listUserClubs(userId) {
     },
   });
 
-  return memberships.map((m) => ({
+  // Where the player stands in each club's season under way, for the club list (Home shows it)
+  const boards = await Promise.all(memberships.map((m) => (
+    m.club.seasons[0] ? seasonLeaderboard(m.club.id, m.club.seasons[0]) : null
+  )));
+
+  return memberships.map((m, i) => ({
     id: m.club.id,
     clubId: m.club.id,
     name: m.club.name,
@@ -173,6 +178,10 @@ async function listUserClubs(userId) {
     memberCount: m.club.members.length,
     hasActiveSeason: m.club.seasons.length > 0,
     currentSeason: m.club.seasons[0] || null,
+    // null with no season under way, or until the player has an approved game in it
+    myRank: boards[i]?.find((e) => e.userId === userId)?.rank ?? null,
+    // How many players the season's leaderboard ranks: "2nd of 6"
+    rankedPlayers: boards[i]?.length ?? null,
     joinedAt: m.joinedAt,
     archivedAt: m.club.archivedAt,
   }));
@@ -677,7 +686,11 @@ function seasonGamesWhere(clubId, season) {
 async function getSeasonLeaderboard(clubId, seasonId) {
   const season = await prisma.season.findUnique({ where: { id: seasonId } });
   if (!season) throw Object.assign(new Error("Season not found"), { statusCode: 404 });
+  return seasonLeaderboard(clubId, season);
+}
 
+/** The leaderboard of `season`, a season of the club `clubId` already read. */
+async function seasonLeaderboard(clubId, season) {
   // Get all approved games for this club within the season date range
   const approvedGames = await prisma.game.findMany({
     where: seasonGamesWhere(clubId, season),

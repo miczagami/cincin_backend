@@ -38,32 +38,40 @@ function calculatePoints({ isCorrect, isSpecific, sourceTier }) {
 
 /**
  * Calculate the tasting note count range shown to players (Section 2.5).
- * Shows ±2 from actual, with a floor of 3.
+ * Shows ±2 from actual, with a floor of 3 (or the actual count, when it's below 3).
+ * Null for a bottle with no notes yet.
  */
 function getNoteCountRange(actualCount) {
+  // No notes yet (a bottle just found, before its notes are written): there's no range to give
+  if (!actualCount || actualCount < 1) return null;
   const range = config.scan.noteCountRange;
   const floor = config.scan.noteCountFloor;
-  const low = Math.max(floor, actualCount - range);
+  // The floor keeps the low end at 3 or more, but never above the actual count,
+  // so the range always contains it and never runs backwards
+  const low = Math.max(Math.min(floor, actualCount), actualCount - range);
   const high = actualCount + range;
   return { low, high };
 }
 
 /**
- * Check if a free-tier user has scans remaining this month (Section 8.1).
+ * Check if a free-tier user has scans remaining (Section 8.1): this month's free scans, then the
+ * extra scans staff granted them (bonusScans), which don't run out at the month's end.
  * Also handles monthly reset logic.
  */
 function checkScanLimit(user) {
   // Required here, not at the top: settingsService needs this module's AppError
   const monthlyScans = require("../services/settingsService").getSetting("freeMonthlyScans");
+  const bonus = Math.max(0, user.bonusScans || 0);
   const now = new Date();
   const resetDate = new Date(user.scanResetDate);
 
   if (now.getMonth() !== resetDate.getMonth() || now.getFullYear() !== resetDate.getFullYear()) {
-    return { allowed: true, remaining: monthlyScans, needsReset: true };
+    const remaining = monthlyScans + bonus;
+    return { allowed: remaining > 0, remaining, needsReset: true };
   }
 
-  const remaining = monthlyScans - user.monthlyScansUsed;
-  return { allowed: remaining > 0, remaining: Math.max(0, remaining), needsReset: false };
+  const remaining = Math.max(0, monthlyScans - user.monthlyScansUsed) + bonus;
+  return { allowed: remaining > 0, remaining, needsReset: false };
 }
 
 /**

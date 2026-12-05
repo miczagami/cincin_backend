@@ -1,4 +1,4 @@
-const { monitorCronJob, reportError } = require("../monitoring");
+const { monitorCronJob, reportError, scrubLogText } = require("../monitoring");
 
 // ═══════════════════════════════════════════════════════════════
 //  CRON SCHEDULER — Phase 4
@@ -18,7 +18,9 @@ const { monitorCronJob, reportError } = require("../monitoring");
 //
 //  Uses node-cron for scheduling. Each run checks in to a Sentry
 //  cron monitor; a failure is logged and reported, and doesn't
-//  crash the process.
+//  crash the process. Staff can turn a job off, change its
+//  schedule or run it now in the admin dashboard; each run is
+//  recorded (see SCHEDULING, STAFF CHANGES AND RUN HISTORY).
 // ═══════════════════════════════════════════════════════════════
 
 // Each job's name is its Sentry cron monitor's slug. Each run checks in (in progress, then ok
@@ -27,6 +29,7 @@ const JOBS = [
   {
     // 1. Check expired seasons — hourly
     name: "expire-seasons",
+    about: "Ends Cellar Club seasons whose end date has passed, and starts the next one.",
     schedule: "0 * * * *",
     starting: "Checking for expired seasons...",
     label: "Expired season check",
@@ -39,6 +42,7 @@ const JOBS = [
   {
     // 2. Monthly Palate Wrapped — 1st of every month at 06:00
     name: "monthly-wrapped",
+    about: "Makes last month's Palate Wrapped card for each Pro player who played, and tells them.",
     schedule: "0 6 1 * *",
     starting: "Generating Monthly Palate Wrapped summaries...",
     label: "Monthly Wrapped generation",
@@ -50,6 +54,7 @@ const JOBS = [
   {
     // 3. Quarterly Summary — 1st of Jan/Apr/Jul/Oct at 07:00
     name: "quarterly-summary",
+    about: "Makes last quarter's summary for each Pro player who played, and tells them.",
     schedule: "0 7 1 1,4,7,10 *",
     starting: "Generating Quarterly Summaries...",
     label: "Quarterly summary generation",
@@ -61,6 +66,7 @@ const JOBS = [
   {
     // 4. Weekly Cellar Club standings — Mondays at 09:00
     name: "weekly-standings",
+    about: "Sends each member of a club with an active season its standings.",
     schedule: "0 9 * * 1",
     starting: "Sending weekly Cellar Club standings...",
     label: "Weekly standings",
@@ -72,6 +78,7 @@ const JOBS = [
   {
     // 5. Season ending soon reminders — daily at 10:00
     name: "season-reminders",
+    about: "Tells club members a season ends in a week, or tomorrow.",
     schedule: "0 10 * * *",
     starting: "Checking for season-ending-soon reminders...",
     label: "Season ending reminders",
@@ -84,6 +91,7 @@ const JOBS = [
     // 6. Expire idle games and cancel expired lobbies — hourly, at half past, clear of the jobs
     // that run on the hour
     name: "expire-idle-games",
+    about: "Ends multi-device games left idle, and cancels lobbies nobody started.",
     schedule: "30 * * * *",
     starting: "Checking for idle games and expired lobbies...",
     label: "Idle game check",
@@ -97,6 +105,7 @@ const JOBS = [
   {
     // 7. Erase deleted accounts' personal data once the grace period is over (#39) — daily at 03:00
     name: "purge-deleted-accounts",
+    about: "Erases the personal data of accounts deleted longer ago than the grace period.",
     schedule: "0 3 * * *",
     starting: "Purging deleted accounts past the grace period...",
     label: "Deleted account purge",
@@ -109,6 +118,7 @@ const JOBS = [
     // 8. End comped Pro (given by staff in the admin dashboard) that has run out — hourly, at a
     // quarter past, clear of the other hourly jobs
     name: "expire-comped-pro",
+    about: "Makes players whose comped Pro has run out Free again.",
     schedule: "15 * * * *",
     starting: "Ending comped Pro that has run out...",
     label: "Comped Pro expiry",
@@ -120,35 +130,172 @@ const JOBS = [
   },
 ];
 
-// A failed run is logged and reported, never thrown: node-cron would leave it unhandled
-async function runJob(job) {
-  console.log(`[Cron] ${job.starting}`);
-  try {
-    await monitorCronJob(job.name, job.schedule, job.run);
-  } catch (err) {
-    console.error(`[Cron] ${job.label} failed:`, err.message);
-    reportError(err, { tags: { cron: job.name } });
+// ═══════════════════════════════════════════
+//  SCHEDULING, STAFF CHANGES AND RUN HISTORY
+// ═══════════════════════════════════════════
+//
+// Staff can turn a job off, or give it its own schedule, in the admin dashboard
+// (scheduledJobService, the scheduled_jobs table). Each server schedules the jobs again when that
+// changes: at once on the server the change was made on, and within SYNC_MS on the others. Each run,
+// on its schedule or started by staff, is recorded in scheduled_job_runs for RUN_HISTORY_DAYS.
+
+const SYNC_MS = 30 * 1000;
+const RUN_HISTORY_DAYS = 30;
+
+let cronLib = null; // node-cron, or a test's stand-in, once initCronJobs has run
+const scheduled = new Map(); // job name -> { schedule, task } for each job scheduled on this server
+const running = new Set(); // names of the jobs running on this server now
+let syncTimer = null;
+
+const findJob = (name) => JOBS.find((job) => job.name === name);
+
+/** The schedule `job` runs on with staff's change `change` (a scheduled_jobs row), or null when off. */
+function effectiveSchedule(job, change) {
+  if (change && !change.enabled) return null;
+  return change?.schedule || job.schedule;
+}
+
+// Schedule each job as staff's changes (scheduled_jobs rows) say, stopping and starting only the
+// jobs whose schedule changed
+function applyChanges(changes) {
+  if (!cronLib) return;
+  const byName = new Map(changes.map((change) => [change.name, change]));
+  for (const job of JOBS) {
+    const schedule = effectiveSchedule(job, byName.get(job.name));
+    const current = scheduled.get(job.name);
+    if ((current?.schedule ?? null) === schedule) continue;
+    current?.task?.stop?.();
+    scheduled.delete(job.name);
+    if (schedule) {
+      const task = cronLib.schedule(schedule, async () => { await runJob(job); }, { name: job.name });
+      scheduled.set(job.name, { schedule, task });
+    }
   }
 }
 
 /**
- * Initialise all cron jobs.
- * Called from server.js on startup. `cron` defaults to node-cron.
+ * Read staff's changes to the jobs and schedule them accordingly. If they can't be read, the jobs
+ * keep the schedules they have (on default schedules, before the first read).
  */
-function initCronJobs({ cron } = {}) {
+async function syncJobs() {
+  if (!cronLib) return;
+  let changes;
+  try {
+    changes = await require("../config/database").scheduledJob.findMany();
+  } catch (err) {
+    console.error("[Cron] Couldn't read staff's changes to the scheduled jobs:", err.message);
+    if (scheduled.size === 0) applyChanges([]);
+    return;
+  }
+  applyChanges(changes);
+}
+
+// Record the start of a run; resolves to its row, or null when it couldn't be recorded (the job
+// still runs)
+async function recordStart(job, trigger, staffId) {
+  try {
+    return await require("../config/database").scheduledJobRun.create({
+      data: { job: job.name, trigger, triggeredById: staffId, status: "running" },
+    });
+  } catch (err) {
+    console.error(`[Cron] Couldn't record the start of ${job.name}:`, err.message);
+    return null;
+  }
+}
+
+// Record how a run ended, and forget this job's runs older than RUN_HISTORY_DAYS
+async function recordEnd(job, run, error) {
+  if (!run) return;
+  const prisma = require("../config/database");
+  try {
+    await prisma.scheduledJobRun.update({
+      where: { id: run.id },
+      data: {
+        status: error ? "error" : "ok",
+        error: error ? scrubLogText(String(error.message || error)).slice(0, 1000) : null,
+        finishedAt: new Date(),
+      },
+    });
+    await prisma.scheduledJobRun.deleteMany({
+      where: { job: job.name, startedAt: { lt: new Date(Date.now() - RUN_HISTORY_DAYS * 24 * 60 * 60 * 1000) } },
+    });
+  } catch (err) {
+    console.error(`[Cron] Couldn't record the end of ${job.name}:`, err.message);
+  }
+}
+
+/**
+ * Run `job` once: on its schedule (trigger "schedule"), or started by staff member `staffId`
+ * ("manual"). A run on its schedule checks in to the job's Sentry cron monitor; one started by
+ * staff doesn't, as it is no scheduled run. A failed run is logged and reported, never thrown:
+ * node-cron would leave it unhandled. A job already running on this server isn't started again.
+ * Resolves to true when it ran, false when it didn't start.
+ */
+async function runJob(job, { trigger = "schedule", staffId = null } = {}) {
+  if (running.has(job.name)) {
+    console.warn(`[Cron] ${job.label} is still running: not started again`);
+    return false;
+  }
+  running.add(job.name);
+  try {
+    console.log(`[Cron] ${job.starting}`);
+    const run = await recordStart(job, trigger, staffId);
+    let error = null;
+    try {
+      if (trigger === "schedule") {
+        await monitorCronJob(job.name, scheduled.get(job.name)?.schedule ?? job.schedule, job.run);
+      } else {
+        await job.run();
+      }
+    } catch (err) {
+      error = err;
+      console.error(`[Cron] ${job.label} failed:`, err.message);
+      reportError(err, { tags: { cron: job.name } });
+    }
+    await recordEnd(job, run, error);
+    return true;
+  } finally {
+    running.delete(job.name);
+  }
+}
+
+/** Whether `name` is running on this server now. */
+const isRunningHere = (name) => running.has(name);
+
+/**
+ * Start the scheduled jobs on their schedules, as staff have set them, and follow staff's changes
+ * every `syncMs`. Called from server.js on startup when cron is enabled. `cron` defaults to
+ * node-cron. Resolves once the jobs are scheduled.
+ */
+function initCronJobs({ cron, syncMs = SYNC_MS } = {}) {
   if (!cron) {
     try {
       cron = require("node-cron");
     } catch (err) {
       console.warn("[Cron] node-cron not installed — scheduled jobs disabled");
-      return;
+      return Promise.resolve();
     }
   }
 
+  stopCronJobs();
+  cronLib = cron;
   console.log("[Cron] Initialising scheduled jobs...");
-  for (const job of JOBS) cron.schedule(job.schedule, () => runJob(job), { name: job.name });
-  console.log("[Cron] All scheduled jobs initialised");
+  syncTimer = setInterval(syncJobs, syncMs);
+  syncTimer.unref?.();
+  return syncJobs().then(() => console.log("[Cron] All scheduled jobs initialised"));
 }
+
+/** Stop every scheduled job on this server, and stop following staff's changes. */
+function stopCronJobs() {
+  clearInterval(syncTimer);
+  syncTimer = null;
+  for (const { task } of scheduled.values()) task?.stop?.();
+  scheduled.clear();
+  cronLib = null;
+}
+
+/** Whether this server schedules the jobs (CRON_ENABLED, and initCronJobs has run). */
+const isSchedulerRunning = () => cronLib !== null;
 
 // ═══════════════════════════════════════════
 //  JOB IMPLEMENTATIONS
@@ -495,4 +642,17 @@ async function cancelExpiredLobbies({ now = new Date() } = {}) {
   return count;
 }
 
-module.exports = { initCronJobs, sendSeasonEndingReminders, expireIdleGames, cancelExpiredLobbies };
+module.exports = {
+  JOBS,
+  findJob,
+  effectiveSchedule,
+  initCronJobs,
+  stopCronJobs,
+  syncJobs,
+  runJob,
+  isRunningHere,
+  isSchedulerRunning,
+  sendSeasonEndingReminders,
+  expireIdleGames,
+  cancelExpiredLobbies,
+};

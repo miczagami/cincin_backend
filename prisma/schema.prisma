@@ -54,6 +54,8 @@ model User {
   // Scan limits (free tier)
   monthlyScansUsed  Int       @default(0)
   scanResetDate     DateTime  @default(now())
+  // Extra scans staff granted (admin dashboard): used once this month's free scans run out, and kept from month to month
+  bonusScans        Int       @default(0)
 
   // Preferences
   drinkPreferences  DrinkCategory[]
@@ -948,4 +950,31 @@ model Announcement {
 
   @@index([createdAt])
   @@map("announcements")
+}
+
+// Staff's change to a scheduled job (src/jobs/cronScheduler.js) from the admin dashboard: turned off,
+// or run on its own schedule. No row: the job runs on its default schedule.
+model ScheduledJob {
+  name        String   @id // the job's name in cronScheduler's JOBS
+  enabled     Boolean  @default(true)
+  schedule    String?  // a cron expression in the server's time zone; null: the job's default
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+
+  @@map("scheduled_jobs")
+}
+
+// One run of a scheduled job, on its schedule or started by staff. Kept for 30 days.
+model ScheduledJobRun {
+  id            String    @id @default(cuid())
+  job           String    // the job's name
+  trigger       String    // "schedule" or "manual"
+  triggeredById String?   // the staff member who started a manual run
+  status        String    // "running", "ok" or "error"
+  error         String?   // the error's message, scrubbed, when it failed
+  startedAt     DateTime  @default(now())
+  finishedAt    DateTime?
+
+  @@index([job, startedAt])
+  @@map("scheduled_job_runs")
 }

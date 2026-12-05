@@ -46,7 +46,7 @@ const THINKING_OFF = {
   "claude-haiku-5-5": { type: "disabled" },
 };
 
-function buildParams(model, { system, content, maxTokens, effort, thinking, format }) {
+function buildParams(model, { system, content, maxTokens, effort, thinking, format, tools }) {
   const params = {
     model,
     max_tokens: maxTokens,
@@ -54,13 +54,20 @@ function buildParams(model, { system, content, maxTokens, effort, thinking, form
     output_config: format ? { effort, format } : { effort },
   };
   if (system) params.system = system;
+  if (tools) params.tools = tools;
   if (thinking === "off" && THINKING_OFF[model]) params.thinking = THINKING_OFF[model];
   if (config.ai.inferenceGeo) params.inference_geo = config.ai.inferenceGeo;
   return params;
 }
 
+/**
+ * The reply's text. With server tools (web search), Claude can write a line before each
+ * search, so the reply is the text after the last tool result.
+ */
 function textOf(response) {
+  const lastToolBlock = response.content.findLastIndex((block) => block.type.endsWith("tool_result"));
   return response.content
+    .slice(lastToolBlock + 1)
     .filter((block) => block.type === "text")
     .map((block) => block.text)
     .join("")
@@ -72,11 +79,23 @@ function isSpendLimit(err) {
     err.error?.error?.details?.error_code === "enforced_spend_limit_reached";
 }
 
+// A server tool's loop (web search) can pause a long turn; it's resumed by sending the
+// paused reply back. Capped, since each resume is paid for.
+const MAX_RESUMES = 3;
+
 async function callModel(model, request) {
-  const response = await getClient().messages.create(
-    buildParams(model, request),
-    { timeout: request.timeoutMs, maxRetries: request.maxRetries }
-  );
+  const params = buildParams(model, request);
+  const options = { timeout: request.timeoutMs, maxRetries: request.maxRetries };
+  let response = await getClient().messages.create(params, options);
+  for (let resumes = 0; response.stop_reason === "pause_turn" && resumes < MAX_RESUMES; resumes++) {
+    params.messages = [...params.messages, { role: "assistant", content: response.content }];
+    // Web search filters its results with code execution, which must resume in the same container
+    if (response.container?.id) params.container = response.container.id;
+    response = await getClient().messages.create(params, options);
+  }
+  if (response.stop_reason === "pause_turn") {
+    throw new AppError(`Claude's turn was still paused after ${MAX_RESUMES} resumes`, 502);
+  }
 
   if (response.stop_reason === "refusal") {
     const category = response.stop_details?.category || "unknown";
@@ -91,14 +110,15 @@ async function callModel(model, request) {
 }
 
 /**
- * Send one request for a role ("vision", "guess" or "synthesis").
+ * Send one request for a role ("vision", "guess", "synthesis" or "lookup").
  * Returns `{ text, model, stopReason, usedFallback }` or throws.
  *
  * `content` is a string or an array of content blocks (image + text).
  * `thinking: "off"` turns thinking off where the model allows it.
  * `format` (a json_schema output format) holds the reply to that schema.
+ * `tools` adds tools to the request, such as the web search server tool.
  */
-async function createMessage(role, { system, content, maxTokens, effort, thinking, format }) {
+async function createMessage(role, { system, content, maxTokens, effort, thinking, format, tools }) {
   const roleConfig = config.ai.roles[role];
   if (!roleConfig) throw new Error(`Unknown AI role: ${role}`);
 
@@ -106,6 +126,7 @@ async function createMessage(role, { system, content, maxTokens, effort, thinkin
     system,
     content,
     format,
+    tools,
     maxTokens: maxTokens ?? roleConfig.maxTokens,
     effort: effort ?? roleConfig.effort,
     thinking: thinking ?? roleConfig.thinking,

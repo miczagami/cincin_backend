@@ -54,7 +54,7 @@ export const Facts = ({ rows }) => (
 export function Table({ columns, rows, empty = "Nothing here.", onRow }) {
   if (!rows?.length) return <p className="muted">{empty}</p>;
   return (
-    <div className="table-wrap">
+    <div className="table-wrap stack-on-phone">
       <table>
         <thead>
           <tr>{columns.map((c) => <th key={c.label}>{c.label}</th>)}</tr>
@@ -62,7 +62,7 @@ export function Table({ columns, rows, empty = "Nothing here.", onRow }) {
         <tbody>
           {rows.map((row, i) => (
             <tr key={row.id ?? i} className={onRow ? "clickable" : undefined} onClick={onRow ? () => onRow(row) : undefined}>
-              {columns.map((c) => <td key={c.label}>{c.render(row)}</td>)}
+              {columns.map((c) => <td key={c.label} data-label={c.label}><div className="cell">{c.render(row)}</div></td>)}
             </tr>
           ))}
         </tbody>
@@ -173,6 +173,7 @@ export const ACTION_LABELS = {
   "user.mark_email_verified": "Marked the email verified",
   "user.mark_age_verified": "Marked the age verified",
   "user.reset_scans": "Reset this month's scans",
+  "user.grant_scans": "Granted extra scans",
   "user.comp_pro": "Comped Pro",
   "user.end_comp_pro": "Ended comped Pro",
   "club.hand_over": "Handed the club over",
@@ -181,14 +182,21 @@ export const ACTION_LABELS = {
   "setting.update": "Changed a setting",
   "setting.reset": "Reset a setting to its default",
   "announcement.send": "Sent an announcement",
+  "job.update": "Changed a scheduled job",
+  "job.reset": "Reset a scheduled job to its default",
+  "job.run": "Ran a scheduled job now",
   "staff.set_role": "Changed a staff role",
 };
 
 const DETAIL_LABELS = {
   reason: "Reason", days: "Days", until: "Until", previous: "Was", value: "Now", fromUserId: "From",
   toUserId: "To", scansUsedBefore: "Scans used before", audience: "Audience", title: "Title",
-  recipientCount: "Players", role: "Role",
+  recipientCount: "Players", role: "Role", before: "Was", after: "Now", amount: "Extra scans",
+  self: "Own account",
 };
+
+// A scheduled job's state in an audit entry ({ enabled, schedule }), as staff would say it
+const jobState = ({ enabled, schedule }) => `${enabled ? "On" : "Off"} · ${schedule ? schedule : "default schedule"}`;
 
 /** An audit entry's details, readably: a player's ID links to their page. */
 function Details({ details }) {
@@ -201,7 +209,10 @@ function Details({ details }) {
           <dd>
             {/UserId$/.test(key) && value ? <Link to={`/users/${value}`}>{value}</Link>
               : key === "until" ? fmtDate(value)
-              : value === null ? "none" : typeof value === "string" ? value : JSON.stringify(value)}
+              : value === null ? "none" : typeof value === "string" ? value
+              : value === true ? "Yes"
+              : value && typeof value === "object" && "enabled" in value ? jobState(value)
+              : JSON.stringify(value)}
           </dd>
         </div>
       ))}
@@ -217,7 +228,7 @@ export function AuditList({ entries }) {
       columns={[
         { label: "When", render: (e) => fmtDate(e.createdAt) },
         { label: "Who", render: (e) => e.actorEmail },
-        { label: "What", render: (e) => <>{ACTION_LABELS[e.action] || e.action}{e.targetType === "setting" && <> <code>{e.targetId}</code></>}</> },
+        { label: "What", render: (e) => <>{ACTION_LABELS[e.action] || e.action}{(e.targetType === "setting" || e.targetType === "job") && <> <code>{e.targetId}</code></>}</> },
         { label: "Details", render: (e) => <Details details={e.details} /> },
       ]}
     />

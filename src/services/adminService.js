@@ -11,6 +11,7 @@ const config = require("../config");
 const { AppError } = require("../utils/helpers");
 const { RANK } = require("../middleware/staff");
 const settingsService = require("./settingsService");
+const scheduledJobService = require("./scheduledJobService");
 const subscriptionService = require("./subscriptionService");
 const ageVerifyService = require("./ageVerifyService");
 const { restoreDeletedAccount } = require("./userService");
@@ -118,6 +119,7 @@ async function getUserDetail(userId) {
       compProUntil: true,
       monthlyScansUsed: true,
       scanResetDate: true,
+      bonusScans: true,
       termsVersion: true,
       privacyVersion: true,
       notifEmail: true,
@@ -198,15 +200,16 @@ async function getUserDetail(userId) {
 
 /**
  * The player `staff` is about to change: refused for staff's own account (nobody fixes, or comps,
- * themselves) and, for support staff, for another staff member's. 404 when there is no such player.
+ * themselves) unless `allowSelf`, and, for support staff, for another staff member's. 404 when
+ * there is no such player.
  */
-async function targetUser(staff, userId, select = {}) {
+async function targetUser(staff, userId, select = {}, { allowSelf = false } = {}) {
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: { id: true, staffRole: true, deletedAt: true, purgedAt: true, ...select },
   });
   if (!user) throw new AppError("No player has that ID.", 404);
-  if (user.id === staff.id) throw new AppError("You can't make support changes to your own account.", 403);
+  if (user.id === staff.id && !allowSelf) throw new AppError("You can't make support changes to your own account.", 403);
   if (user.staffRole && RANK[staff.role] < RANK.ADMIN) {
     throw new AppError("Only admin staff can change another staff member's account.", 403);
   }
@@ -297,6 +300,27 @@ async function resetScans(staff, userId) {
     audit(staff, "user.reset_scans", { type: "user", id: userId }, { scansUsedBefore: user.monthlyScansUsed }),
   ]);
   return { monthlyScansUsed: 0 };
+}
+
+// The most extra scans one player can hold
+const MAX_BONUS_SCANS = 1000;
+
+/**
+ * Give the player `amount` extra scans: used once this month's free scans run out, and kept from
+ * month to month until used. Admin staff only, and the one change they may make to their own
+ * account: extra scans cost nothing, and the audit log records the grant.
+ */
+async function grantScans(staff, userId, amount, reason) {
+  const user = await targetUser(staff, userId, { bonusScans: true }, { allowSelf: true });
+  requireOpen(user);
+  if (user.bonusScans + amount > MAX_BONUS_SCANS) {
+    throw new AppError(`A player can hold at most ${MAX_BONUS_SCANS} extra scans. They have ${user.bonusScans}.`, 422);
+  }
+  const [updated] = await prisma.$transaction([
+    prisma.user.update({ where: { id: userId }, data: { bonusScans: { increment: amount } }, select: { bonusScans: true } }),
+    audit(staff, "user.grant_scans", { type: "user", id: userId }, { amount, reason, ...(user.id === staff.id ? { self: true } : {}) }),
+  ]);
+  return { bonusScans: updated.bonusScans };
 }
 
 /** Give the player Pro without payment for `days` more days (subscriptionService.compPro). */
@@ -473,6 +497,29 @@ function resetSetting(staff, key) {
   });
 }
 
+/** Turn a scheduled job off or on, or change its schedule, recording it in the audit log. */
+function updateJob(staff, name, changes) {
+  return scheduledJobService.updateJob(name, changes, {
+    actorId: staff.id,
+    audit: (before, after) => audit(staff, "job.update", { type: "job", id: name }, { before, after }),
+  });
+}
+
+/** Put a scheduled job back on, on its default schedule, recording it in the audit log. */
+function resetJob(staff, name) {
+  return scheduledJobService.resetJob(name, {
+    audit: (before, after) => audit(staff, "job.reset", { type: "job", id: name }, { before, after }),
+  });
+}
+
+/** Run a scheduled job now, recording it in the audit log. */
+function runJobNow(staff, name) {
+  return scheduledJobService.runJobNow(name, {
+    staffId: staff.id,
+    audit: () => audit(staff, "job.run", { type: "job", id: name }),
+  });
+}
+
 const isSet = (value) => Boolean(value && String(value).trim());
 
 /**
@@ -616,6 +663,8 @@ module.exports = {
   markEmailVerified,
   markAgeVerified,
   resetScans,
+  grantScans,
+  MAX_BONUS_SCANS,
   compPro,
   endCompPro,
   searchClubs,
@@ -625,6 +674,9 @@ module.exports = {
   unarchiveClub,
   updateSetting,
   resetSetting,
+  updateJob,
+  resetJob,
+  runJobNow,
   configOverview,
   countAudience,
   sendAnnouncement,

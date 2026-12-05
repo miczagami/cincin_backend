@@ -4,6 +4,7 @@ const { checkScanLimit, getConfidenceLevel, getNoteCountRange, AppError } = requ
 const aiClient = require("./aiClient");
 const { getSetting } = require("./settingsService");
 const { findBottleImage } = require("./bottleImageService");
+const storageService = require("./storageService");
 
 // ═══════════════════════════════════════════════════════════════
 //  AI PIPELINE v1 — Label Recognition & Tasting Note Sourcing
@@ -33,10 +34,12 @@ async function scanLabel(userId, { imageBase64, mimeType = "image/jpeg" }) {
       bottleId: matchResult.bottle?.id || null,
       confidence: matchResult.confidence,
       inputMethod: "CAMERA",
-      rawImageUrl: null, // TODO: upload to S3 in production
       aiResponse: visionResult,
     },
   });
+
+  // 4a. Keep the photo, so the player and staff can check the scan against the bottle found
+  const photo = await keepScanPhoto(userId, scan.id, imageBase64, mimeType);
 
   // 5. Increment scan counter for free users
   await incrementScanCount(userId);
@@ -51,6 +54,7 @@ async function scanLabel(userId, { imageBase64, mimeType = "image/jpeg" }) {
 
   return {
     scanId: scan.id,
+    photoUrl: photo,
     confidence: matchResult.confidence,
     confidenceLevel: getConfidenceLevel(matchResult.confidence),
     bottle: matchResult.bottle,
@@ -130,6 +134,22 @@ async function searchBottles(query, { limit = 10, category = null } = {}) {
   });
 
   return bottles;
+}
+
+/**
+ * Keep a scan's photo in storage and note where on the scan. Returns a link to it, or null when
+ * photos aren't kept. A failed upload is logged and doesn't fail the scan.
+ */
+async function keepScanPhoto(userId, scanId, imageBase64, mimeType) {
+  if (!storageService.isEnabled()) return null;
+  try {
+    const key = await storageService.saveScanPhoto({ userId, scanId, imageBase64, mimeType });
+    await prisma.bottleScan.update({ where: { id: scanId }, data: { rawImageUrl: key } });
+    return await storageService.scanPhotoUrl(key);
+  } catch (err) {
+    console.error(`[Scan] Photo of scan ${scanId} not kept:`, err.message);
+    return null;
+  }
 }
 
 /**

@@ -63,7 +63,7 @@ For age verification in development, set `AGE_VERIFY_PROVIDER=mock` in `.env`.
 ### Bottle Scanning & AI Pipeline
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/api/scan/label` | Camera label scan (vision AI) |
+| POST | `/api/scan/label` | Camera label scan (vision AI); keeps the photo when storage is set up, and returns `photoUrl` |
 | POST | `/api/scan/barcode` | Barcode scan |
 | GET | `/api/scan/search?q=` | Manual text search + autocomplete |
 | POST | `/api/scan/lookup` | Search the web for bottles the catalogue lacks, and save them (counts as a scan) |
@@ -177,6 +177,43 @@ cincin-backend/
 - Scan confirmation screen data (reveal-proof — notes never exposed)
 - Free-tier scan limit enforcement (5/month) with monthly reset
 - Seed data: 5 AU bottles, 35+ tasting notes, full taxonomy tree
+
+## Scan photos
+
+A label scan's photo is kept, so the player and CinCin admin staff can check what a scan found
+against what was photographed (`src/services/storageService.js`):
+
+- **Where:** a private Cloudflare R2 bucket (`STORAGE_SCANS_BUCKET`, e.g. `cincin-scans`), at
+  `scans/<userId>/<scanId>.jpg`. The scan's `rawImageUrl` column holds that key (not a URL).
+- **Who sees them:** the player, on their Buy tab (`labelPhotoUrl`, from their latest scan of each
+  bottle); admin staff, on the player's page in the admin dashboard (`recentScans[].photoUrl`;
+  support staff see only whether a scan has one). Always through a signed link that works for 15
+  minutes; the bucket itself is never public.
+- **How long:** the bucket's lifecycle rule deletes each photo 90 days after it was taken
+  (`config.storage.photoKeepDays` must match it: no links are made to older photos). Deleting an
+  account deletes its photos when the account is purged.
+- **Off** until all of `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY` and
+  `STORAGE_SCANS_BUCKET` are set. A photo that can't be kept never fails the scan.
+
+Set it up once, in Cloudflare:
+
+1. **R2 → Overview:** enable R2 on the account (once).
+2. **Create bucket** `cincin-scans`: location automatic, Standard storage, no public access, no
+   custom domain.
+3. **cincin-scans → Settings → Object lifecycle rules → Add rule:** all objects, delete 90 days
+   after upload. (Or `npx wrangler r2 bucket lifecycle add cincin-scans scan-photos --expire-days 90`.)
+4. **R2 → Manage API tokens → Create API token:** permission *Object Read & Write*, applied to
+   `cincin-scans` only. Copy the Access Key ID and Secret Access Key.
+5. On Sevalla, set the `STORAGE_*` variables on the API application (endpoint
+   `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`) and redeploy.
+
+### Bottle pictures
+
+Bottles found by a web lookup get a public picture of the bottle as `imageUrl`
+(`src/services/bottleImageService.js`): the photo the lookup saw, if it really is an image, or else
+the picture the product's page declares (`og:image`). CinCin links to it where it's published and
+doesn't copy it. The URLs come from the web, so they are fetched only over https to public
+addresses (`src/utils/publicFetch.js`).
 
 ## Next Phases
 

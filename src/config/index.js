@@ -179,6 +179,20 @@ module.exports = {
     lookupResults: 5,
   },
 
+  // File storage: Cloudflare R2, through its S3 API. Scan photos are kept in a private bucket and
+  // shown with short-lived signed links. Off (photos not kept) until all of these are set.
+  storage: {
+    endpoint: process.env.STORAGE_ENDPOINT || null, // https://<ACCOUNT_ID>.r2.cloudflarestorage.com
+    region: process.env.STORAGE_REGION || "auto",
+    accessKeyId: process.env.STORAGE_ACCESS_KEY_ID || null,
+    secretAccessKey: process.env.STORAGE_SECRET_ACCESS_KEY || null,
+    scansBucket: process.env.STORAGE_SCANS_BUCKET || null,
+    // How long a link to a scan photo works
+    photoLinkSecs: 15 * 60,
+    // The bucket's lifecycle rule deletes a scan photo this many days after it was taken
+    photoKeepDays: 90,
+  },
+
   // Game settings
   game: {
     lobbyTimeoutMs: 10 * 60 * 1000, // 10 minutes

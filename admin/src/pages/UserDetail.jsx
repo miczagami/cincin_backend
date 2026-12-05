@@ -150,6 +150,16 @@ export default function UserDetail() {
                   { label: "Score", render: (g) => `${g.totalScore}${g.isHost ? " (host)" : ""}` },
                 ]} />
             </Card>
+            <Card title="Recent scans">
+              <Table rows={d.recentScans} empty="No scans yet."
+                columns={[
+                  { label: "When", render: (s) => fmtDate(s.createdAt) },
+                  { label: "How", render: (s) => s.inputMethod.replaceAll("_", " ").toLowerCase() },
+                  { label: "Found", render: (s) => (s.bottle ? [s.bottle.name, s.bottle.vintage].filter(Boolean).join(" ") : <span className="muted">Nothing</span>) },
+                  { label: "Confidence", render: (s) => (s.confidence == null ? "" : `${Math.round(s.confidence * 100)}%`) },
+                  { label: "Photo", render: (s) => <ScanPhoto scan={s} /> },
+                ]} />
+            </Card>
             <div className="grid">
               <Card title="Recent notifications">
                 <Table rows={d.recentNotifications} empty="None."
@@ -177,4 +187,21 @@ export default function UserDetail() {
       }}
     </Loading>
   );
+}
+
+/**
+ * The label photo a scan was made from, to check against the bottle it found. Admin staff see it
+ * (the link works for 15 minutes: reload the page for a fresh one); support staff see only
+ * whether there is one. Photos are kept 90 days.
+ */
+function ScanPhoto({ scan }) {
+  if (scan.photoUrl) {
+    return (
+      <a href={scan.photoUrl} target="_blank" rel="noreferrer" title="Open the full photo">
+        <img src={scan.photoUrl} alt="Label photo" className="scan-photo" loading="lazy" />
+      </a>
+    );
+  }
+  if (scan.hasPhoto) return <span className="muted">Admin staff can see it</span>;
+  return <span className="muted">None</span>;
 }

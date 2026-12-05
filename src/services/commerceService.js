@@ -1,6 +1,7 @@
 const prisma = require("../config/database");
 const { AppError } = require("../utils/helpers");
 const { getSetting } = require("./settingsService");
+const storageService = require("./storageService");
 
 // ═══════════════════════════════════════════════════════════════
 //  COMMERCE & AFFILIATE SERVICE — Phase 4
@@ -62,7 +63,7 @@ async function getBuyTab(userId, { limit = 20, offset = 0 } = {}) {
   });
 
   return {
-    bottles: scans.map((scan) => ({
+    bottles: await Promise.all(scans.map(async (scan) => ({
       bottleId: scan.bottle.id,
       name: scan.bottle.name,
       producer: scan.bottle.producer,
@@ -72,8 +73,10 @@ async function getBuyTab(userId, { limit = 20, offset = 0 } = {}) {
       subcategory: scan.bottle.subcategory,
       imageUrl: scan.bottle.imageUrl,
       lastScanned: scan.createdAt,
+      // The player's own photo of the label, from their latest scan of it, while it's kept
+      labelPhotoUrl: await storageService.scanPhotoUrl(scan.rawImageUrl, scan.createdAt),
       affiliateLinks: scan.bottle.affiliateLinks,
-    })),
+    }))),
     total: totalScanned.length,
     limit,
     offset,

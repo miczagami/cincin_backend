@@ -50,7 +50,7 @@ router.get("/overview", support, handle(() => adminService.overview()));
 // ─── Players ───
 router.get("/users", support, [query("q").optional().isString().isLength({ max: 200 })], validate,
   handle((req) => adminService.searchUsers(req.query.q).then((users) => ({ users }))));
-router.get("/users/:id", support, [id("id")], validate, handle((req) => adminService.getUserDetail(req.params.id)));
+router.get("/users/:id", support, [id("id")], validate, handle((req) => adminService.getUserDetail(req.params.id, req.staff)));
 router.post("/users/:id/restore", support, [id("id")], validate,
   handle((req) => adminService.restoreUser(req.staff, req.params.id)));
 router.post("/users/:id/sign-out", support, [id("id")], validate,

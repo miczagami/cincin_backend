@@ -181,3 +181,6 @@ textarea { width: 100%; resize: vertical; }
   .modal { width: 100vw; max-height: 90vh; overflow-y: auto; border-radius: 12px 12px 0 0; padding: 16px 14px calc(16px + env(safe-area-inset-bottom)); }
   .modal-actions .btn { flex: 1; }
 }
+
+/* A scan's label photo in the player's recent scans */
+.scan-photo { display: block; width: 56px; height: 72px; object-fit: cover; border-radius: 6px; background: #000; }

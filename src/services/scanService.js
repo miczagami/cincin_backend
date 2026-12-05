@@ -784,6 +784,7 @@ async function enforceScanLimit(userId) {
       subscriptionTier: true,
       monthlyScansUsed: true,
       scanResetDate: true,
+      bonusScans: true,
     },
   });
 
@@ -796,7 +797,7 @@ async function enforceScanLimit(userId) {
       where: { id: userId },
       data: { monthlyScansUsed: 0, scanResetDate: new Date() },
     });
-    return; // reset happened, they have full allowance
+    if (allowed) return; // reset happened, they have full allowance
   }
 
   if (!allowed) {
@@ -808,13 +809,25 @@ async function enforceScanLimit(userId) {
 }
 
 /**
- * Increment the monthly scan counter.
+ * Count a scan: against this month's free scans while any are left (and always for Pro, which
+ * counts but has no limit), else it uses one of the player's extra scans (bonusScans).
  */
 async function incrementScanCount(userId) {
-  await prisma.user.update({
-    where: { id: userId },
+  const monthly = await prisma.user.updateMany({
+    where: {
+      id: userId,
+      OR: [{ subscriptionTier: "PRO" }, { monthlyScansUsed: { lt: getSetting("freeMonthlyScans") } }],
+    },
     data: { monthlyScansUsed: { increment: 1 } },
   });
+  if (monthly.count) return;
+  const extra = await prisma.user.updateMany({
+    where: { id: userId, bonusScans: { gt: 0 } },
+    data: { bonusScans: { decrement: 1 } },
+  });
+  if (extra.count) return;
+  // Neither left: two scans at once both passed the check. Count it over the allowance.
+  await prisma.user.update({ where: { id: userId }, data: { monthlyScansUsed: { increment: 1 } } });
 }
 
 /**

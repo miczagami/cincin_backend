@@ -44,6 +44,7 @@ async function getProfile(userId) {
       emailVerified: true,
       monthlyScansUsed: true,
       scanResetDate: true,
+      bonusScans: true,
       b2bDataOptIn: true,
       notifGameInvites: true,
       notifCellarClubActivity: true,

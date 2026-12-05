@@ -152,6 +152,73 @@ describe("account fixes", () => {
   });
 });
 
+describe("extra scans", () => {
+  const scan = (token) => api.post("/scan/barcode", { barcode: "0000000000017" }, { token });
+  const user = (id) => prisma.user.findUnique({ where: { id } });
+
+  test("an admin grants extra scans, used once the month's free scans run out", async () => {
+    const player = await createUser();
+    const playerToken = await api.login(player.email);
+    await api.put("/admin/settings/freeMonthlyScans", { value: 2 }, { token: adminToken });
+    await prisma.user.update({ where: { id: player.id }, data: { monthlyScansUsed: 2 } });
+    expect((await scan(playerToken)).status).toBe(429);
+
+    const res = await api.post(`/admin/users/${player.id}/grant-scans`, { amount: 2, reason: "Ticket 9, scans failed" }, { token: adminToken });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ bonusScans: 2 });
+    expect((await api.get("/users/me", { token: playerToken })).body.bonusScans).toBe(2);
+    expect((await scan(playerToken)).status).toBe(200);
+    expect(await user(player.id)).toMatchObject({ monthlyScansUsed: 2, bonusScans: 1 });
+    expect((await scan(playerToken)).status).toBe(200);
+    expect((await scan(playerToken)).status).toBe(429);
+    expect(await user(player.id)).toMatchObject({ monthlyScansUsed: 2, bonusScans: 0 });
+    const action = await prisma.staffAction.findFirst({ where: { targetId: player.id, action: "user.grant_scans" } });
+    expect(action.details).toEqual({ amount: 2, reason: "Ticket 9, scans failed" });
+  });
+
+  test("free scans are used first, and extra scans carry over into a new month", async () => {
+    const player = await createUser();
+    const playerToken = await api.login(player.email);
+    await api.post(`/admin/users/${player.id}/grant-scans`, { amount: 3, reason: "Competition prize" }, { token: adminToken });
+
+    expect((await scan(playerToken)).status).toBe(200);
+    expect(await user(player.id)).toMatchObject({ monthlyScansUsed: 1, bonusScans: 3 });
+
+    await prisma.user.update({ where: { id: player.id }, data: { scanResetDate: new Date(Date.now() - 40 * DAY) } });
+    expect((await scan(playerToken)).status).toBe(200);
+    expect(await user(player.id)).toMatchObject({ monthlyScansUsed: 1, bonusScans: 3 });
+  });
+
+  test("an admin can grant them to their own account, and the audit log says so", async () => {
+    const res = await api.post(`/admin/users/${adminStaff.id}/grant-scans`, { amount: 5, reason: "Testing scans" }, { token: adminToken });
+
+    expect(res.status).toBe(200);
+    expect((await user(adminStaff.id)).bonusScans).toBeGreaterThanOrEqual(5);
+    expect((await lastAction(adminStaff.id)).details).toEqual({ amount: 5, reason: "Testing scans", self: true });
+  });
+
+  test("support staff can't, and a grant needs an amount, a reason and an open account", async () => {
+    const player = await createUser();
+    const grant = (body, token = adminToken, id = player.id) => api.post(`/admin/users/${id}/grant-scans`, body, { token });
+
+    expect((await grant({ amount: 2, reason: "Ticket 9" }, supportToken)).status).toBe(403);
+    expect((await grant({ amount: 2, reason: "Ticket 9" }, supportToken, supportStaff.id)).status).toBe(403);
+    expect((await grant({ reason: "Ticket 9" })).status).toBe(400);
+    expect((await grant({ amount: 0, reason: "Ticket 9" })).status).toBe(400);
+    expect((await grant({ amount: 2 })).status).toBe(400);
+    expect((await grant({ amount: 1000, reason: "Ticket 9" })).status).toBe(200);
+    expect((await grant({ amount: 1, reason: "Ticket 9" })).status).toBe(422);
+    await prisma.user.update({ where: { id: player.id }, data: { deletedAt: new Date() } });
+    expect((await grant({ amount: 1, reason: "Ticket 9" })).status).toBe(409);
+    expect((await user(player.id)).bonusScans).toBe(1000);
+  });
+
+  test("other support changes to staff's own account are still refused", async () => {
+    expect((await api.post(`/admin/users/${adminStaff.id}/reset-scans`, {}, { token: adminToken })).status).toBe(403);
+  });
+});
+
 describe("age verification override", () => {
   const yearsAgo = (n) => `${new Date().getUTCFullYear() - n}-01-15`;
 

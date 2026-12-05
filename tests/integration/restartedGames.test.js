@@ -682,6 +682,27 @@ describe("players on a server that crashed", () => {
     ]);
   }, 30000);
 
+  test("a player rejoining a server whose first beat failed plays on, once it beats", async () => {
+    const before = await startApi();
+    const game = await startedGame(before);
+    await before.stop();
+    // The new server's first beat is refused, as a dropped connection would
+    await faultWrites({ op: "INSERT", table: "api_instances", where: "true", times: 1 });
+    let acks;
+    try {
+      const after = await startApi();
+      await waitFor(() => /\[WS\] live games not read/.test(after.output()));
+      ({ acks } = await rejoin(after, game));
+    } finally {
+      await clearWriteFault();
+    }
+
+    expect(acks).toEqual([
+      expect.objectContaining({ success: true, reconnected: true }),
+      expect.objectContaining({ success: true, reconnected: true }),
+    ]);
+  }, 30000);
+
   test("a server that stalled, then beats again, keeps its players", async () => {
     const before = await startApi();
     const game = await startedGame(before);

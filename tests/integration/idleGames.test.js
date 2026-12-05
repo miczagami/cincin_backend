@@ -196,16 +196,16 @@ test("a game its host ends after the sweep found it idle keeps the host's end", 
 // stands, and the end is refused as for any game that has ended
 describe("an end that comes to a game as it expires", () => {
   /**
-   * Expire the game as the sweep does (or end it as `status` says), holding the write until
-   * `whileHeld` has come to end it and is `waiting` (by default, on the game): resolves to what
-   * `whileHeld` resolves to.
+   * End the game otherwise, with `endOtherwise` (the sweep's expiry, or a cancel, as `status` says),
+   * holding the write until `whileHeld` has come to end it and is `waiting` (by default, on the
+   * game): resolves to what `whileHeld` resolves to.
    */
-  async function endedAsItExpires(gameId, expire, whileHeld, { status = "EXPIRED", waiting = writeWaitingForRow } = {}) {
+  async function endedAsItEndsOtherwise(gameId, endOtherwise, whileHeld, { status = "EXPIRED", waiting = writeWaitingForRow } = {}) {
     const release = await holdWrites({ op: "UPDATE", table: "games", where: `NEW.id = '${gameId}' AND NEW.status = '${status}'` });
     let ending;
-    let expiring;
+    let endingOtherwise;
     try {
-      expiring = expire();
+      endingOtherwise = endOtherwise();
       await faultedWriteStarted();
       ending = whileHeld();
       await waiting();
@@ -213,7 +213,7 @@ describe("an end that comes to a game as it expires", () => {
       await release();
       await clearWriteFault();
     }
-    await expiring;
+    await endingOtherwise;
     return ending;
   }
   // An async function, as Prisma runs a query only once it is awaited
@@ -224,7 +224,7 @@ describe("an end that comes to a game as it expires", () => {
   test("the host's End over REST is refused, and the game stays expired", async () => {
     const game = await strandedGame();
 
-    const ending = await endedAsItExpires(game.gameId, () => sweepAfter(31 * MINUTE), () => hostEnd(game));
+    const ending = await endedAsItEndsOtherwise(game.gameId, () => sweepAfter(31 * MINUTE), () => hostEnd(game));
 
     expect(ending).toMatchObject({ status: 400, body: { error: "Game is not in progress" } });
     expect(await statusOf(game)).toBe("EXPIRED");
@@ -238,7 +238,7 @@ describe("an end that comes to a game as it expires", () => {
       const told = [];
       socket.on("game:ended", (data) => told.push(data));
 
-      const answer = await endedAsItExpires(game.gameId, expiredNow(game.gameId),
+      const answer = await endedAsItEndsOtherwise(game.gameId, expiredNow(game.gameId),
         () => socket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId }));
 
       expect(answer).toEqual({ success: false, error: "Game is not in progress" });
@@ -258,7 +258,7 @@ describe("an end that comes to a game as it expires", () => {
       await emitAck(socket, "game:join", { gameId: game.gameId });
       const told = { ended: record(socket, "game:ended"), endFailed: record(socket, "game:end-failed") };
 
-      const optedOut = await endedAsItExpires(game.gameId, expiredNow(game.gameId),
+      const optedOut = await endedAsItEndsOtherwise(game.gameId, expiredNow(game.gameId),
         () => api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.token }));
 
       expect(optedOut).toMatchObject({ status: 200, body: { message: "Score locked" } });
@@ -279,7 +279,7 @@ describe("an end that comes to a game as it expires", () => {
     try {
       await emitAck(socket, "game:join", { gameId: game.gameId });
 
-      const [overApi, overSocket] = await endedAsItExpires(game.gameId, expiredNow(game.gameId), () => Promise.all([
+      const [overApi, overSocket] = await endedAsItEndsOtherwise(game.gameId, expiredNow(game.gameId), () => Promise.all([
         hostEnd(game),
         writeWaitingForRow().then(() => socket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId })),
       ]), { waiting: () => waitFor(() => endOnce.mock.calls.length > 0) });
@@ -308,7 +308,7 @@ describe("an end that comes to a game as it expires", () => {
     test("that comes to it as its host cancels it is refused, and the lobby stays cancelled", async () => {
       const game = await lobbyGame();
 
-      const ending = await endedAsItExpires(game.gameId, () => gameService.cancelLobby(game.gameId),
+      const ending = await endedAsItEndsOtherwise(game.gameId, () => gameService.cancelLobby(game.gameId),
         () => gameService.endGameOnce(game.gameId, "HOST_ENDED").catch((err) => err), { status: "CANCELLED" });
 
       expect(ending).toMatchObject({ message: "Game is not in progress", statusCode: 400 });

@@ -436,13 +436,15 @@ test.each(["EXPIRED", "CANCELLED"])("an end tried again that finds the game %s a
 });
 
 // As the later try read the game, though no read of it works after
-test("an end tried again that finds the game expired, and can't read it after, is refused", async () => {
+test("an end tried again that finds the game expired, and can't read it after, is refused, and reports nothing", async () => {
   prisma.$transaction
     .mockImplementationOnce(async () => { throw new Error("Connection reset by peer"); })
     .mockImplementation(laterTryFindsEnded(() => new Date("2026-11-29T09:30:00Z"), { status: "EXPIRED", endReason: null }));
   prisma.game.findUnique.mockImplementation(async () => { throw new Error("Connection refused (late end)"); });
 
   await expect(gameService.endGameOnce("game-1", "ALL_OPTED_OUT")).rejects.toMatchObject({ message: "Game is not in progress", statusCode: 400 });
+  // The game didn't end here, so there are no palate stats to have missed: the failed reads are not reported
+  expect(await sentry.events()).toEqual([]);
 });
 
 // The tries' faults came to nothing: the game had expired, and stays so, so the end has nothing to

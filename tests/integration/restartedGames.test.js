@@ -576,7 +576,7 @@ describe("the API stopping while a deadline runs", () => {
  * from now, and the game's start (if it has started) a minute before that beat, as a game played
  * for a while before its server stopped. Resolves to the deadline.
  */
-async function lastBeatIn(gameId, ms) {
+async function serverStoppedIn(gameId, ms) {
   const deadline = Date.now() + ms;
   const beatAt = new Date(deadline - RECONNECT_WINDOW_MS);
   const { instanceId } = await prisma.gamePlayer.findFirst({ where: { gameId, instanceId: { not: null } } });
@@ -601,7 +601,7 @@ describe("players on a server that crashed", () => {
 
   test("a player who doesn't come back is frozen 2 minutes after its last beat", async () => {
     const game = await gameOnCrashedServer();
-    const deadline = await lastBeatIn(game.gameId, 3000);
+    const deadline = await serverStoppedIn(game.gameId, 3000);
 
     const after = await startApi();
     const host = await connect(after.url, game.tokens[0]);
@@ -615,7 +615,7 @@ describe("players on a server that crashed", () => {
 
   test("a host who doesn't come back ends the game (HOST_DISCONNECTED)", async () => {
     const game = await gameOnCrashedServer();
-    await lastBeatIn(game.gameId, 3000);
+    await serverStoppedIn(game.gameId, 3000);
 
     const after = await startApi();
     const friend = await connect(after.url, game.tokens[1]);
@@ -627,7 +627,7 @@ describe("players on a server that crashed", () => {
 
   test("players who rejoin in time play on", async () => {
     const game = await gameOnCrashedServer();
-    const deadline = await lastBeatIn(game.gameId, 3000);
+    const deadline = await serverStoppedIn(game.gameId, 3000);
 
     const after = await startApi();
     const { players } = await rejoin(after, game);
@@ -647,7 +647,7 @@ describe("players on a server that crashed", () => {
     await rejoin(second, game);
     second.kill("SIGKILL");
     await second.stop();
-    const deadline = await lastBeatIn(game.gameId, 3000);
+    const deadline = await serverStoppedIn(game.gameId, 3000);
 
     const third = await startApi();
     const host = await connect(third.url, game.tokens[0]);
@@ -712,7 +712,7 @@ describe("players on a server that crashed", () => {
     try {
       // Seen from another server, it stopped beating long enough ago that its players' windows
       // end after its next beat
-      deadline = await lastBeatIn(game.gameId, RESCAN_MS + 2000);
+      deadline = await serverStoppedIn(game.gameId, RESCAN_MS + 2000);
       await startApi();
     } finally {
       before.kill("SIGCONT");
@@ -839,7 +839,7 @@ describe("a lobby whose server stopped", () => {
     await before.stop();
     await leftLongAgo(gameId);
     // The lobby waited long after its server stopped beating
-    await lastBeatIn(gameId, -60000);
+    await serverStoppedIn(gameId, -60000);
 
     const after = await startApi();
     const hostSocket = await connect(after.url, tokens[0]);

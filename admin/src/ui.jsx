@@ -172,6 +172,7 @@ export const ACTION_LABELS = {
   "user.resend_verification": "Resent the verification email",
   "user.mark_email_verified": "Marked the email verified",
   "user.mark_age_verified": "Marked the age verified",
+  "user.require_age_proof": "Required proof of age",
   "user.reset_scans": "Reset this month's scans",
   "user.grant_scans": "Granted extra scans",
   "user.comp_pro": "Comped Pro",

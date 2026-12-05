@@ -453,7 +453,6 @@ model GamePlayer {
 // the others can tell when it has stopped without a word, as in a crash (#37)
 model ApiInstance {
   id        String       @id
-  startedAt DateTime     @default(now())
   beatAt    DateTime
   players   GamePlayer[]
 

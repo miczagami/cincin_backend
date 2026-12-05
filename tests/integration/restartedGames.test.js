@@ -515,6 +515,17 @@ describe("the API stopping while a deadline runs", () => {
   }, 30000);
 });
 
+/**
+ * Move the last beat of the server the game's players are on to 2 minutes before a deadline `ms`
+ * from now. Resolves to the deadline.
+ */
+async function lastBeatIn(gameId, ms) {
+  const deadline = Date.now() + ms;
+  const { instanceId } = await prisma.gamePlayer.findFirst({ where: { gameId, instanceId: { not: null } } });
+  await prisma.apiInstance.update({ where: { id: instanceId }, data: { beatAt: new Date(deadline - RECONNECT_WINDOW_MS) } });
+  return deadline;
+}
+
 // A crash (SIGKILL, out of memory) closes no socket and records nothing: each server beats in the
 // database, and a player on a server that has stopped beating has left as of its last beat, with 2
 // minutes from then to rejoin (owner decision on #37)
@@ -527,17 +538,6 @@ describe("players on a server that crashed", () => {
     await before.stop();
     const { hostId, players } = await prisma.game.findUnique({ where: { id: game.gameId }, include: { players: true } });
     return { ...game, hostId, friendId: players.find((p) => p.userId !== hostId).userId };
-  }
-
-  /**
-   * Move the last beat of the server the game's players are on to 2 minutes before a deadline `ms`
-   * from now. Resolves to the deadline.
-   */
-  async function lastBeatIn(gameId, ms) {
-    const deadline = Date.now() + ms;
-    const { instanceId } = await prisma.gamePlayer.findFirst({ where: { gameId, instanceId: { not: null } } });
-    await prisma.apiInstance.update({ where: { id: instanceId }, data: { beatAt: new Date(deadline - RECONNECT_WINDOW_MS) } });
-    return deadline;
   }
 
   test("a player who doesn't come back is frozen 2 minutes after its last beat", async () => {
@@ -586,11 +586,9 @@ describe("players on a server that crashed", () => {
     const game = await gameOnCrashedServer();
     const second = await startApi();
     await rejoin(second, game);
-    const { id: secondId } = await prisma.apiInstance.findFirst({ orderBy: { startedAt: "desc" } });
     second.kill("SIGKILL");
     await second.stop();
-    const deadline = Date.now() + 3000;
-    await prisma.apiInstance.update({ where: { id: secondId }, data: { beatAt: new Date(deadline - RECONNECT_WINDOW_MS) } });
+    const deadline = await lastBeatIn(game.gameId, 3000);
 
     const third = await startApi();
     const host = await connect(third.url, game.tokens[0]);

@@ -4,7 +4,6 @@ ALTER TABLE "game_players" ADD COLUMN     "instanceId" TEXT;
 -- CreateTable
 CREATE TABLE "api_instances" (
     "id" TEXT NOT NULL,
-    "startedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "beatAt" TIMESTAMP(3) NOT NULL,
 
     CONSTRAINT "api_instances_pkey" PRIMARY KEY ("id")

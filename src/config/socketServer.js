@@ -476,8 +476,8 @@ async function resumeLiveGames() {
       armRoundDeadline(game.id, round.roundNumber, require("../services/gameService").roundDeadline(game));
     }
     for (const player of game.players) {
-      const left = player.socketId ? leftWithServer(player) : leftAt(player.disconnectedAt);
-      armReconnectDeadline(game, { userId: player.userId, displayName: player.user.displayName, ...left });
+      const absence = player.socketId ? absenceWithServer(player) : absenceSince(player.disconnectedAt);
+      armReconnectDeadline(game, { userId: player.userId, displayName: player.user.displayName, ...absence });
     }
   }
   return games.length;
@@ -898,7 +898,7 @@ async function handleDisconnect(socket, reason) {
     }
 
     // Start 2-minute reconnect timer
-    armReconnectDeadline(gp.game, { userId: socket.userId, displayName: socket.displayName, ...leftAt(disconnectedAt) });
+    armReconnectDeadline(gp.game, { userId: socket.userId, displayName: socket.displayName, ...absenceSince(disconnectedAt) });
   }
 }
 
@@ -912,14 +912,14 @@ const LEFT_GAME = { OR: [{ status: "DISCONNECTED" }, { status: "ACTIVE", socketI
 const onStoppedServer = (before) => ({ status: "ACTIVE", socketId: { not: null }, instance: { beatAt: { lt: before } } });
 
 /** A player who left at `disconnectedAt`, and is still gone as of then (armReconnectDeadline). */
-const leftAt = (disconnectedAt) => ({ leftAt: disconnectedAt, stillLeft: { disconnectedAt, ...LEFT_GAME } });
+const absenceSince = (disconnectedAt) => ({ leftAt: disconnectedAt, stillLeft: { disconnectedAt, ...LEFT_GAME } });
 
 /**
  * A player, `row` (with its instance), on a server that has stopped beating: they left at its last
  * beat, and are still gone while it hasn't beaten since (a server that only stalled beats again)
  * and they haven't joined elsewhere (armReconnectDeadline).
  */
-const leftWithServer = ({ socketId, instanceId, instance }) => ({
+const absenceWithServer = ({ socketId, instanceId, instance }) => ({
   leftAt: instance.beatAt,
   stillLeft: { status: "ACTIVE", socketId, instanceId, instance: { beatAt: instance.beatAt } },
 });
@@ -932,9 +932,9 @@ const leftWithServer = ({ socketId, instanceId, instance }) => ({
  * server whose freeze changed the player goes on to that, so a deadline two servers both run (a
  * restart's overlap) ends the game, or tells the room, once.
  */
-function armReconnectDeadline(game, { userId, displayName, leftAt: left, stillLeft }) {
+function armReconnectDeadline(game, { userId, displayName, leftAt, stillLeft }) {
   const gameId = game.id;
-  schedule(`freeze:${gameId}:${userId}:${left.getTime()}`, gameId, async () => {
+  schedule(`freeze:${gameId}:${userId}:${leftAt.getTime()}`, gameId, async () => {
     const { count } = await prisma.gamePlayer.updateMany({
       where: { gameId, userId, ...stillLeft },
       data: { status: "FROZEN" },
@@ -951,7 +951,7 @@ function armReconnectDeadline(game, { userId, displayName, leftAt: left, stillLe
         message: "Player did not reconnect. Score frozen.",
       });
     }
-  }, reconnectDeadline(left));
+  }, reconnectDeadline(leftAt));
 }
 
 /** When a player who left at `disconnectedAt` is frozen, unless they have come back. */

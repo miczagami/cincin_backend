@@ -299,11 +299,29 @@ function notInLobby(status) {
   return new AppError("This game has already started.", 400);
 }
 
+// A player still in the game: neither frozen once their reconnect window passed nor opted out. A
+// write that needs it says so itself, so a freeze or an opt-out landing meanwhile stops it
+const STILL_IN_GAME = { status: { notIn: ["FROZEN", "OPTED_OUT"] } };
+
+/**
+ * The refusal for a player a STILL_IN_GAME write found out of the game: frozen, or opted out (when
+ * `optedOut` is what they are told).
+ */
+async function outOfGame(gamePlayerId, optedOut) {
+  const { status } = await prisma.gamePlayer.findUnique({ where: { id: gamePlayerId }, select: { status: true } });
+  return new AppError(status === "FROZEN" ? "Your score is frozen" : optedOut, 400);
+}
+
 const lobbyExpired = () => new AppError("This game lobby has expired.", 400);
 
 // ═══════════════════════════════════════════
 //  GAME STATE — GET CURRENT (Phase 2)
 // ═══════════════════════════════════════════
+
+/** When the game's current round times out: its roundStartedAt plus its timer, or null if unset. */
+function roundDeadline(game) {
+  return game.roundStartedAt ? new Date(game.roundStartedAt.getTime() + game.roundTimerSecs * 1000) : null;
+}
 
 /**
  * Get current game state for the active player.
@@ -420,6 +438,11 @@ async function getGameState(gameId, userId) {
       currentRound: game.currentRound,
       maxRounds: game.maxRounds,
       roundTimerSecs: game.roundTimerSecs,
+      // When the current round's timer runs out (multi-device rounds the server times), for the
+      // app's countdown: null when no round timer has run, or the round has been revealed
+      roundDeadline: game.rounds.find((r) => r.roundNumber === game.currentRound)?.endedAt
+        ? null
+        : roundDeadline(game)?.toISOString() ?? null,
       optOutTiming: game.optOutTiming,
       scoreboardVisible: game.scoreboardVisible,
       hostId: game.hostId,
@@ -488,6 +511,8 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
   }
 
   if (player.status === "OPTED_OUT") throw new AppError("You have opted out", 400);
+  // A player frozen once their reconnect window passed keeps the score the room was told is frozen
+  if (player.status === "FROZEN") throw new AppError("Your score is frozen", 400);
 
   // Check if player already guessed this round
   const existingGuess = isGuest
@@ -550,6 +575,8 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
     };
   }
 
+  // The score is written only if the player is still in the game: frozen or opted out while the
+  // guess was evaluated, it isn't (the row's status is checked again by the write itself)
   const [guess] = await prisma.$transaction([
     prisma.guess.create({
       data: {
@@ -565,10 +592,13 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
       },
     }),
     prisma.gamePlayer.update({
-      where: { id: player.id },
+      where: { id: player.id, ...STILL_IN_GAME },
       data: { totalScore: { increment: points } },
     }),
-  ]);
+  ]).catch(async (err) => {
+    if (err?.code !== "P2025") throw err;
+    throw await outOfGame(player.id, "You have opted out");
+  });
 
   return {
     guessId: guess.id,
@@ -845,11 +875,18 @@ async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null } 
     player = await prisma.gamePlayer.findFirst({ where: { gameId, userId } });
     if (!player) throw new AppError("You are not in this game", 403);
     if (player.status === "OPTED_OUT") throw new AppError("Already opted out", 400);
+    // A player frozen once their reconnect window passed is out of the game already
+    if (player.status === "FROZEN") throw new AppError("Your score is frozen", 400);
 
-    await prisma.gamePlayer.update({
-      where: { id: player.id },
-      data: { status: "OPTED_OUT", optedOutAt: new Date() },
-    });
+    try {
+      await prisma.gamePlayer.update({
+        where: { id: player.id, ...STILL_IN_GAME },
+        data: { status: "OPTED_OUT", optedOutAt: new Date() },
+      });
+    } catch (err) {
+      if (err?.code !== "P2025") throw err;
+      throw await outOfGame(player.id, "Already opted out"); // frozen, or opted out (a double tap), meanwhile
+    }
   }
 
   return { message: "Score locked", finalScore: player.totalScore, allOut: await everyoneOut(gameId) };
@@ -1790,6 +1827,7 @@ async function getBottleCacheData(bottleId, _userId) {
 }
 
 module.exports = {
+  roundDeadline,
   createGame,
   joinGame,
   addGuestPlayer,

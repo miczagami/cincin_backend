@@ -138,7 +138,21 @@ class AppError extends Error {
   }
 }
 
+/**
+ * `promise`, or a rejection with `message` once `ms` have passed without it settling. The timer
+ * keeps no process running.
+ */
+function withTimeout(promise, ms, message) {
+  let timer;
+  const timedOut = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+    timer.unref?.();
+  });
+  return Promise.race([promise, timedOut]).finally(() => clearTimeout(timer));
+}
+
 module.exports = {
+  withTimeout,
   generateCode,
   calculatePoints,
   getNoteCountRange,

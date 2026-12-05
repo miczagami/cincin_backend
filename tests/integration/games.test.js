@@ -133,7 +133,8 @@ describe("multi-device game over sockets", () => {
     const p2 = await connectSocket(server.url, p2Token);
     sockets.push(host, p2);
     await emitAck(host, "game:join", { gameId });
-    await emitAck(p2, "game:join", { gameId });
+    // Joining a lobby's room is answered with the lobby, not as coming back to a game
+    expect(await emitAck(p2, "game:join", { gameId })).toMatchObject({ joined: true, lobby: { gameId, status: "LOBBY" } });
 
     // Round 1 opens for everyone when the host starts
     const round1 = [host, p2].map((s) => nextEvent(s, "game:round-start", (d) => d.roundNumber === 1));
@@ -149,7 +150,12 @@ describe("multi-device game over sockets", () => {
 
     const [reveal] = await Promise.all(reveals);
     expect(reveal.claimedThisRound.map((n) => n.note).sort()).toEqual(["blackberry", "cedar"]);
-    await Promise.all(round2); // server advances automatically
+    // Between the reveal and the next round, no round is counting down
+    const between = await api.get(`/games/${gameId}/state`, { token: hostToken });
+    expect(between.body.game.roundDeadline).toBeNull();
+    const [round2Start] = await Promise.all(round2); // server advances automatically
+    const during = await api.get(`/games/${gameId}/state`, { token: hostToken });
+    expect(during.body.game.roundDeadline).toBe(round2Start.deadline);
 
     const ended = [host, p2].map((s) => nextEvent(s, "game:ended"));
     expect((await api.post(`/games/${gameId}/end`, undefined, { token: hostToken })).status).toBe(200);

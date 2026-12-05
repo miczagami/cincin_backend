@@ -33,6 +33,7 @@ Real-time multiplayer and Cellar Club system for the CinCin AI tasting game.
 - Simultaneous guess submission within round timer
 - Auto-skip for non-submitting players when timer expires
 - Disconnection handling: 2-minute reconnect window (Section 4.9)
+- Restarts (a deploy, a crash): players rejoin from their row in the game, and the new server takes up each live game's round and reconnect deadlines from the database; SIGTERM doesn't mark connected players disconnected, but gives them 2 minutes to rejoin; after a crash, players on a server that stopped beating (`api_instances.beatAt`, every 10 s) get 2 minutes from its last beat (#37)
 - Host disconnect pauses game, auto-ends after 2 minutes
 - Player disconnect auto-skips each round, score frozen after timeout
 - Reconnection restores active status and syncs current state
@@ -159,7 +160,7 @@ Real-time multiplayer and Cellar Club system for the CinCin AI tasting game.
 | `game:player-joined` | Server → Room | Player joined lobby |
 | `game:player-left` | Server → Room | Player left |
 | `game:started` | Server → Room | Game started |
-| `game:round-start` | Server → Room | New round with timer |
+| `game:round-start` | Server → Room | New round with timer: `{ roundNumber, roundId, timerSecs, deadline, claimedNotes, activePlayers }`; `deadline` (ISO time) is when the round reveals, also `roundDeadline` in the game's state |
 | `game:player-submitted` | Server → Room | Player submitted guess |
 | `game:round-reveal` | Server → Room | Round results (no attribution) |
 | `game:my-round-result` | Server → Player | Private result for this player |

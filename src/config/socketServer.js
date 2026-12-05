@@ -8,30 +8,65 @@
  * Timeline: Weeks 10–12
  */
 
+const { randomUUID } = require("crypto");
 const { Server } = require("socket.io");
 const config = require("./index");
 const prisma = require("./database");
 const { authenticateAccessToken } = require("../middleware/auth");
 const { documentsStillRequired } = require("../services/consentService");
-const { AppError } = require("../utils/helpers");
-const { reportError } = require("../monitoring");
+const { AppError, withTimeout } = require("../utils/helpers");
+const { reportError, errorLogText } = require("../monitoring");
 const { errorResponse } = require("../utils/errorStatus");
 
 let io = null;
+// Set once the server is shutting down (closeSocketServer): the sockets it closes are not players
+// leaving, as they rejoin the server that takes over
+let closing = false;
 
-// ─── Active game room state (in-memory + Redis backed) ───
-// Key: gameId → { players: Map<socketId, playerInfo>, timers: {}, roundState: {} }
-const gameRooms = new Map();
+// The deadlines armed in this process and not yet run, by key (schedule), each to its timer
+const armed = new Map();
 
-// ─── Disconnection tracking ───
-// Key: `${gameId}:${userId}` → { timeout, disconnectedAt }
-const disconnectTimers = new Map();
+// The work running in this process: socket events being handled, and deadlines running. The
+// server finishes it before it closes (closeSocketServer), for at most DRAIN_MS, so a reveal it
+// has started is told to its room and written whole
+const running = new Set();
+const DRAIN_MS = 10 * 1000;
+// How long it then tries to record its players' sockets closing before it closes anyway
+const CLOSE_WRITE_MS = 2000;
+
+/** Track `work` (a promise) as running until it settles. */
+function track(work) {
+  running.add(work);
+  work.finally(() => running.delete(work)).catch(() => {});
+  return work;
+}
+
+// Deadlines that have come while nobody was in their game's room here, by game ID, then key: each
+// runs when a player joins, or after ELSEWHERE_GRACE_MS (schedule)
+const waiting = new Map();
+const ELSEWHERE_GRACE_MS = 5 * 1000;
+
+// How often each server reads the live games again (resumeLiveGames), so it also runs the
+// deadlines another server set after it started, as during a deploy's overlap, when the old server
+// opens a round or a player drops from it (owner decision on #37)
+const RESCAN_MS = 10 * 1000;
+let rescanTimer = null;
+
+// This server, as the database knows it: it beats (ApiInstance.beatAt) at each read of the live
+// games, and each player's row names the server holding their socket. A server that hasn't beaten
+// for STALE_MS has stopped without closing its sockets (a crash): its players have left as of its
+// last beat (owner decision on #37)
+const INSTANCE_ID = randomUUID();
+const STALE_MS = 3 * RESCAN_MS;
 
 // ─── Games whose room was told their end failed ───
 // By game ID: game:end-failed went to the room, so a player who comes back is told too, until the
 // game is told it ended or is seen not in progress. Held in this process, as the ends running are
 // (gameService.endGameOnce).
 const gamesToldEndFailed = new Set();
+
+// How long after a round's reveal the next round starts
+const NEXT_ROUND_DELAY_MS = 3000;
 
 const RECONNECT_WINDOW_MS = 2 * 60 * 1000; // 2 minutes per Section 4.9
 let reconnectWindowMs = RECONNECT_WINDOW_MS;
@@ -96,7 +131,8 @@ function initSocketServer(httpServer, { reconnectWindowMs: windowMs = RECONNECT_
     // Every event names its game. A client can send anything, or nothing (then the ack comes
     // first), so a payload without a string gameId that holds more than whitespace is refused
     // before a handler sees it.
-    const on = (event, handler) => socket.on(event, async (...args) => {
+    const on = (event, handler) => socket.on(event, (...args) => track(handle(event, handler, args)));
+    const handle = async (event, handler, args) => {
       const [data] = args;
       const ack = typeof args.at(-1) === "function" ? args.at(-1) : null;
       try {
@@ -112,7 +148,7 @@ function initSocketServer(httpServer, { reconnectWindowMs: windowMs = RECONNECT_
         // with ids in it) stays on the server
         if (ack) ack({ success: false, error: errorResponse(err).body.error });
       }
-    });
+    };
 
     // ── Join game room (lobby or in-progress) ──
     on("game:join", ({ gameId }) => handleJoinRoom(socket, gameId));
@@ -166,6 +202,8 @@ function initSocketServer(httpServer, { reconnectWindowMs: windowMs = RECONNECT_
  * Supports both lobby joins and reconnections to in-progress games.
  */
 async function handleJoinRoom(socket, gameId) {
+  // This server is closing: the player joins the server that takes over, once their socket closes
+  if (closing) throw new AppError("The server is restarting. Join again in a moment.", 409);
   const game = await prisma.game.findUnique({
     where: { id: gameId },
     include: {
@@ -187,31 +225,13 @@ async function handleJoinRoom(socket, gameId) {
     socket.emit("game:end-failed", { gameId, error: END_FAILED });
   }
 
-  // Check if reconnecting to an in-progress game
-  const reconnectKey = `${gameId}:${socket.userId}`;
-  if (disconnectTimers.has(reconnectKey)) {
-    clearTimeout(disconnectTimers.get(reconnectKey).timeout);
-    disconnectTimers.delete(reconnectKey);
-
-    // Mark player as reconnected
-    await prisma.gamePlayer.updateMany({
-      where: { gameId, userId: socket.userId },
-      data: {
-        status: "ACTIVE",
-        reconnectedAt: new Date(),
-        socketId: socket.id,
-      },
-    });
-
-    socket.join(`game:${gameId}`);
-    io.to(`game:${gameId}`).emit("game:player-reconnected", {
-      userId: socket.userId,
-      displayName: socket.displayName,
-    });
-
-    console.log(`[WS] Player reconnected: ${socket.userId} to game ${gameId}`);
-    return { reconnected: true, gameState: await getGameRoomState(gameId) };
-  }
+  // A player of a game in progress comes back to it: after their socket dropped, a reload, or this
+  // server restarting. Their row in the game says they are still playing it (active, or
+  // disconnected and within their window), as nothing held in this process survives a restart. A
+  // player out of it (frozen, opted out) has no place to come back to
+  const player = game.status === "IN_PROGRESS"
+    && game.players.find((p) => p.userId === socket.userId && (p.status === "ACTIVE" || p.status === "DISCONNECTED"));
+  if (player) return rejoinGame(socket, gameId, player);
 
   // New join — check lobby status
   if (game.status === "LOBBY") {
@@ -222,9 +242,10 @@ async function handleJoinRoom(socket, gameId) {
     const existingPlayer = game.players.find((p) => p.userId === socket.userId);
     if (existingPlayer) {
       // Update socket ID
+      await instanceReady();
       await prisma.gamePlayer.update({
         where: { id: existingPlayer.id },
-        data: { socketId: socket.id },
+        data: { socketId: socket.id, instanceId: INSTANCE_ID },
       });
     }
 
@@ -244,6 +265,29 @@ async function handleJoinRoom(socket, gameId) {
   }
 
   throw new AppError("Game is not joinable", 409);
+}
+
+/**
+ * A player still playing a game in progress, `player` their row, joins its room again. One who was
+ * disconnected is active again. The room is told they are back.
+ */
+async function rejoinGame(socket, gameId, player) {
+  await prisma.gamePlayer.updateMany({
+    where: { id: player.id, status: "DISCONNECTED" },
+    data: { status: "ACTIVE", reconnectedAt: new Date() },
+  });
+  await instanceReady();
+  await prisma.gamePlayer.update({ where: { id: player.id }, data: { socketId: socket.id, instanceId: INSTANCE_ID } });
+
+  socket.join(`game:${gameId}`);
+  runWaiting(gameId);
+  io.to(`game:${gameId}`).emit("game:player-reconnected", {
+    userId: socket.userId,
+    displayName: socket.displayName,
+  });
+
+  console.log(`[WS] Player reconnected: ${socket.userId} to game ${gameId}`);
+  return { reconnected: true, gameState: await getGameRoomState(gameId) };
 }
 
 /**
@@ -285,16 +329,18 @@ async function handleStartGame(socket, gameId) {
 }
 
 /**
- * Start a new simultaneous round for multi-device games.
+ * Start a new simultaneous round for multi-device games, the one after `revealedRound`.
  * All active players get the round timer and submit within it.
+ * Another server may start it at the same time (a restart's overlap): only the one that creates
+ * the round opens it, and once the game has moved past `revealedRound`, nothing is started.
  */
-async function startNewRound(gameId) {
+async function startNewRound(gameId, revealedRound) {
   const game = await prisma.game.findUnique({
     where: { id: gameId },
     include: { players: true },
   });
 
-  if (!game || game.status !== "IN_PROGRESS") return;
+  if (!game || game.status !== "IN_PROGRESS" || game.currentRound !== revealedRound) return;
 
   const newRoundNumber = game.currentRound + 1;
 
@@ -304,8 +350,10 @@ async function startNewRound(gameId) {
     return;
   }
 
-  await prisma.round.create({
-    data: { gameId, roundNumber: newRoundNumber },
+  // Made here, or already (by another server, or by a server that stopped before opening it)
+  await prisma.round.createMany({
+    data: [{ gameId, roundNumber: newRoundNumber }],
+    skipDuplicates: true,
   });
 
   await beginRound(gameId, newRoundNumber);
@@ -313,17 +361,23 @@ async function startNewRound(gameId) {
 
 /**
  * Open an existing round: reset submissions, broadcast round-start, and arm the round timer.
+ * A round is opened once, by the call that moves the game on to it (from the round before, or,
+ * for round 1, from a game started with no round open yet), however many servers try at once.
  */
 async function beginRound(gameId, roundNumber) {
-  const game = await prisma.game.update({
-    where: { id: gameId },
+  const { count } = await prisma.game.updateMany({
+    where: {
+      id: gameId,
+      OR: [{ currentRound: roundNumber - 1 }, { currentRound: roundNumber, roundStartedAt: null }],
+    },
     data: {
       currentRound: roundNumber,
       roundStartedAt: new Date(),
       roundSubmissions: 0,
     },
-    include: { players: true },
   });
+  if (!count) return; // another server has opened it
+  const game = await prisma.game.findUnique({ where: { id: gameId }, include: { players: true } });
 
   const round = await prisma.round.findFirst({ where: { gameId, roundNumber } });
 
@@ -335,15 +389,132 @@ async function beginRound(gameId, roundNumber) {
     roundNumber,
     roundId: round?.id,
     timerSecs: game.roundTimerSecs,
+    deadline: gameService.roundDeadline(game).toISOString(), // the app counts down to it
     claimedNotes: gameState.claimedNotes || [],
     activePlayers: game.players.filter((p) => p.status === "ACTIVE").length,
   });
 
-  // Set round timer — auto-skip and reveal when timer expires
-  const roundTimerMs = game.roundTimerSecs * 1000;
-  setTimeout(async () => {
-    await handleRoundTimeout(gameId, roundNumber);
-  }, roundTimerMs);
+  // Auto-skip and reveal at the deadline the room was just sent
+  armRoundDeadline(gameId, roundNumber, gameService.roundDeadline(game));
+}
+
+/** Reveal round `roundNumber` of the game at `deadline` (at once, if overdue), skipping whoever hasn't guessed. */
+function armRoundDeadline(gameId, roundNumber, deadline) {
+  schedule(`round:${gameId}:${roundNumber}`, gameId, () => handleRoundTimeout(gameId, roundNumber), deadline);
+}
+
+/** Start the round after `revealedRound`, revealed at `revealedAt`, NEXT_ROUND_DELAY_MS after its reveal. */
+function armNextRound(gameId, revealedRound, revealedAt) {
+  schedule(`next:${gameId}:${revealedRound}`, gameId, () => startNewRound(gameId, revealedRound), new Date(revealedAt.getTime() + NEXT_ROUND_DELAY_MS));
+}
+
+/**
+ * Run `task` (async), the deadline `key` names in game `gameId`, at `deadline` (a Date; at once,
+ * if it has passed), unless that deadline is already armed here, so reading
+ * the games again (resumeLiveGames) arms each deadline once. A fault is reported: nobody waits on a
+ * timer. The deadline can be armed again once its task has run, so a failed one is tried again at
+ * the next read.
+ * Only a server with players in the game's room can tell them what the deadline did, and every
+ * server running the deadline races to do it, so a server with nobody in the room waits
+ * ELSEWHERE_GRACE_MS first: the server the players are on (the old one, during a deploy's overlap)
+ * does it, unless it has stopped. A player joining the room here runs it at once (runWaiting).
+ */
+function schedule(key, gameId, task, deadline) {
+  // A closing server leaves its deadlines to the server that takes over
+  if (closing || armed.has(key)) return;
+  let ran = false;
+  const run = () => {
+    if (ran) return;
+    ran = true;
+    waiting.get(gameId)?.delete(key);
+    track(task()).catch((err) => {
+      console.error(`[WS] timer failed: ${errorLogText(err)}`);
+      reportError(err, { tags: { live_games: "deadline" } });
+    }).finally(() => armed.delete(key));
+  };
+  armed.set(key, setTimeout(() => {
+    if (isGameLive(gameId)) return run();
+    armed.set(key, setTimeout(run, ELSEWHERE_GRACE_MS));
+    if (!waiting.has(gameId)) waiting.set(gameId, new Map());
+    waiting.get(gameId).set(key, () => { clearTimeout(armed.get(key)); run(); });
+  }, deadline.getTime() - Date.now()));
+}
+
+/** Run now the deadlines of game `gameId` waiting for its players (schedule), as one has joined. */
+function runWaiting(gameId) {
+  const runs = [...(waiting.get(gameId)?.values() ?? [])];
+  waiting.delete(gameId);
+  runs.forEach((run) => run());
+}
+
+/**
+ * Take up the multi-device games in progress after this server starts (a deploy, a crash), as the
+ * server that ran them held their timers in memory: each open round is revealed at its deadline,
+ * read from the game (when the round started, and its timer), and a revealed round's next round
+ * starts NEXT_ROUND_DELAY_MS after its reveal; a disconnected player is frozen (a host, the game
+ * ended) once the reconnect window from their disconnectedAt has passed, as is a player whose
+ * socket closed as a server stopped and who hasn't rejoined, and one on a server that has stopped
+ * beating (a crash), from its last beat. A deadline that has passed fires at once. Deadlines already armed here are left as they are. Resolves to how many games are live.
+ */
+async function resumeLiveGames() {
+  const games = await prisma.game.findMany({
+    where: { status: "IN_PROGRESS", multiplayerType: { not: "PASS_THE_PHONE" } },
+    include: {
+      // The current round, and one made after it but not opened (its server stopped in between)
+      rounds: { orderBy: { roundNumber: "desc" }, take: 2 },
+      players: {
+        where: { OR: [{ AND: [{ disconnectedAt: { not: null } }, LEFT_GAME] }, onStoppedServer(new Date(Date.now() - STALE_MS))] },
+        include: { user: { select: { displayName: true } }, instance: true },
+      },
+    },
+  });
+  for (const game of games) {
+    const round = game.rounds.find((r) => r.roundNumber === game.currentRound);
+    if (round?.endedAt) {
+      armNextRound(game.id, round.roundNumber, round.endedAt);
+    } else if (round && game.roundStartedAt) {
+      // A game started over REST has no round timer running (roundStartedAt is unset)
+      armRoundDeadline(game.id, round.roundNumber, require("../services/gameService").roundDeadline(game));
+    }
+    for (const player of game.players) {
+      const absence = player.socketId ? absenceWithServer(player, game) : absenceSince(player.disconnectedAt);
+      armReconnectDeadline(game, { userId: player.userId, displayName: player.user.displayName, ...absence });
+    }
+  }
+  return games.length;
+}
+
+// Resolves once this server's row exists, so a player's row can name it: from its first beat,
+// which a player joining before the first read of the live games waits on (tried again if it fails)
+let instanceRow = null;
+function instanceReady() {
+  instanceRow ??= beat().catch((err) => {
+    instanceRow = null;
+    throw err;
+  });
+  return instanceRow;
+}
+
+/** Record that this server is running, as of now (INSTANCE_ID). */
+function beat() {
+  const beatAt = new Date();
+  return prisma.apiInstance.upsert({ where: { id: INSTANCE_ID }, create: { id: INSTANCE_ID, beatAt }, update: { beatAt } });
+}
+
+/**
+ * Take up the live games once this server is listening (resumeLiveGames), and again every
+ * RESCAN_MS until it shuts down, each time after beating. A read that fails is reported.
+ */
+function startLiveGames() {
+  const read = (first) => (first ? instanceReady() : beat()).then(resumeLiveGames).then((count) => {
+    if (first && count) console.log(`[WS] Resumed ${count} live game(s)`);
+  }, (err) => {
+    console.error(`[WS] live games not read: ${errorLogText(err)}`);
+    reportError(err, { tags: { live_games: "resume" } });
+  });
+  read(true);
+  rescanTimer = setInterval(() => read(false), RESCAN_MS);
+  rescanTimer.unref();
 }
 
 /**
@@ -471,8 +642,16 @@ async function handleRoundTimeout(gameId, roundNumber) {
     include: { guesses: true },
   });
 
-  // Already revealed (everyone submitted before the timer ran out)
-  if (!round || round.endedAt) return;
+  if (!round) return;
+  // Already revealed (everyone submitted before the timer ran out, or another server's deadline).
+  // The server that revealed it may have stopped before the next round: it starts from here too,
+  // NEXT_ROUND_DELAY_MS after the reveal, unless it has started by then
+  if (round.endedAt) {
+    armNextRound(gameId, roundNumber, round.endedAt);
+    return;
+  }
+  // Another server may run the same deadline: the one that ends the round skips and reveals
+  if (!(await endRound(round.id))) return;
 
   // Auto-skip players who didn't submit
   const submittedPlayerIds = new Set(round.guesses.map((g) => g.gamePlayerId));
@@ -487,14 +666,37 @@ async function handleRoundTimeout(gameId, roundNumber) {
     }
   }
 
-  await revealRoundResults(gameId, roundNumber);
+  await announceReveal(gameId, roundNumber);
 }
 
 /**
- * Reveal round results to all players simultaneously (delayed reveal).
- * Per Section 4.6: reveal which notes were claimed but not by whom.
+ * End the round, `roundId`, unless it has ended already. Resolves to whether this call ended it:
+ * a round is revealed once, by the call that ended it, however many servers or players reach its
+ * end at once.
+ */
+async function endRound(roundId) {
+  const { count } = await prisma.round.updateMany({
+    where: { id: roundId, endedAt: null },
+    data: { endedAt: new Date() },
+  });
+  return count > 0;
+}
+
+/**
+ * Reveal round results to all players simultaneously (delayed reveal), once the round has ended
+ * here (a round already ended has been revealed).
  */
 async function revealRoundResults(gameId, roundNumber) {
+  const round = await prisma.round.findFirst({ where: { gameId, roundNumber } });
+  if (!round || !(await endRound(round.id))) return;
+  await announceReveal(gameId, roundNumber);
+}
+
+/**
+ * Tell the room round `roundNumber` has ended: which notes were claimed but not by whom (Section
+ * 4.6), and each player their own result. Then end the game, or start the next round.
+ */
+async function announceReveal(gameId, roundNumber) {
   const round = await prisma.round.findFirst({
     where: { gameId, roundNumber },
     include: {
@@ -505,14 +707,6 @@ async function revealRoundResults(gameId, roundNumber) {
         include: { tastingNote: { select: { note: true, genericNote: true } } },
       },
     },
-  });
-
-  if (!round || round.endedAt) return;
-
-  // End the round
-  await prisma.round.update({
-    where: { id: round.id },
-    data: { endedAt: new Date() },
   });
 
   // Build reveal data — notes claimed this round (without attribution)
@@ -583,7 +777,7 @@ async function revealRoundResults(gameId, roundNumber) {
   }
 
   // Auto-advance to next round after a brief delay
-  setTimeout(() => startNewRound(gameId), 3000);
+  armNextRound(gameId, roundNumber, new Date());
 }
 
 const END_FAILED = "The game could not be ended. Please try again.";
@@ -598,8 +792,9 @@ const END_FAILED = "The game could not be ended. Please try again.";
  * any), nobody is told the game ended, and its room stays, so a later end can complete it. Unless
  * the end is `answered` (the host's own End, whose caller answers the failure), nobody is waiting
  * on an answer (the last opt-out, the last round, every note claimed, the host gone), so the room
- * gets game:end-failed { gameId, error }, and the app can then offer the host End Game. An end
- * that waited on another end of the game, which failed, leaves the report and the room to that end.
+ * gets game:end-failed { gameId, error }, and the app can then offer the host End Game: once, as an
+ * end tried again that fails again is neither reported nor told to the room. An end that waited on
+ * another end of the game, which failed, leaves the report and the room to that end.
  */
 async function endGame(gameId, reason, { userId, answered = false } = {}) {
   const gameService = require("../services/gameService");
@@ -610,6 +805,9 @@ async function endGame(gameId, reason, { userId, answered = false } = {}) {
     ({ endedNow, unread } = await gameService.endGameOnce(gameId, reason, { userId }));
   } catch (err) {
     if (err.waitedOnAnotherEnd) return false;
+    // The end tried again (each read of the live games tries a revealed last round's end again)
+    // and failing again has nothing new to tell the room, or to report
+    if (!answered && gamesToldEndFailed.has(gameId)) return false;
     console.error(`[WS] endGame failed, game ${gameId} left in progress: ${err.message}`);
     reportError(err, { userId }); // tagged by endGameOnce with the end that failed
     if (!answered) {
@@ -648,7 +846,6 @@ async function announceEnded(gameId, reason, { userId, unread = false, cancelled
   for (const socket of await io.in(`game:${gameId}`).fetchSockets()) {
     socket.emit("game:ended", { gameId, reason, status, results: room?.isInGame(socket.data.userId) ? room.results : null });
   }
-  gameRooms.delete(gameId);
 }
 
 // ═══════════════════════════════════════════
@@ -660,10 +857,13 @@ async function announceEnded(gameId, reason, { userId, unread = false, cancelled
  * Starts 2-minute reconnect timer for in-progress games.
  */
 async function handleDisconnect(socket, _reason) {
-  // Find all games this user is currently in
+  if (closing) return;
+  // Find all games this user is currently in, on this socket: a player who has joined again on
+  // another (a reload, or another server after a restart) is still there
   const activeGames = await prisma.gamePlayer.findMany({
     where: {
       userId: socket.userId,
+      socketId: socket.id,
       status: "ACTIVE",
       game: { status: "IN_PROGRESS" },
     },
@@ -672,14 +872,14 @@ async function handleDisconnect(socket, _reason) {
 
   for (const gp of activeGames) {
     const gameId = gp.gameId;
-    const reconnectKey = `${gameId}:${socket.userId}`;
 
     // Mark as disconnected
+    const disconnectedAt = new Date();
     await prisma.gamePlayer.update({
       where: { id: gp.id },
       data: {
         status: "DISCONNECTED",
-        disconnectedAt: new Date(),
+        disconnectedAt,
         socketId: null,
       },
     });
@@ -688,43 +888,77 @@ async function handleDisconnect(socket, _reason) {
     if (gp.game.hostId === socket.userId) {
       io.to(`game:${gameId}`).emit("game:host-disconnected", {
         message: "Host disconnected. Waiting 2 minutes for reconnection...",
-        reconnectDeadline: new Date(Date.now() + reconnectWindowMs).toISOString(),
+        reconnectDeadline: reconnectDeadline(disconnectedAt).toISOString(),
       });
     } else {
       io.to(`game:${gameId}`).emit("game:player-disconnected", {
         userId: socket.userId,
         displayName: socket.displayName,
-        reconnectDeadline: new Date(Date.now() + reconnectWindowMs).toISOString(),
+        reconnectDeadline: reconnectDeadline(disconnectedAt).toISOString(),
       });
     }
 
     // Start 2-minute reconnect timer
-    const timeout = setTimeout(async () => {
-      disconnectTimers.delete(reconnectKey);
-
-      // Freeze the player
-      await prisma.gamePlayer.updateMany({
-        where: { gameId, userId: socket.userId, status: "DISCONNECTED" },
-        data: { status: "FROZEN" },
-      });
-
-      if (gp.game.hostId === socket.userId) {
-        // Host didn't reconnect — end game
-        await endGame(gameId, "HOST_DISCONNECTED");
-      } else {
-        io.to(`game:${gameId}`).emit("game:player-frozen", {
-          userId: socket.userId,
-          displayName: socket.displayName,
-          message: "Player did not reconnect. Score frozen.",
-        });
-      }
-    }, reconnectWindowMs);
-
-    disconnectTimers.set(reconnectKey, {
-      timeout,
-      disconnectedAt: new Date(),
-    });
+    armReconnectDeadline(gp.game, { userId: socket.userId, displayName: socket.displayName, ...absenceSince(disconnectedAt) });
   }
+}
+
+// A player who has left their game, at their disconnectedAt: disconnected, or still active but with
+// no socket, as it closed when the server stopped (closeSocketServer). Joining again on any server
+// gives them a socket again (rejoinGame).
+const LEFT_GAME = { OR: [{ status: "DISCONNECTED" }, { status: "ACTIVE", socketId: null }] };
+
+// A player still active on a socket held by a server that hasn't beaten since `before` (a Date): it
+// has stopped without closing its sockets (a crash)
+const onStoppedServer = (before) => ({ status: "ACTIVE", socketId: { not: null }, instance: { beatAt: { lt: before } } });
+
+/** A player who left at `disconnectedAt`, and is still gone as of then (armReconnectDeadline). */
+const absenceSince = (disconnectedAt) => ({ leftAt: disconnectedAt, stillLeft: { disconnectedAt, ...LEFT_GAME } });
+
+/**
+ * A player, `row` (with its instance), of `game`, on a server that has stopped beating: they left
+ * at its last beat, or at the game's start if that came later (they were in its lobby, which a
+ * player can sit in without coming back), and are still gone while the server hasn't beaten since
+ * (a server that only stalled beats again) and they haven't joined elsewhere (armReconnectDeadline).
+ */
+const absenceWithServer = ({ socketId, instanceId, instance }, game) => ({
+  leftAt: game.startedAt > instance.beatAt ? game.startedAt : instance.beatAt,
+  stillLeft: { status: "ACTIVE", socketId, instanceId, instance: { beatAt: instance.beatAt } },
+});
+
+/**
+ * Freeze a player of `game` who left at `leftAt` once their reconnect window from then has passed,
+ * unless they have come back by then (or left again since, which starts a window of its own):
+ * `stillLeft` (a filter on their row) says they are still gone as they were. A host who doesn't
+ * come back ends the game (HOST_DISCONNECTED); the room is told of anyone else frozen. Only the
+ * server whose freeze changed the player goes on to that, so a deadline two servers both run (a
+ * restart's overlap) ends the game, or tells the room, once.
+ */
+function armReconnectDeadline(game, { userId, displayName, leftAt, stillLeft }) {
+  const gameId = game.id;
+  schedule(`freeze:${gameId}:${userId}:${leftAt.getTime()}`, gameId, async () => {
+    const { count } = await prisma.gamePlayer.updateMany({
+      where: { gameId, userId, ...stillLeft },
+      data: { status: "FROZEN" },
+    });
+    if (!count) return;
+
+    if (game.hostId === userId) {
+      // Host didn't reconnect — end game
+      await endGame(gameId, "HOST_DISCONNECTED");
+    } else {
+      io.to(`game:${gameId}`).emit("game:player-frozen", {
+        userId,
+        displayName,
+        message: "Player did not reconnect. Score frozen.",
+      });
+    }
+  }, reconnectDeadline(leftAt));
+}
+
+/** When a player who left at `disconnectedAt` is frozen, unless they have come back. */
+function reconnectDeadline(disconnectedAt) {
+  return new Date(disconnectedAt.getTime() + reconnectWindowMs);
 }
 
 // ═══════════════════════════════════════════
@@ -815,6 +1049,57 @@ function isGameLive(gameId) {
 }
 
 /**
+ * Close the socket server as the API shuts down (SIGTERM): its sockets close without their players
+ * being marked disconnected, so they rejoin the server that takes over as the players they were.
+ * Each player of a game in progress whose socket this is has left as of now, still active, with
+ * no socket, so one who doesn't rejoin any server within the reconnect window is frozen (a host,
+ * the game ended), as if they had disconnected (owner decision on #37). This server runs no more
+ * deadlines, and takes no more joins, but first finishes what it has started (a deadline running,
+ * an event being handled), for at most DRAIN_MS, so a reveal under way reaches its room and each
+ * player, and is written whole. Resolves once that work is done and the sockets' closing written
+ * (or has failed, which is reported); `callback` runs once the server has closed.
+ */
+async function closeSocketServer(callback) {
+  closing = true;
+  // The deadlines are the next server's to run now
+  clearInterval(rescanTimer);
+  armed.forEach((timer) => clearTimeout(timer));
+  armed.clear();
+  waiting.clear();
+  // The sockets open now close with the server: their players are still told what the work
+  // finished below sends them (a reveal, their own result), before that is recorded
+  const socketIds = [...io.sockets.sockets.keys()];
+  // Work that starts while it finishes (another game's last guess) is finished too, by the same time
+  const until = Date.now() + DRAIN_MS;
+  while (running.size && Date.now() < until) {
+    await Promise.race([
+      Promise.allSettled([...running]),
+      new Promise((resolve) => setTimeout(resolve, until - Date.now()).unref()),
+    ]);
+  }
+  if (socketIds.length) {
+    // A row being written (by work the drain gave up on) is passed over, so it holds neither the
+    // others nor the stop: unrecorded, its player is gone as of this server's last beat instead. A
+    // write that only refers to the row (a guess another server adds) doesn't hold it
+    const recorded = prisma.$transaction(async (tx) => {
+      const unlocked = await tx.$queryRaw`SELECT p.id FROM game_players p JOIN games g ON g.id = p."gameId"
+        WHERE p."socketId" = ANY(${socketIds}) AND g.status = 'IN_PROGRESS' FOR NO KEY UPDATE OF p SKIP LOCKED`;
+      return tx.gamePlayer.updateMany({
+        where: { id: { in: unlocked.map((row) => row.id) } },
+        data: { socketId: null, disconnectedAt: new Date() },
+      });
+    });
+    recorded.catch(() => {}); // given up on below, it may still fail as the process exits
+    // A database too slow to answer doesn't hold the stop past its time either
+    await withTimeout(recorded, CLOSE_WRITE_MS, `not written within ${CLOSE_WRITE_MS} ms`).catch((err) => {
+      console.error(`[WS] players' sockets closing not recorded: ${errorLogText(err)}`);
+      reportError(err, { tags: { live_games: "shutdown" } });
+    });
+  }
+  io.close(callback);
+}
+
+/**
  * Get the Socket.io instance.
  */
 function getIO() {
@@ -823,6 +1108,12 @@ function getIO() {
 
 module.exports = {
   initSocketServer,
+  RESCAN_MS,
+  RECONNECT_WINDOW_MS,
+  DRAIN_MS,
+  CLOSE_WRITE_MS,
+  startLiveGames,
+  closeSocketServer,
   endGame,
   announceEnded,
   broadcastToGame,

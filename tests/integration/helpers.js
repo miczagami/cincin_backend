@@ -7,7 +7,7 @@ const { io: ioClient } = require("socket.io-client");
 
 const app = require("../../src/app");
 const prisma = require("../../src/config/database");
-const { initSocketServer } = require("../../src/config/socketServer");
+const { initSocketServer, closeSocketServer } = require("../../src/config/socketServer");
 
 const PASSWORD = "TestPass1";
 
@@ -33,12 +33,13 @@ async function startServer(options) {
       return told;
     },
     closeComeBacks: () => cameBack.splice(0).forEach((socket) => socket.close()),
-    close: () => new Promise((resolve) => {
+    // As the API shuts down: the server's deadlines stop with it
+    close: async () => {
       cameBack.splice(0).forEach((socket) => socket.close());
-      io.close();
+      await closeSocketServer();
       httpServer.closeAllConnections();
-      httpServer.close(() => resolve());
-    }),
+      await new Promise((resolve) => httpServer.close(() => resolve()));
+    },
   };
 }
 
@@ -270,7 +271,16 @@ function stripeWithMockedCalls(api) {
   return Stripe;
 }
 
+/** Resolves once `check()` (or the promise it returns) holds, checked every 50 ms, for up to `timeoutMs`. */
+async function waitFor(check, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error("timed out waiting");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 module.exports = {
-  startServer, client, createUser, newGameCode, connectSocket, emitAck, nextEvent, record, faultWrites, faultedWriteStarted,
+  waitFor, startServer, client, createUser, newGameCode, connectSocket, emitAck, nextEvent, record, faultWrites, faultedWriteStarted,
   holdWrites, writeWaitingForRow, clearWriteFault, stripeWithMockedCalls, prisma, PASSWORD,
 };

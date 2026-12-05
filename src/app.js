@@ -6,6 +6,7 @@ const config = require("./config");
 const { readToken } = require("./utils/tokens");
 const { errorHandler, notFoundHandler } = require("./middleware/errorHandler");
 const { clientIp } = require("./utils/clientIp");
+const { withTimeout } = require("./utils/helpers");
 
 const app = express();
 
@@ -151,20 +152,12 @@ app.get("/health", async (req, res) => {
     redis: isRedisConnected() ? "connected" : "disconnected",
     phase: "4", // Phase 4: Profile & Monetisation
   };
-  let timer;
   try {
-    await Promise.race([
-      prisma.$queryRaw`SELECT 1`,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`no reply within ${HEALTH_DB_TIMEOUT_MS}ms`)), HEALTH_DB_TIMEOUT_MS);
-      }),
-    ]);
+    await withTimeout(prisma.$queryRaw`SELECT 1`, HEALTH_DB_TIMEOUT_MS, `no reply within ${HEALTH_DB_TIMEOUT_MS}ms`);
   } catch (err) {
     // One line, so log viewers that split on newlines show the cause on the [health] line
     console.error("[health] database query failed:", err.message.replace(/\s+/g, " ").trim());
     return res.status(503).json({ status: "error", database: "unreachable", reason: "Database query failed", ...body });
-  } finally {
-    clearTimeout(timer);
   }
   res.json({ status: "ok", database: "connected", ...body });
 });

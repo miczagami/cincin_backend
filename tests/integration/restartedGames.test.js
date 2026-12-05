@@ -490,33 +490,33 @@ describe("the API stopping while a deadline runs", () => {
     await emitAck(a.players[0], "game:guess", { gameId: a.gameId, guessText: "blackberry" });
     await emitAck(b.players[0], "game:guess", { gameId: b.gameId, guessText: "blackberry" });
     const bReveal = nextEvent(b.players[0], "game:round-reveal", (d) => d.roundNumber === 1, 15000);
-    // Game A's last guess is counted slowly, and game B's round, its last guess in during the
-    // stop, ends more slowly still
-    await prisma.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION test_slow_games() RETURNS trigger AS $$
-      BEGIN
-        IF NEW.id = '${a.gameId}' AND NEW."roundSubmissions" = 2 THEN PERFORM pg_sleep(1.5); END IF;
-        RETURN NEW;
-      END $$ LANGUAGE plpgsql`);
+    // Game B's round, its last guess in during the stop, ends slowly
     await prisma.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION test_slow_rounds() RETURNS trigger AS $$
       BEGIN
         IF NEW."gameId" = '${b.gameId}' AND NEW."endedAt" IS NOT NULL AND OLD."endedAt" IS NULL THEN PERFORM pg_sleep(2); END IF;
         RETURN NEW;
       END $$ LANGUAGE plpgsql`);
-    await prisma.$executeRawUnsafe("CREATE TRIGGER test_slow_games BEFORE UPDATE ON games FOR EACH ROW EXECUTE FUNCTION test_slow_games()");
     await prisma.$executeRawUnsafe("CREATE TRIGGER test_slow_rounds BEFORE UPDATE ON rounds FOR EACH ROW EXECUTE FUNCTION test_slow_rounds()");
+    // Game A's last guess is being counted when the API is told to stop, and is held until game B's
+    // last guess, sent during the stop, has been taken
+    const release = await holdWrites({ op: "UPDATE", table: "games", where: `NEW.id = '${a.gameId}' AND NEW."roundSubmissions" = 2` });
     let stopped;
     try {
       a.players[1].emit("game:guess", { gameId: a.gameId, guessText: "cedar" }, () => {});
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await faultedWriteStarted();
       stopped = before.stop();
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await waitFor(() => before.output().includes("SIGTERM received"));
       b.players[1].emit("game:guess", { gameId: b.gameId, guessText: "cedar" }, () => {});
+      while (await prisma.guess.count({ where: { round: { gameId: b.gameId, roundNumber: 1 } } }) < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      await release();
       expect(await bReveal).toMatchObject({ roundNumber: 1 });
       expect(await stopped).toBe(0);
     } finally {
-      await prisma.$executeRawUnsafe("DROP TRIGGER IF EXISTS test_slow_games ON games");
+      await release();
+      await clearWriteFault();
       await prisma.$executeRawUnsafe("DROP TRIGGER IF EXISTS test_slow_rounds ON rounds");
-      await prisma.$executeRawUnsafe("DROP FUNCTION IF EXISTS test_slow_games");
       await prisma.$executeRawUnsafe("DROP FUNCTION IF EXISTS test_slow_rounds");
     }
   }, 30000);

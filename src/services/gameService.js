@@ -36,7 +36,8 @@ async function createGame(hostId, {
     include: { tastingNotes: { select: { id: true } } },
   });
   if (!bottle) throw new AppError("Bottle not found", 404);
-  if (visibility === "CLUB") await requireClubToListFor(cellarClubId, hostId);
+  if (visibility === "CLUB" && !cellarClubId) throw new AppError("Choose the club to list the game for", 400);
+  if (cellarClubId) await requireClubToTagFor(cellarClubId, hostId);
 
   // Enforce free-tier defaults (Appendix A — Free vs Pro)
   const user = await prisma.user.findUnique({
@@ -126,16 +127,17 @@ async function createGame(hostId, {
 }
 
 /**
- * A game is listed for a club (visibility CLUB) only by one of its members, and only while the club
- * is open: its members are told the game has opened, so nobody else can send them that.
+ * A game is tagged to a club when it's made only by one of the club's members, and only while the
+ * club is open, as cellarClubService.tagGameToClub tags a finished one: a tagged game waits in the
+ * club's approval queue, and one listed for the club (visibility CLUB) tells its members it has
+ * opened, so nobody else can put games in front of them.
  */
-async function requireClubToListFor(clubId, hostId) {
-  if (!clubId) throw new AppError("Choose the club to list the game for", 400);
+async function requireClubToTagFor(clubId, hostId) {
   const membership = await prisma.cellarMember.findUnique({
     where: { clubId_userId: { clubId, userId: hostId } },
     select: { leftAt: true, club: { select: { archivedAt: true } } },
   });
-  if (!membership || membership.leftAt) throw new AppError("You can only list a game for a club you're in", 403);
+  if (!membership || membership.leftAt) throw new AppError("You can only add a game to a club you're in", 403);
   if (membership.club.archivedAt) throw new AppError("This club has been archived", 400);
 }
 

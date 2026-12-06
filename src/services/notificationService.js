@@ -133,6 +133,7 @@ const CATEGORY_PREF_MAP = {
   club_game_approved: "notifCellarClubActivity",
   club_game_rejected: "notifCellarClubActivity",
   club_member_joined: "notifCellarClubActivity",
+  club_game_open: "notifCellarClubActivity",
   season_ending: "notifSeasonReminders",
   season_ended: "notifSeasonReminders",
   palate_updated: "notifPalateUpdates",
@@ -162,6 +163,7 @@ const NOTIFICATION_KINDS = {
   club_game_approved: KIND.SERVICE,
   club_game_rejected: KIND.SERVICE,
   club_member_joined: KIND.SERVICE,
+  club_game_open: KIND.SERVICE, // a game opened for the player's club to join
   club_removed: KIND.SERVICE,
   season_ending: KIND.SERVICE,
   season_ended: KIND.SERVICE,
@@ -546,7 +548,7 @@ function getNotificationActions(type) {
  * Get Android notification channel ID by type.
  */
 function getAndroidChannel(type) {
-  if (["game_invite"].includes(type)) return "game_invites";
+  if (["game_invite", "club_game_open"].includes(type)) return "game_invites";
   if (["club_approval", "club_game_approved", "club_game_rejected", "club_member_joined"].includes(type))
     return "club_activity";
   if (["season_ending", "season_ended"].includes(type)) return "season_updates";
@@ -572,7 +574,8 @@ function getApnsCategory(type) {
  * Determine if a notification type is time-sensitive (affects APNs priority).
  */
 function isTimeSensitive(type) {
-  return ["game_invite", "payment_failed", "club_approval"].includes(type);
+  // A game opened for the club can be joined only until its lobby closes
+  return ["game_invite", "club_game_open", "payment_failed", "club_approval"].includes(type);
 }
 
 // ═══════════════════════════════════════════

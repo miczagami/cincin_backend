@@ -115,3 +115,22 @@ test("a notification kept in the app, for a player who turned its pushes off, st
 
   expect(storedData()).toEqual({ clubId: "club-1", appPath: "/clubs/club-1" });
 });
+
+test("a push that a game opened for the player's club links to its join screen, with its code", async () => {
+  prisma.user.findUnique.mockResolvedValueOnce({ id: "u1", email: "taster@example.com", notifPush: true, notifEmail: true, notifCellarClubActivity: true });
+  const emailsBefore = mockEmailSend.mock.calls.length;
+
+  // as cellarClubService.announceOpenGame sends it
+  await notificationService.createNotification("u1", {
+    type: "club_game_open",
+    title: "New game in Friday Night Vino",
+    body: "Sam opened a game of Penfolds Bin 389. Join before the lobby closes.",
+    data: { clubId: "club-1", gameId: "game-1", gameCode: "AB12CD" },
+  });
+
+  const message = mockFcmSend.mock.calls.at(-1)[0];
+  expect(message.webpush.fcmOptions.link).toBe(`${APP}/game/join?code=AB12CD`);
+  expect(message.data.type).toBe("club_game_open");
+  // Only a push: an email could arrive after the lobby has closed
+  expect(mockEmailSend.mock.calls.length).toBe(emailsBefore);
+});

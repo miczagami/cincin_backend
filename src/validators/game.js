@@ -1,5 +1,5 @@
 const { body, query, validationResult } = require("express-validator");
-const { GameStatus } = require("@prisma/client");
+const { GameStatus, GameVisibility, DrinkCategory } = require("@prisma/client");
 const { getSetting } = require("../services/settingsService");
 
 // The rounds and guess timer a game may be set up with (frontend#34, J1), as staff last set them
@@ -86,6 +86,24 @@ const createGameRules = [
   body("cellarClubId")
     .optional()
     .isString(),
+  // Who can find the lobby in GET /games/open. Pass-the-phone is played on the host's phone, so
+  // there is no lobby for anyone else to join; a game listed for a club names the club.
+  body("visibility")
+    .optional()
+    .isIn(Object.values(GameVisibility))
+    .withMessage(`Visibility must be one of ${Object.values(GameVisibility).join(", ")}`)
+    .bail()
+    .custom((value, { req }) => {
+      const listed = value !== "PRIVATE";
+      if (listed && (req.body.multiplayerType ?? "PASS_THE_PHONE") === "PASS_THE_PHONE") {
+        throw new Error("Only multi-device and remote games can be listed for others to join");
+      }
+      return true;
+    }),
+  body("cellarClubId")
+    .if(body("visibility").equals("CLUB"))
+    .notEmpty()
+    .withMessage("Choose the club to list the game for"),
   // Phase 2: Guest player names for pass-the-phone
   body("guestPlayerNames")
     .optional()
@@ -179,6 +197,36 @@ const gameHistoryRules = [
     .withMessage(`Status must be one of ${Object.values(GameStatus).join(", ")}`),
 ];
 
+// GET /games/open: the lobbies a player can find, a page at a time. The route reads limit and
+// offset itself: Express 5's req.query is read-only, so a sanitizer here wouldn't reach it.
+const openGamesRules = [
+  query("q")
+    .optional()
+    .isString()
+    .withMessage("Give at most one search text")
+    .trim()
+    .isLength({ max: 100 })
+    .withMessage("Search text must be at most 100 characters"),
+  query("category")
+    .optional({ values: "falsy" })
+    .not().isArray()
+    .withMessage("Give at most one category")
+    .isIn(Object.values(DrinkCategory))
+    .withMessage(`Category must be one of ${Object.values(DrinkCategory).join(", ")}`),
+  query("clubId")
+    .optional({ values: "falsy" })
+    .isString()
+    .withMessage("Give at most one club"),
+  query("limit")
+    .optional()
+    .isInt({ min: 1, max: 50 })
+    .withMessage("Limit must be 1–50"),
+  query("offset")
+    .optional()
+    .isInt({ min: 0 })
+    .withMessage("Offset must be 0 or more"),
+];
+
 module.exports = {
   validate,
   createGameRules,
@@ -187,4 +235,5 @@ module.exports = {
   guestPlayerRules,
   offlineSyncRules,
   gameHistoryRules,
+  openGamesRules,
 };

@@ -11,6 +11,7 @@ function notificationAppPath(data) {
 
   switch (data.type) {
     case "game_invite":
+    case "club_game_open": // a game opened for the player's club: its join screen, with its code
       return appPaths.gameJoin(data);
     case "club_game_submitted": // the admin approves or rejects it on the club screen
     case "club_game_approved":

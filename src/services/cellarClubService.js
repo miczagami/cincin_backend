@@ -495,10 +495,18 @@ async function tagGameToClub(gameId, userId, clubId) {
     throw Object.assign(new Error("Not a member of this club"), { statusCode: 403 });
   }
 
-  const game = await prisma.game.findUnique({ where: { id: gameId } });
+  const game = await prisma.game.findUnique({
+    where: { id: gameId },
+    include: { _count: { select: { players: true, guestPlayers: true } } },
+  });
   if (!game) throw Object.assign(new Error("Game not found"), { statusCode: 404 });
   if (game.status !== "COMPLETED") {
     throw Object.assign(new Error("Only completed games can be tagged"), { statusCode: 400 });
+  }
+  // A player alone (a solo game, gameService.startGame) can't practise up a season leaderboard.
+  // Guests count: a club's games are often pass-the-phone ones with guests.
+  if (game._count.players + game._count.guestPlayers < 2) {
+    throw Object.assign(new Error("Solo games can't be tagged to a club"), { statusCode: 400 });
   }
   if (game.cellarClubId) {
     throw Object.assign(new Error("Game already tagged to a club"), { statusCode: 409 });

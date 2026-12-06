@@ -30,6 +30,11 @@ async function createGame(hostId, {
   cellarClubId = null,
   guestPlayerNames = [], // Phase 2: names for non-account players in pass-the-phone
 }, { offline = null } = {}) {
+  // A pass-the-phone game with no guests is a solo game (startGame), which a club doesn't count
+  if (cellarClubId && multiplayerType === "PASS_THE_PHONE" && guestPlayerNames.length === 0) {
+    throw soloClubGameError();
+  }
+
   const bottle = await prisma.bottle.findUnique({
     where: { id: bottleId },
     include: { tastingNotes: { select: { id: true } } },
@@ -221,7 +226,10 @@ async function startGame(gameId, hostId) {
   if (game.status !== "LOBBY") throw notInLobby(game.status);
 
   const totalPlayers = game.players.length + game.guestPlayers.length;
-  if (totalPlayers < 2) throw new AppError("Need at least 2 players to start", 400);
+  const solo = isSolo(game);
+  if (totalPlayers < 2 && !solo) throw new AppError("Need at least 2 players to start", 400);
+  // A game becomes solo in its lobby once its guests are removed, after it was tagged to a club
+  if (solo && game.cellarClubId) throw soloClubGameError();
 
   // Determine first player for pass-the-phone
   const firstPlayerOrder = 0; // host goes first
@@ -243,6 +251,11 @@ async function startGame(gameId, hostId) {
         // Phase 2: track whose turn it is in pass-the-phone
         currentTurnPlayerId: firstPlayer?.id || null,
         currentTurnOrder: firstPlayerOrder,
+        // A solo game plays COMPETITIVE, whatever mode it was created with (a free player's is
+        // PARALLEL): there a note stays on the table once found, so a player alone could score it
+        // every round. Set as it starts, so every guess, an offline game's replayed ones included,
+        // is scored by these rules.
+        ...(solo && { mode: "COMPETITIVE" }),
       },
     });
     if (!count) {
@@ -269,6 +282,19 @@ async function startGame(gameId, hostId) {
   });
 
   return updated;
+}
+
+/**
+ * Whether `game` (with its players and guestPlayers) is a solo game: a pass-the-phone game its host
+ * plays alone, as training. Multi-device and remote games need at least 2 players.
+ */
+function isSolo(game) {
+  return game.multiplayerType === "PASS_THE_PHONE" && game.players.length + game.guestPlayers.length === 1;
+}
+
+/** Why a solo game can't be tagged to a Cellar Club: members could practise up its leaderboard. */
+function soloClubGameError() {
+  return new AppError("Solo games can't be tagged to a club", 400);
 }
 
 /**

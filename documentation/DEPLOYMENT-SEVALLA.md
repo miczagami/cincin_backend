@@ -53,13 +53,37 @@ Not quiet hours either: with the two earlier deploys, the API restarted four tim
 - **Undoing the migration** needs `ALTER TABLE "flavour_nodes" DROP COLUMN "colour", DROP COLUMN "sortOrder", DROP COLUMN "updatedAt";` and a delete of its `_prisma_migrations` row, not a restore. Deploy `ac979ec` first: the code of `aa6ef44` reads those columns.
 - **Not a quiet hour** (step 9.1): the API's fifth restart of the day, at 18:13 Sydney on a Monday.
 
+**Done on 7 December, 11:13 UTC (22:13 Sydney):** a deploy of `main` at `f1ff882` (miczagami/cincin_backend#87) shipped Priorities 10 and 11:
+- one flavour tree per drink (Wine, Beer, Spirits and the new Sake);
+- a game's taste level (`tasteMode`);
+- notes, guesses and palate stats stored against the trees' nodes;
+- aliases and plurals that score as their node;
+- `nodeAccuracy` on the palate profile.
+
+It also carried #85, the record of the 07:13 UTC deploy. Step 9.2's backup came first: `before-87-deploy-flavourtrees` (11:12:06 UTC, 34 kB, kept to 21 December), after checking **Deployments** for another one under way. The deploy ran from 11:12:27 to 11:13:42 UTC. The **Migrate database** job applied five migrations in about 15 s (25 migrations in all):
+
+| Migration | What it does |
+|---|---|
+| `20261208090000_flavour_trees_schema` | Adds `SAKE`, the `FlavourLevel` and `TasteMode` enums, `level` and `minMode` on `flavour_nodes`, and `games.tasteMode`. Deletes the old unlevelled nodes, of which production had none. |
+| `20261208090100_flavour_trees` | Upserts the trees. |
+| `20261209090000_flavour_node_links` | Adds `flavour_nodes.aliases`, plus `flavourNodeId` on `tasting_notes`, `guesses` and `guest_guesses`, and `palate_categories.nodeId`. |
+| `20261209090100_flavour_tree_aliases` | Upserts the 379 nodes with 242 aliases. |
+| `20261209090200_flavour_node_backfill` | Links existing notes, guesses and drink palate rows by name. |
+
+The web process started (`Environment: production`, `Stripe: configured`, `Cron: enabled`) and the old instance stopped 6 s later. No errors in the runtime log since, other than npm's update notice.
+- **The API went first, then the app.** Its merge (miczagami/cincin_frontend#101, `2b259d6`) auto-deployed from 11:15:03 to 11:15:35 UTC. Until then, the app sent no taste level, so the API played every game at Casual.
+- **The trees come from the migrations, not the seed**, so the 07:13 UTC entry's note on the seed no longer applies. Each cluster's colour and order are set in `prisma/taxonomy/trees.js`. To change a tree, edit that file and generate a new migration with `prisma/taxonomy/build.js`; don't edit nodes in the database.
+- **Not checked live:** how many of production's notes and guesses the backfill linked. That needs the database's external connection opened: count `tasting_notes` with a `flavourNodeId`, as `PRIORITY11-CHANGELOG.md` (cincin_frontend) sets out. No user count was noted with the backup, for the same reason.
+- **Undoing it needs a restore, not a column drop.** The first migration deleted the old nodes and the backfill wrote to existing rows. Roll back to deployment `161b220a` (`aa6ef44`), then restore `before-87-deploy-flavourtrees` the way "Rolling back" sets out. Everything written since 11:12 UTC would be lost.
+- **Not a quiet hour** (step 9.1): the API's sixth restart of the day, at 22:13 Sydney on a Monday.
+
 ### Services
 
 | Service | Sevalla name | State |
 |---|---|---|
 | Marketing site | `cincin_www` (`cincinwww-mp12w.kinsta.page`) | **Live** on `playcincin.com`. No build, publish directory `public`, Error file empty, auto-deploy on. `www` redirects to the apex (301s in its access log, including a real visitor on 4 December). The domain is a wildcard (`playcincin.com` and `*.playcincin.com`), so any subdomain without its own Sevalla domain lands here. Its sign-up and log-in links work again since `app` went Active (the last 404 for `/auth/…` here was 13:02 UTC on 4 December). |
 | App | `cincin_frontend` (`cincinfrontend-fg3fi.kinsta.page`) | **Live** on `app.playcincin.com` (Active, SSL). Node 22, `npm run build`, `dist`, Error file empty, auto-deploy on. Build variables: `VITE_API_URL` and `VITE_WS_URL` only. Missing: `VITE_FIREBASE_*` (push) and `VITE_SENTRY_DSN`, `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, `SENTRY_PROJECT` (error monitoring). Each needs a rebuild to take effect. |
-| API | `cincin_backend` (`cincinbackend-kxv3o.sevalla.app`) | **Live** on `api.playcincin.com` (Active, SSL). Latest deploy 7 December 07:13 UTC, commit `aa6ef44` (latest `main`): start-up log `Environment: production`, `Stripe: configured`, `Cron: enabled`; the job applied `20261207090000_flavour_wheel` (20 migrations). Sydney, Dockerfile build, auto-deploy off, web process s1 × 1, readiness `/health` (3 s), liveness `/health/live` (5 s), **Migrate database** job before each deploy. Variables set (all runtime only, except `SENDGRID_API_KEY`, also set for builds until the next deploy picks up runtime only): `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGIN` (`https://app.playcincin.com,https://admin.playcincin.com`), `APP_URL`, `CLIENT_IP_HEADER`, `SENTRY_ENVIRONMENT`, `CRON_ENABLED` (set, but not to `false`: see "Scheduled jobs" below), `AGE_VERIFY_PROVIDER=onfido`, `STRIPE_SECRET_KEY`, `STRIPE_MONTHLY_PRICE_ID`, `STRIPE_ANNUAL_PRICE_ID`, `STRIPE_WEBHOOK_SECRET`, `ANTHROPIC_API_KEY`, `SENDGRID_API_KEY`. Missing: Onfido keys, Firebase, Sentry DSN. |
+| API | `cincin_backend` (`cincinbackend-kxv3o.sevalla.app`) | **Live** on `api.playcincin.com` (Active, SSL). Latest deploy 7 December 11:13 UTC, commit `f1ff882` (latest `main`): start-up log `Environment: production`, `Stripe: configured`, `Cron: enabled`; the job applied the five flavour-tree migrations, `20261208090000_flavour_trees_schema` to `20261209090200_flavour_node_backfill` (25 migrations). Sydney, Dockerfile build, auto-deploy off, web process s1 × 1, readiness `/health` (3 s), liveness `/health/live` (5 s), **Migrate database** job before each deploy. Variables set (all runtime only, except `SENDGRID_API_KEY`, also set for builds until the next deploy picks up runtime only): `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGIN` (`https://app.playcincin.com,https://admin.playcincin.com`), `APP_URL`, `CLIENT_IP_HEADER`, `SENTRY_ENVIRONMENT`, `CRON_ENABLED` (set, but not to `false`: see "Scheduled jobs" below), `AGE_VERIFY_PROVIDER=onfido`, `STRIPE_SECRET_KEY`, `STRIPE_MONTHLY_PRICE_ID`, `STRIPE_ANNUAL_PRICE_ID`, `STRIPE_WEBHOOK_SECRET`, `ANTHROPIC_API_KEY`, `SENDGRID_API_KEY`. Missing: Onfido keys, Firebase, Sentry DSN. |
 | Admin dashboard | `cincin_admin` (`cincinadmin-8mpuo.kinsta.page`) | **Live** on `admin.playcincin.com` (Active, SSL), and working: on 4 December a staff login loaded the overview, users, clubs and audit log. Built from this repo's `admin/` (`npm ci`, `npm run build`, `dist`, Node 22), auto-deploy on for changes under `admin/**`. Build variable `VITE_API_URL`. See [ADMIN-DASHBOARD.md](ADMIN-DASHBOARD.md). |
 | Database | `cincin-db` (`cincin-db-u8vuo`) | **In use.** PostgreSQL 17 in Sydney, db1 (0.25 CPU, 250 MB RAM, 1 GB storage), database and user `cincin`. Backup target **Daily dump (Sevalla bucket)** in `cincin-db-backups` (Oceania): automatic dumps kept 7 days, manual ones 14. First dump 4 December 05:20 UTC. Resize when storage or memory runs short. No Redis: the API only reports Redis on `/health`. |
 

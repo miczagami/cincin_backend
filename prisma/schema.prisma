@@ -263,15 +263,19 @@ model TastingNote {
   genericNote String?    // the generic category e.g. "cherry"
   sourceTier  SourceTier @default(AI_SYNTHESISED)
   sourceRef   String?    // reference URL or citation
+  // Priority 11: the node of the bottle's drink's tree the note sits at (null: none fits)
+  flavourNodeId String?
   createdAt   DateTime   @default(now())
 
   bottle       Bottle       @relation(fields: [bottleId], references: [id], onDelete: Cascade)
+  flavourNode  FlavourNode? @relation(fields: [flavourNodeId], references: [id], onDelete: SetNull)
   guesses      Guess[]
   guestGuesses GuestGuess[]
 
   @@unique([bottleId, note])
   @@index([bottleId])
   @@index([sourceTier])
+  @@index([flavourNodeId])
   @@map("tasting_notes")
 }
 
@@ -366,9 +370,15 @@ model FlavourNode {
   colour       String?         // a cluster's fill on the wheel (#RRGGBB); descriptors take a tint of it
   sortOrder    Int             @default(0) // order among siblings on the wheel, then by name
   updatedAt    DateTime        @default(now()) @updatedAt // the wheel's ETag changes with it
+  // Priority 11: other words for the node (lowercased), which typed guesses and notes may use
+  aliases      String[]        @default([])
 
   parent       FlavourNode?    @relation("FlavourTree", fields: [parentId], references: [id])
   children     FlavourNode[]   @relation("FlavourTree")
+  tastingNotes TastingNote[]
+  guesses      Guess[]
+  guestGuesses GuestGuess[]
+  palateCategories PalateCategory[]
 
   @@unique([name, parentId])
   @@index([parentId])
@@ -550,15 +560,19 @@ model Guess {
   isCorrect     Boolean       @default(false)
   pointsAwarded Int           @default(0)
   aiEvaluation  Json?         // stores AI reasoning for free-text evaluation
+  // Priority 11: the node of the bottle's drink's tree the guess named or was picked as (null: none)
+  flavourNodeId String?
   createdAt     DateTime      @default(now())
 
   round       Round       @relation(fields: [roundId], references: [id], onDelete: Cascade)
   gamePlayer  GamePlayer  @relation(fields: [gamePlayerId], references: [id], onDelete: Cascade)
   tastingNote TastingNote? @relation(fields: [tastingNoteId], references: [id])
+  flavourNode FlavourNode? @relation(fields: [flavourNodeId], references: [id], onDelete: SetNull)
 
   @@index([roundId])
   @@index([gamePlayerId])
   @@index([tastingNoteId])
+  @@index([flavourNodeId])
   @@map("guesses")
 }
 
@@ -573,14 +587,17 @@ model GuestGuess {
   isCorrect     Boolean       @default(false)
   pointsAwarded Int           @default(0)
   aiEvaluation  Json?
+  flavourNodeId String?       // Priority 11: as on Guess
   createdAt     DateTime      @default(now())
 
   round       Round        @relation(fields: [roundId], references: [id], onDelete: Cascade)
   guestPlayer GuestPlayer  @relation(fields: [guestPlayerId], references: [id], onDelete: Cascade)
   tastingNote TastingNote? @relation(fields: [tastingNoteId], references: [id])
+  flavourNode FlavourNode? @relation(fields: [flavourNodeId], references: [id], onDelete: SetNull)
 
   @@index([roundId])
   @@index([guestPlayerId])
+  @@index([flavourNodeId])
   @@map("guest_guesses")
 }
 
@@ -777,9 +794,12 @@ model PalateCategory {
   correctGuesses Int    @default(0)
   accuracy       Float  @default(0)
   gamesAppearedIn Int   @default(0) // Phase 4: confidence indicator
+  // Priority 11: on a drink's row, the node of that drink's tree the category is (the profile wheel's)
+  nodeId         String?
   lastUpdated    DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  node FlavourNode? @relation(fields: [nodeId], references: [id], onDelete: SetNull)
 
   @@unique([userId, category, drinkType])
   @@index([userId])

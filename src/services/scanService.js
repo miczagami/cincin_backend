@@ -283,9 +283,10 @@ async function sourceTastingNotes(bottleId) {
   // route and each AI call is paid for, so a bottle gets one attempt per day at most,
   // claimed atomically before the call (failed, empty and parallel attempts included).
   if (existingNotes.length < 3 && aiCount === 0 && await claimSynthesisAttempt(bottleId)) {
-    const synthesised = await synthesiseNotes(bottle);
+    const index = await flavourIndex(bottle.category);
+    const synthesised = await synthesiseNotes(bottle, flavourNames(index));
     if (synthesised.length > 0) {
-      await upsertNotes(bottleId, synthesised, "AI_SYNTHESISED");
+      await upsertNotes(bottleId, synthesised, "AI_SYNTHESISED", { index });
     }
   }
 
@@ -316,9 +317,9 @@ async function sourceTastingNotes(bottleId) {
  * category, subcategory, region, and producer to generate typical
  * tasting notes. These are tagged as AI_SYNTHESISED.
  */
-async function synthesiseNotes(bottle) {
+async function synthesiseNotes(bottle, flavourWords = []) {
   try {
-    const prompt = buildSynthesisPrompt(bottle);
+    const prompt = buildSynthesisPrompt(bottle, flavourWords);
     const response = await callLLM(prompt);
     return parseSynthesisResponse(response, bottle);
   } catch (err) {
@@ -328,9 +329,31 @@ async function synthesiseNotes(bottle) {
 }
 
 /**
- * Build the LLM prompt for tasting note synthesis (Section 2.3).
+ * The bottle's drink's flavour tree, indexed (taxonomyService.taxonomyIndex), to put notes on it; null
+ * for a drink with none, or when it can't be read (the notes are written without nodes).
  */
-function buildSynthesisPrompt(bottle) {
+async function flavourIndex(drink) {
+  if (!taxonomyService.WHEEL_DRINKS.includes(drink)) return null;
+  try {
+    return await taxonomyService.taxonomyIndex(drink);
+  } catch (err) {
+    console.error("[notes] flavour tree not read:", err.message);
+    return null;
+  }
+}
+
+/** The names of a tree's clusters and descriptors (an index's), lowercased, for the AI to pick from. */
+function flavourNames(index) {
+  if (!index) return [];
+  return [...index.byId.values()].map(({ node }) => node.name.toLowerCase());
+}
+
+/**
+ * Build the LLM prompt for tasting note synthesis (Section 2.3). With `flavourWords` (the drink's
+ * flavour tree's names), each note's generic name is asked for from them, so the note lands on the
+ * tree (Priority 11).
+ */
+function buildSynthesisPrompt(bottle, flavourWords = []) {
   const categoryDesc = {
     WINE: `${bottle.subcategory || "wine"} from ${bottle.region || "unknown region"}`,
     BEER: `${bottle.subcategory || "beer"} style`,
@@ -342,7 +365,8 @@ function buildSynthesisPrompt(bottle) {
   return {
     system: `You are a professional sommelier and tasting expert. Generate tasting notes for beverages.
 Always respond with ONLY a JSON array of objects with "note" (the specific tasting note) and "generic" (the parent category, or null if the note is already a top-level category).
-Generate 5-8 notes that are characteristic of this style. Be specific where possible (e.g. "Morello cherry" not just "cherry").
+Generate 5-8 notes that are characteristic of this style. Be specific where possible (e.g. "Morello cherry" not just "cherry").${flavourWords.length > 0 ? `
+For "generic", use the one of these flavour names the note is or belongs to, where one fits: ${flavourWords.join(", ")}.` : ""}
 Do not include any other text, markdown, or explanation.`,
     user: `Generate tasting notes for: ${bottle.name}${bottle.vintage ? ` (${bottle.vintage})` : ""}
 Producer: ${bottle.producer || "Unknown"}
@@ -379,10 +403,18 @@ function parseSynthesisResponse(response, bottle) {
 /**
  * Upsert notes into the database with deduplication (Section 2.3).
  * If a note already exists at a higher tier, it is NOT overwritten.
+ * Each note written is put on the bottle's drink's flavour tree (flavourNodeId, Priority 11): the node
+ * its name names, else the one its generic name names. `index` is the tree (flavourIndex's); without
+ * it, the bottle's is read.
  */
-async function upsertNotes(bottleId, notes, sourceTier) {
+async function upsertNotes(bottleId, notes, sourceTier, { index } = {}) {
   const tierPriority = { PRODUCER: 0, CRITIC: 1, AI_SYNTHESISED: 2 };
   let added = 0;
+  if (index === undefined) {
+    const bottle = await prisma.bottle.findUnique({ where: { id: bottleId }, select: { category: true } });
+    index = await flavourIndex(bottle?.category);
+  }
+  const nodeOf = (note) => (index ? taxonomyService.nodeForNote(note, index) : null);
 
   for (const n of notes) {
     const existing = await prisma.tastingNote.findUnique({
@@ -392,9 +424,14 @@ async function upsertNotes(bottleId, notes, sourceTier) {
     if (existing) {
       // Only overwrite if new tier is higher priority
       if (tierPriority[sourceTier] < tierPriority[existing.sourceTier]) {
+        const genericNote = n.genericNote || existing.genericNote;
         await prisma.tastingNote.update({
           where: { id: existing.id },
-          data: { sourceTier, genericNote: n.genericNote || existing.genericNote },
+          data: {
+            sourceTier,
+            genericNote,
+            flavourNodeId: nodeOf({ note: existing.note, genericNote }) || existing.flavourNodeId || null,
+          },
         });
         added++;
       }
@@ -406,6 +443,7 @@ async function upsertNotes(bottleId, notes, sourceTier) {
           note: n.note,
           genericNote: n.genericNote,
           sourceTier,
+          flavourNodeId: nodeOf(n),
         },
       });
       added++;

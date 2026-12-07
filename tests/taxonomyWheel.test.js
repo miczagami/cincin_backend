@@ -25,7 +25,7 @@ const TREE = [
   { id: "c-citrus", name: "Citrus", parentId: "o-fruit", level: "CLUSTER", sortOrder: 1, colour: null },
   { id: "lemon", name: "lemon", parentId: "c-citrus", level: "DESCRIPTOR", sortOrder: 0, colour: null },
   { id: "grapefruit", name: "grapefruit", parentId: "c-citrus", level: "DESCRIPTOR", sortOrder: 1, colour: null },
-  { id: "c-red", name: "Red fruit", parentId: "o-fruit", level: "CLUSTER", sortOrder: 0, colour: "#123abc" },
+  { id: "c-red", name: "Red fruit", parentId: "o-fruit", level: "CLUSTER", sortOrder: 0, colour: "#123abc", aliases: ["red berries"] },
   { id: "cherry", name: "cherry", parentId: "c-red", level: "DESCRIPTOR", sortOrder: 0, colour: null },
   { id: "c-odd", name: "Odd fruit", parentId: "o-fruit", level: "CLUSTER", sortOrder: 2, colour: null },
   { id: "kiwano", name: "kiwano", parentId: "c-odd", level: "DESCRIPTOR", sortOrder: 0, colour: null },
@@ -118,7 +118,8 @@ describe("GET /api/taxonomy/wheel", () => {
     const tree = await res.json();
     expect([...keysIn(tree)].sort()).toEqual(["children", "colour", "id", "level", "name"]);
     const text = JSON.stringify(tree);
-    for (const word of ["note", "sourceTier", "bottle", "genericNote", "tastingNote", "approved", "drinkTypes"]) {
+    // Nor a node's aliases (Priority 11): they are for matching words, not for the wheel
+    for (const word of ["note", "sourceTier", "bottle", "genericNote", "tastingNote", "approved", "drinkTypes", "aliases"]) {
       expect(text).not.toMatch(new RegExp(`"${word}"\\s*:`, "i"));
     }
     // It never asks the database for any
@@ -199,7 +200,8 @@ describe("GET /api/scan/taxonomy/search (autocomplete)", () => {
     const res = await search("?q=red&drinkType=wine&mode=casual");
     expect(res.status).toBe(200);
     expect(prisma.flavourNode.findMany.mock.calls[0][0].where).toEqual({
-      name: { contains: "red", mode: "insensitive" },
+      // A name holding the words, or an alias that is them (Priority 11)
+      OR: [{ name: { contains: "red", mode: "insensitive" } }, { aliases: { has: "red" } }],
       approved: true,
       level: { in: ["CLUSTER", "DESCRIPTOR"] },
       drinkTypes: { has: "WINE" },

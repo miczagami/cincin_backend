@@ -29,17 +29,31 @@ const idOf = (drink, level, name) => `${drink.toLowerCase()}-${LEVEL_LETTER[leve
 
 const rank = (mode) => MODES.indexOf(mode);
 
-/** "a, b | c | d" → [{ name: "a", minMode: CASUAL }, ...], each tier at the next level up. */
+/** A name or alias as it is matched: lowercased, single-spaced. */
+const aliasKey = (text) => String(text).normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+
+/**
+ * "a, b (b2 / b3) | c | d" → [{ name: "a", minMode: CASUAL, aliases: [] }, { name: "b", ...,
+ * aliases: ["b2", "b3"] }, ...], each tier at the next level up.
+ */
 function parseDescriptors(text) {
   return String(text).split("|").flatMap((tier, i) => tier.split(",")
-    .map((name) => name.trim())
+    .map((item) => item.trim())
     .filter(Boolean)
-    .map((name) => ({ name, minMode: MODES[i] })));
+    .map((item) => {
+      const [, name, aliases] = item.match(/^([^()]+?)\s*(?:\(([^()]*)\))?$/) || [null, item, null];
+      return {
+        name: name.trim(),
+        minMode: MODES[i],
+        aliases: aliases ? aliases.split("/").map(aliasKey).filter(Boolean) : [],
+      };
+    }));
 }
 
 /**
  * Every node of every tree, as rows of flavour_nodes: { id, name, parentId, level, minMode,
- * isGeneric, drinkTypes, colour, sortOrder, approved }. Origins first, then clusters, then descriptors.
+ * isGeneric, drinkTypes, colour, sortOrder, approved, aliases }. Origins first, then clusters, then
+ * descriptors.
  */
 function buildNodes(trees = TREES) {
   const origins = [];
@@ -66,6 +80,7 @@ function buildNodes(trees = TREES) {
             colour: null,
             sortOrder,
             approved: item.approved !== false,
+            aliases: (item.aliases || []).map(aliasKey),
           });
         });
         return {
@@ -79,6 +94,7 @@ function buildNodes(trees = TREES) {
           colour: clusterColour({ id, name: cluster.name, colour: cluster.colour || null }, { inFaultGroup, index: clusterIndex }),
           sortOrder: clusterIndex,
           approved: cluster.approved !== false,
+          aliases: (cluster.aliases || []).map(aliasKey),
         };
       });
       const lowest = clusterRows.reduce((low, c) => (rank(c.minMode) < rank(low) ? c.minMode : low), MODES[MODES.length - 1]);
@@ -93,6 +109,7 @@ function buildNodes(trees = TREES) {
         colour: null,
         sortOrder: originIndex,
         approved: origin.approved !== false,
+        aliases: [], // an origin group is never a guess
       });
       clusters.push(...clusterRows);
     });
@@ -104,19 +121,31 @@ function buildNodes(trees = TREES) {
 function problemsWith(nodes) {
   const problems = [];
   const byId = new Map();
+  // Names are unique within a drink at every level; an alias is unique among the drink's names and
+  // aliases, but may be an origin group's name ("malt"), as origin groups are never guessed
   const namesByDrink = new Map();
+  const wordsOf = (drink) => {
+    if (!namesByDrink.has(drink)) namesByDrink.set(drink, { names: new Map(), words: new Map() });
+    return namesByDrink.get(drink);
+  };
   for (const node of nodes) {
     if (byId.has(node.id)) problems.push(`Two nodes have the id "${node.id}"`);
     byId.set(node.id, node);
     if (!node.id || node.id.length > MAX_ID_LENGTH) problems.push(`"${node.name}" has an id longer than ${MAX_ID_LENGTH}`);
     if (!MODES.includes(node.minMode)) problems.push(`"${node.name}" has no taste level`);
     if (node.colour !== null && !HEX.test(node.colour)) problems.push(`"${node.name}" has the colour "${node.colour}", not #RRGGBB`);
-    const drink = node.drinkTypes[0];
-    const names = namesByDrink.get(drink) || new Map();
-    const key = node.name.trim().toLowerCase();
-    if (names.has(key)) problems.push(`${drink} has "${node.name}" twice`);
+    const { names } = wordsOf(node.drinkTypes[0]);
+    const key = aliasKey(node.name);
+    if (names.has(key)) problems.push(`${node.drinkTypes[0]} has "${node.name}" twice`);
     names.set(key, node);
-    namesByDrink.set(drink, names);
+  }
+  for (const node of nodes) {
+    const { names, words } = wordsOf(node.drinkTypes[0]);
+    for (const alias of node.aliases || []) {
+      const named = names.get(alias);
+      if ((named && named.level !== "ORIGIN") || words.has(alias)) problems.push(`${node.drinkTypes[0]} has "${alias}" twice`);
+      words.set(alias, node);
+    }
   }
   for (const node of nodes) {
     if (node.level === "ORIGIN") continue;
@@ -139,14 +168,15 @@ const sqlText = (value) => (value === null ? "NULL" : `'${String(value).replace(
 
 function sqlRow(node) {
   const drinks = `ARRAY[${node.drinkTypes.map(sqlText).join(", ")}]::"DrinkCategory"[]`;
+  const aliases = node.aliases?.length ? `ARRAY[${node.aliases.map(sqlText).join(", ")}]::TEXT[]` : "'{}'::TEXT[]";
   return `  (${[
     sqlText(node.id), sqlText(node.name), sqlText(node.parentId), `'${node.level}'`, `'${node.minMode}'`,
-    node.isGeneric, drinks, false, node.approved, sqlText(node.colour), node.sortOrder, "CURRENT_TIMESTAMP",
+    node.isGeneric, drinks, false, node.approved, sqlText(node.colour), node.sortOrder, "CURRENT_TIMESTAMP", aliases,
   ].join(", ")})`;
 }
 
-const COLUMNS = ["id", "name", "parentId", "level", "minMode", "isGeneric", "drinkTypes", "aiExtended", "approved", "colour", "sortOrder", "updatedAt"];
-const UPDATED = ["name", "parentId", "level", "minMode", "isGeneric", "drinkTypes", "approved", "colour", "sortOrder", "updatedAt"];
+const COLUMNS = ["id", "name", "parentId", "level", "minMode", "isGeneric", "drinkTypes", "aiExtended", "approved", "colour", "sortOrder", "updatedAt", "aliases"];
+const UPDATED = ["name", "parentId", "level", "minMode", "isGeneric", "drinkTypes", "approved", "colour", "sortOrder", "updatedAt", "aliases"];
 
 /** The migration that upserts `nodes`, one statement for each level. */
 function migrationSql(nodes = buildNodes()) {
@@ -167,7 +197,7 @@ function migrationSql(nodes = buildNodes()) {
 
   return [
     MARKER,
-    "-- Priority 10: CinCin's flavour trees, one for each drink, upserted by id.",
+    "-- CinCin's flavour trees (Priority 10), one for each drink, with their aliases (Priority 11), upserted by id.",
     ...counts,
     "",
     statement("ORIGIN"),
@@ -203,4 +233,4 @@ if (require.main === module) {
   console.log(`Wrote ${path.relative(process.cwd(), path.join(dir, "migration.sql"))}`);
 }
 
-module.exports = { MARKER, idOf, parseDescriptors, buildNodes, problemsWith, migrationSql, newestTaxonomyMigration };
+module.exports = { MARKER, aliasKey, idOf, parseDescriptors, buildNodes, problemsWith, migrationSql, newestTaxonomyMigration };

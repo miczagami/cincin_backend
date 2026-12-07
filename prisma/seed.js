@@ -250,6 +250,25 @@ async function main() {
   // migrations, so every database, production's included, has the same ones.
   console.log(`  ✅ Flavour taxonomy: ${await prisma.flavourNode.count()} nodes, from the migrations`);
 
+  // Each seeded note on its drink's tree (Priority 11), as notes the app writes are
+  const { buildWheelTree, indexTree, nodeForNote } = require("../src/services/taxonomyService");
+  let linked = 0;
+  for (const drink of ["WINE", "BEER", "SPIRITS", "SAKE"]) {
+    const nodes = await prisma.flavourNode.findMany({
+      where: { approved: true, drinkTypes: { has: drink } },
+      select: { id: true, name: true, parentId: true, level: true, sortOrder: true, colour: true, aliases: true },
+    });
+    const index = indexTree(buildWheelTree(nodes, drink), new Map(nodes.map((n) => [n.id, n.aliases])));
+    const unlinked = await prisma.tastingNote.findMany({ where: { flavourNodeId: null, bottle: { category: drink } } });
+    for (const note of unlinked) {
+      const flavourNodeId = nodeForNote(note, index);
+      if (!flavourNodeId) continue;
+      await prisma.tastingNote.update({ where: { id: note.id }, data: { flavourNodeId } });
+      linked++;
+    }
+  }
+  console.log(`  ✅ ${linked} tasting notes put on their drink's flavour tree`);
+
   // ─── Phase 3: Cellar Club test data ───
   // Create a test club with a season
   const existingClub = await prisma.cellarClub.findFirst({ where: { adminId: host.id } });

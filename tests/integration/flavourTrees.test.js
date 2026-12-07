@@ -88,3 +88,56 @@ describe("a typed guess that names a flavour group of the bottle's drink", () =>
     expect(stored.tastingNote.note).toBe("Rainier cherry");
   });
 });
+
+describe("what points at the trees (Priority 11)", () => {
+  /** A started game of the seeded wine, played by the host alone. */
+  async function startedGame() {
+    const gameId = (await api.post("/games", { bottleId: BOTTLE_ID }, { token: host.token })).body.id;
+    expect((await api.post(`/games/${gameId}/start`, undefined, { token: host.token })).status).toBe(200);
+    return gameId;
+  }
+  const storedGuess = (gameId) => prisma.guess.findFirst({ where: { round: { gameId } } });
+
+  test("the seeded notes are on their drink's tree", async () => {
+    const note = await prisma.tastingNote.findFirst({ where: { bottleId: BOTTLE_ID, note: "Rainier cherry" } });
+    expect(note.flavourNodeId).toBe("wine-d-cherry");
+  });
+
+  test("a typed guess is stored with the node it names", async () => {
+    const gameId = await startedGame();
+    await api.post(`/games/${gameId}/guess`, { guessText: "Red fruit" }, { token: host.token });
+    expect((await storedGuess(gameId)).flavourNodeId).toBe("wine-c-red-fruit");
+  });
+
+  test("an alias scores as its node: \"red berries\" is Red fruit", async () => {
+    const gameId = await startedGame();
+    const guess = await api.post(`/games/${gameId}/guess`, { guessText: "red berries" }, { token: host.token });
+    expect(guess.body).toMatchObject({ isCorrect: true, isSpecific: false });
+    expect(await storedGuess(gameId)).toMatchObject({ matchedVia: "GENERIC_MATCH", flavourNodeId: "wine-c-red-fruit" });
+  });
+
+  test("a wrong guess is stored with the node its words name, plural or not", async () => {
+    const gameId = await startedGame();
+    const guess = await api.post(`/games/${gameId}/guess`, { guessText: "lemons" }, { token: host.token });
+    expect(guess.body.isCorrect).toBe(false);
+    expect((await storedGuess(gameId)).flavourNodeId).toBe("wine-d-lemon");
+  });
+
+  test("palate stats are kept by node, on the drink's rows", async () => {
+    const player = await createUser({ tier: "FREE" });
+    const token = await api.login(player.email);
+    const gameId = (await api.post("/games", { bottleId: BOTTLE_ID }, { token })).body.id;
+    await api.post(`/games/${gameId}/start`, undefined, { token });
+    await api.post(`/games/${gameId}/guess`, { guessText: "cherries" }, { token });
+    expect((await api.post(`/games/${gameId}/end`, undefined, { token })).status).toBe(200);
+
+    const rows = await prisma.palateCategory.findMany({ where: { userId: player.id } });
+    expect(rows.find((r) => r.drinkType === "WINE")).toMatchObject({ category: "cherry", nodeId: "wine-d-cherry", correctGuesses: 1 });
+    expect(rows.find((r) => r.drinkType === null)).toMatchObject({ category: "cherry", nodeId: null });
+  });
+
+  test("autocomplete finds a node by its alias", async () => {
+    const res = await api.get(`/scan/taxonomy/search?q=${encodeURIComponent("passion fruit")}&drinkType=WINE`, { token: host.token });
+    expect(res.body.map((n) => n.id)).toContain("wine-d-passionfruit");
+  });
+});

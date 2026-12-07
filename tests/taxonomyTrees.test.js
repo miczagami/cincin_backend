@@ -98,10 +98,34 @@ describe("the migration", () => {
 describe("checking the trees", () => {
   test("descriptors are written casual | enthusiast | expert", () => {
     expect(parseDescriptors("a, b | c | d")).toEqual([
-      { name: "a", minMode: "CASUAL" }, { name: "b", minMode: "CASUAL" },
-      { name: "c", minMode: "ENTHUSIAST" }, { name: "d", minMode: "EXPERT" },
+      { name: "a", minMode: "CASUAL", aliases: [] }, { name: "b", minMode: "CASUAL", aliases: [] },
+      { name: "c", minMode: "ENTHUSIAST", aliases: [] }, { name: "d", minMode: "EXPERT", aliases: [] },
     ]);
-    expect(parseDescriptors(" | | e")).toEqual([{ name: "e", minMode: "EXPERT" }]);
+    expect(parseDescriptors(" | | e")).toEqual([{ name: "e", minMode: "EXPERT", aliases: [] }]);
+  });
+
+  test("a descriptor's aliases (Priority 11) are in brackets, split by /, and matched lowercased", () => {
+    expect(parseDescriptors("passionfruit (Passion  Fruit / maracuja), fig")).toEqual([
+      { name: "passionfruit", minMode: "CASUAL", aliases: ["passion fruit", "maracuja"] },
+      { name: "fig", minMode: "CASUAL", aliases: [] },
+    ]);
+  });
+
+  test("an alias that is another node's name or alias is refused; one that is an origin group's is not", () => {
+    const problems = problemsWith(buildNodes({
+      BEER: [{ name: "Malt", clusters: [
+        { name: "Bready", aliases: ["malt", "toasty"], descriptors: "bread (crust), toast (toasty), crust" },
+      ]}],
+    }));
+    expect(problems.sort()).toEqual(['BEER has "crust" twice', 'BEER has "toasty" twice']);
+  });
+
+  test("every tree's aliases are words a player might type for its nodes", () => {
+    const words = nodes.flatMap((n) => n.aliases);
+    expect(words.length).toBeGreaterThan(100);
+    expect(words.every((w) => w === w.toLowerCase() && w.trim() === w && !/\s{2}/.test(w))).toBe(true);
+    expect(nodes.filter((n) => n.level === "ORIGIN").every((n) => n.aliases.length === 0)).toBe(true);
+    expect(of("WINE").find((n) => n.name === "Oak").aliases).toContain("oaky");
   });
 
   test("a descriptor below its cluster's level, or a cluster with none at its own, is refused", () => {

@@ -13,7 +13,7 @@
 
 const STARTER_COLOURS = [
   { colour: "#D93A3A", names: ["Red fruit", "Red fruits", "cherry", "red berry", "red berries"] },
-  { colour: "#8A1C3A", names: ["Black fruit", "Black fruits", "dark fruit", "plum", "black berry", "black berries"] },
+  { colour: "#8A1C3A", names: ["Black fruit", "Black fruits", "dark fruit", "plum"] },
   { colour: "#EE8547", names: ["Tropical fruit", "Tropical fruits", "tropical"] },
   { colour: "#F0A865", names: ["Tree / stone / green fruit", "Tree fruit", "Stone fruit", "Green fruit", "orchard fruit", "peach"] },
   { colour: "#8CC63F", names: ["Citrus", "Citrus fruit"] },
@@ -33,7 +33,7 @@ const FAULT_COLOURS = ["#8B2A3B", "#A85C4A", "#8E6148", "#B48CCB", "#D888B2"];
 
 /** Colours for a cluster with none stored and no starter colour: picked by a hash of its id. */
 const FALLBACK_PALETTE = [
-  "#C2554D", "#B5835A", "#9C9A4B", "#5E9A6E", "#3F8F8F", "#4C7FA8",
+  "#BE534B", "#B5835A", "#9C9A4B", "#5E9A6E", "#3F8F8F", "#4879A0",
   "#6F6FB0", "#9563A6", "#B05A86", "#A87A45", "#7C8F3E", "#5A8CA0",
 ];
 

@@ -137,6 +137,12 @@ const submitGuessRules = [
   body("guestPlayerId")
     .optional()
     .isString(),
+  // Priority 14: the flavour wheel node the guess was picked from (one that isn't the bottle's is ignored)
+  body("flavourNodeId")
+    .optional({ values: "null" })
+    .isString()
+    .isLength({ min: 1, max: 64 })
+    .withMessage("flavourNodeId must be a node id"),
 ];
 
 // Phase 2: Guest player management
@@ -177,6 +183,11 @@ const offlineSyncRules = [
     .if((_, { req, path }) => playedTurn(req, path)?.optOut !== true)
     .trim()
     .isLength({ min: 1, max: 200 }),
+  // Priority 14: a turn guessed on the flavour wheel names its node
+  body("rounds.*.guesses.*.flavourNodeId")
+    .optional({ values: "null" })
+    .isString()
+    .isLength({ min: 1, max: 64 }),
 ];
 
 // The turn of an offline game a field is in: "rounds[1].guesses[0].guessText" is in the second

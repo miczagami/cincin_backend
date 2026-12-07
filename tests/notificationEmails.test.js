@@ -145,3 +145,44 @@ describe("the marketing suppression group", () => {
     expect(msg).not.toHaveProperty("asm");
   });
 });
+
+describe("a club passing to the player (#50)", () => {
+  const HANDED_OVER = {
+    type: "club_handed_to_you",
+    title: "You now run <b>Reds</b> & co",
+    body: "<b>Reds</b> & co's admin has left, so the club has passed to you.",
+    data: { clubId: "club-1" },
+  };
+
+  test("is emailed, with the club's name (which its admin chose) escaped, and a button to the club", async () => {
+    prisma.user.findUnique.mockResolvedValue(player());
+
+    const result = await notificationService.createNotification("user-1", HANDED_OVER);
+
+    expect(result.emailSent).toBe(true);
+    const { html } = mockSend.mock.calls.at(-1)[0];
+    expect(html).toContain("You now run &lt;b&gt;Reds&lt;/b&gt; &amp; co");
+    expect(html).not.toContain("<b>Reds</b>");
+    expect(html).toContain(`${config.appUrl}/clubs/club-1`);
+  });
+
+  test("reaches a player who turned club notifications off in the app only", async () => {
+    prisma.user.findUnique.mockResolvedValue(player({ notifCellarClubActivity: false }));
+
+    await notificationService.createNotification("user-1", HANDED_OVER);
+
+    expect(prisma.notification.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ type: "club_handed_to_you", channel: "in_app" }),
+    }));
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  test("isn't emailed to a player who turned notification emails off", async () => {
+    prisma.user.findUnique.mockResolvedValue(player({ notifEmail: false }));
+
+    const result = await notificationService.createNotification("user-1", HANDED_OVER);
+
+    expect(result.emailSent).toBe(false);
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+});

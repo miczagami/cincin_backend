@@ -133,6 +133,7 @@ const CATEGORY_PREF_MAP = {
   club_game_approved: "notifCellarClubActivity",
   club_game_rejected: "notifCellarClubActivity",
   club_member_joined: "notifCellarClubActivity",
+  club_handed_to_you: "notifCellarClubActivity",
   club_game_open: "notifCellarClubActivity",
   season_ending: "notifSeasonReminders",
   season_ended: "notifSeasonReminders",
@@ -163,6 +164,7 @@ const NOTIFICATION_KINDS = {
   club_game_approved: KIND.SERVICE,
   club_game_rejected: KIND.SERVICE,
   club_member_joined: KIND.SERVICE,
+  club_handed_to_you: KIND.SERVICE, // a club passed to the player when its admin left (#50)
   club_game_open: KIND.SERVICE, // a game opened for the player's club to join
   club_removed: KIND.SERVICE,
   season_ending: KIND.SERVICE,
@@ -200,6 +202,7 @@ const EMAIL_TYPES = [
   "payment_failed",
   "season_ended",
   "club_membership_reduced",
+  "club_handed_to_you", // the player now runs a club, which they may not see in the app for a while
   "monthly_palate_wrapped",
   "quarterly_summary",
   "season_end_report",
@@ -783,6 +786,8 @@ function buildEmailContent(type, { title, body, data }) {
       return buildPaymentFailedEmail({ title, body, data, deepLink });
     case "club_membership_reduced":
       return buildMembershipReducedEmail({ title, body, data, deepLink });
+    case "club_handed_to_you":
+      return buildClubHandedOverEmail({ title, body, deepLink });
     default:
       return buildGenericEmail({ title, body, deepLink });
   }
@@ -1101,6 +1106,34 @@ function buildMembershipReducedEmail({ title, body }) {
       </tr>
     </table>
   `;
+}
+
+/**
+ * A club has passed to the player (#50). Its title and body carry the club's name, which its admin
+ * chose, so both are escaped.
+ */
+function buildClubHandedOverEmail({ title, body, deepLink }) {
+  return `
+    <h1 style="font-size:22px;font-weight:900;color:#FFFFFF;margin:0 0 16px;">
+      ${escapeHtml(title)}
+    </h1>
+    <p style="font-size:14px;color:#D4D4D4;line-height:1.6;margin:0 0 24px;">
+      ${escapeHtml(body)}
+    </p>
+
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+      <tr>
+        <td align="center">
+          <a href="${deepLink}" class="btn">Open your club</a>
+        </td>
+      </tr>
+    </table>
+  `;
+}
+
+/** `text` safe to put in an email's HTML. */
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
 
 /**

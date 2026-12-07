@@ -711,14 +711,14 @@ describe("Apple and Google sign-up", () => {
       .sign(key.privateKey);
   }
 
-  test("while consent is required, a new Google account that sends no consents is answered consent_required and not created", async () => {
+  // As for Apple (#55): the app finishes the sign-up from its agreement step (tests/integration/socialSignUp.test.js)
+  test("while consent is required, a new Google account that sends no consents gets a sign-up token and is not created", async () => {
     config.consent.required = true;
     const email = newEmail("google");
     const res = await api.post("/auth/social", { provider: "GOOGLE", token: await googleToken(email) });
 
-    expect(res.status).toBe(409);
-    expect(res.body.error).toBe("consent_required");
-    expect(res.body.accessToken).toBeUndefined();
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ needsConsent: true, signupToken: expect.any(String) });
     expect(await prisma.user.findUnique({ where: { email } })).toBeNull();
   });
 

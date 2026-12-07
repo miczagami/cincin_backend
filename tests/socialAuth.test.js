@@ -5,7 +5,7 @@ const { generateKeyPair, exportJWK, SignJWT, createLocalJWKSet } = require("jose
 
 jest.mock("../src/config/database", () => {
   const db = {
-    user: { findFirst: jest.fn(), findUnique: jest.fn(), create: jest.fn() },
+    user: { findFirst: jest.fn(), findUnique: jest.fn(), create: jest.fn(), update: jest.fn(async () => ({})) },
     session: { create: jest.fn(), deleteMany: jest.fn() },
     consentRecord: { createMany: jest.fn() },
   };
@@ -91,11 +91,14 @@ describe("authService.socialLogin", () => {
     prisma.user.findUnique.mockResolvedValue(null);
     prisma.user.create.mockImplementation(async ({ data }) => ({ id: "new-user", ...data }));
 
+    // With the consents, as the agreement step sends them: a new identity is then created in one call
+    const { versions } = config.consent;
     await authService.socialLogin({
       provider: "GOOGLE",
       token: await googleToken(),
       email: "victim@example.com",
       socialProviderId: "victim-sub",
+      consents: ["terms", "privacy_policy"].map((type) => ({ type, version: versions[type], granted: true })),
     });
 
     expect(prisma.user.findUnique).toHaveBeenCalledWith({ where: { email: "playerone@gmail.com" } });

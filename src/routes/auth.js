@@ -32,7 +32,7 @@ router.post("/social", socialLoginChecks, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// POST /api/auth/social/complete — finish an Apple sign-up from the agreement step:
+// POST /api/auth/social/complete — finish an Apple or Google sign-up from the agreement step:
 // { signupToken, consents[], displayName? } (backend#46)
 router.post("/social/complete", socialSignUpCompleteChecks, async (req, res, next) => {
   try {

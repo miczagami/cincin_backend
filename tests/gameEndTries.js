@@ -12,8 +12,9 @@ function answerLost(message) {
   return { tryEnd, committed: () => committed };
 }
 
-// The fields of `row` a read's `select` asks for, as the database answers it
-const selected = (row, select) => Object.fromEntries(Object.entries(row).filter(([field]) => select?.[field]));
+// The fields of `row` a read's `select` asks for (every field, with no select), as the database answers it
+const selected = (row, select) => (select
+  ? Object.fromEntries(Object.entries(row).filter(([field]) => select[field])) : { ...row });
 
 // A later try of an End: it finds nothing left to end, and the game, completed, ended at the time
 // `endedAt` gives (read when the try runs, so it can be the time the first try committed)

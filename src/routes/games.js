@@ -182,7 +182,7 @@ router.post("/:gameId/opt-out", async (req, res, next) => {
         guestPlayerId: req.body.guestPlayerId || null,
       }
     );
-    if (allOut) await endGame(req.params.gameId, "ALL_OPTED_OUT", { userId: req.user.id, asked: true });
+    if (allOut) await endGame(req.params.gameId, "ALL_OPTED_OUT", { userId: req.user.id, refuseEndedOtherwise: true });
     res.json(result);
   } catch (err) { next(err); }
 });

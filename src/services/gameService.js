@@ -28,6 +28,7 @@ async function createGame(hostId, {
   maxRounds = 20,
   optOutTiming = "START_OF_ROUND",
   scoreboardVisible = true,
+  tasteMode = "CASUAL", // Priority 10: how much of the taxonomy the wheel and autocomplete offer
   cellarClubId = null,
   visibility = "PRIVATE", // who can find the lobby in findOpenGames
   guestPlayerNames = [], // Phase 2: names for non-account players in pass-the-phone
@@ -82,6 +83,7 @@ async function createGame(hostId, {
       maxRounds,
       optOutTiming,
       scoreboardVisible,
+      tasteMode,
       cellarClubId,
       clubApprovalStatus: cellarClubId ? "PENDING" : null,
       visibility,
@@ -583,6 +585,7 @@ async function getGameState(gameId, userId) {
         : roundDeadline(game)?.toISOString() ?? null,
       optOutTiming: game.optOutTiming,
       scoreboardVisible: game.scoreboardVisible,
+      tasteMode: game.tasteMode,
       hostId: game.hostId,
     },
     bottle: {
@@ -698,7 +701,7 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
           isSpecific,
           pointsAwarded: points,
           matchedVia: matchType,
-          ...(taxonomyService.schema.guestGuessNode && resolvedNodeId ? { flavourNodeId: resolvedNodeId } : {}),
+          flavourNodeId: resolvedNodeId,
         },
       }),
       prisma.guestPlayer.update({
@@ -731,7 +734,7 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
         pointsAwarded: points,
         matchedVia: matchType,
         aiEvaluation: aiEvaluation || undefined,
-        ...(taxonomyService.schema.guessNode && resolvedNodeId ? { flavourNodeId: resolvedNodeId } : {}),
+        flavourNodeId: resolvedNodeId,
       },
     }),
     prisma.gamePlayer.update({
@@ -768,8 +771,21 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
  * of the bottle's drink's wheel skips all three: it is judged by its node alone (matchWheelNode), and
  * resolves to that node (resolvedNodeId) right or wrong. A node that isn't one is ignored, and the
  * guess is judged by its words as any other.
+ *
+ * A typed guess resolves (Priority 11) to the node of the drink's tree its words name, by name or
+ * alias, right or wrong; else, when it found a note, to that note's node; else to none.
  */
 async function evaluateGuess(guessText, tastingNotes, game, { flavourNodeId = null } = {}) {
+  const drink = game.bottle?.category;
+  // The bottle's drink's tree, read once for every lookup this guess needs
+  const index = taxonomyService.WHEEL_DRINKS.includes(drink) ? await taxonomyService.taxonomyIndex(drink) : null;
+  const judged = await judgeGuess(guessText, tastingNotes, game, { flavourNodeId, index });
+  if (judged.resolvedNodeId) return judged;
+  const named = index ? await taxonomyService.nodeNamed(guessText, drink, index) : null;
+  return { ...judged, resolvedNodeId: named?.id || judged.matchedNote?.flavourNodeId || null };
+}
+
+async function judgeGuess(guessText, tastingNotes, game, { flavourNodeId, index }) {
   const normalised = guessText.trim().toLowerCase();
 
   // In competitive mode, filter out already-claimed notes
@@ -793,8 +809,8 @@ async function evaluateGuess(guessText, tastingNotes, game, { flavourNodeId = nu
   }
 
   // The wheel's node, if the guess was picked on it and it is one of the bottle's drink's wheel
-  const picked = flavourNodeId && game.bottle?.category
-    ? await taxonomyService.resolveWheelNode(flavourNodeId, game.bottle.category)
+  const picked = flavourNodeId && index
+    ? await taxonomyService.resolveWheelNode(flavourNodeId, game.bottle.category, index)
     : null;
 
   if (availableNotes.length === 0) {
@@ -839,8 +855,8 @@ async function evaluateGuess(guessText, tastingNotes, game, { flavourNodeId = nu
     };
   }
 
-  // Pass 2b: Check flavour taxonomy for parent-child relationships
-  const taxonomyMatch = await matchViaTaxonomy(normalised, availableNotes);
+  // Pass 2b: a flavour group or specific note of the bottle's drink's tree, named
+  const taxonomyMatch = await matchViaTaxonomy(normalised, availableNotes, game.bottle?.category, index);
   if (taxonomyMatch) {
     return taxonomyMatch;
   }
@@ -861,55 +877,25 @@ async function evaluateGuess(guessText, tastingNotes, game, { flavourNodeId = nu
 }
 
 /**
- * Check the flavour taxonomy for parent-child relationships.
- * E.g. guess "cherry" matches note "Rainier cherry" at generic level.
+ * Judge a typed guess that names a node of the bottle's drink's tree (Priority 10) as the same node
+ * picked on the wheel would be: a cluster ("red fruit") finds any note in it (not specific), a
+ * descriptor finds the note it names (specific) or one it is the generic name of. Words name a node by
+ * its name or an alias ("passion fruit"), as typed or as a singular. Null when the words name no
+ * node, or the node finds no note, so the AI pass can still try.
  */
-async function matchViaTaxonomy(normalised, availableNotes) {
-  // Look up the guess in the taxonomy
-  const guessNode = await prisma.flavourNode.findFirst({
-    where: { name: { equals: normalised, mode: "insensitive" } },
-    include: { children: true, parent: true },
-  });
-
-  if (!guessNode) return null;
-
-  // If the guess is a generic category, check if any note matches a child
-  if (guessNode.isGeneric && guessNode.children.length > 0) {
-    const childNames = new Set(guessNode.children.map(c => c.name.toLowerCase()));
-    // Also add the generic name itself
-    childNames.add(guessNode.name.toLowerCase());
-
-    for (const note of availableNotes) {
-      const noteName = note.note.toLowerCase();
-      const genericName = (note.genericNote || "").toLowerCase();
-
-      if (childNames.has(noteName) || genericName === guessNode.name.toLowerCase()) {
-        return {
-          matchedNote: note,
-          matchType: "GENERIC_MATCH",
-          isSpecific: false,
-          aiEvaluation: null,
-        };
-      }
-    }
-  }
-
-  // If the guess is specific, check if it matches a note directly or via parent
-  if (!guessNode.isGeneric && guessNode.parent) {
-    const match = availableNotes.find(
-      n => n.note.toLowerCase() === guessNode.name.toLowerCase()
-    );
-    if (match) {
-      return {
-        matchedNote: match,
-        matchType: "EXACT",
-        isSpecific: true,
-        aiEvaluation: null,
-      };
-    }
-  }
-
-  return null;
+async function matchViaTaxonomy(normalised, availableNotes, drink, index = null) {
+  if (!index) return null;
+  const node = await taxonomyService.nodeNamed(normalised, drink, index);
+  if (!node) return null;
+  const found = taxonomyService.matchWheelNode(node, availableNotes);
+  if (!found) return null;
+  return {
+    matchedNote: found.note,
+    matchType: found.isSpecific ? "EXACT" : "GENERIC_MATCH",
+    isSpecific: found.isSpecific,
+    aiEvaluation: null,
+    resolvedNodeId: node.id,
+  };
 }
 
 // A tasting descriptor: up to 6 words of letters or digits, joined by spaces, hyphens,
@@ -1659,7 +1645,7 @@ function resultsOf(game) {
 async function withWheelNodes(results, game) {
   let index;
   try {
-    index = taxonomyService.indexTree(await taxonomyService.getWheelTree(game.bottle.category));
+    index = await taxonomyService.taxonomyIndex(game.bottle.category);
   } catch (err) {
     console.error("[results] flavour wheel nodes not added:", err.message);
     return results;
@@ -1776,38 +1762,42 @@ async function getGameHistory(userId, { limit = 20, offset = 0, status } = {}) {
 // ═══════════════════════════════════════════
 
 /**
- * After a game ends, record each registered player's guesses in their palate profile.
- * Categorises each guess by its generic flavour category; palateProfileService
- * stores the category stats and the per-game trend snapshot.
+ * After a game ends, record each registered player's guesses in their palate profile, each in the
+ * node of the bottle's drink's tree it is (Priority 11): a right guess in its note's node, a wrong one
+ * in the node it resolved to (or its words name). The category is the node's name; with no node, the
+ * note's generic name (or its own) for a right guess and the words for a wrong one, as before the
+ * trees. palateProfileService stores the category stats and the per-game trend snapshot.
  */
 async function updatePalateStats(game) {
+  let index = null;
+  try {
+    index = await taxonomyService.taxonomyIndex(game.bottle.category);
+  } catch (err) {
+    console.error("[palate] flavour tree not read:", err.message);
+  }
+  const nodeIn = (id) => (id && index?.byId.has(id) ? index.byId.get(id).node : null);
+
   for (const player of game.players) {
     const guesses = [];
 
     for (const guess of player.guesses) {
       if (guess.guessText === "[auto-skip]") continue;
 
-      // Determine the flavour category for this guess
+      let node = null;
       let category = null;
       if (guess.tastingNote) {
-        category = guess.tastingNote.note;
-        // Try to get the generic category
-        const note = game.bottle.tastingNotes.find(n => n.note === guess.tastingNote.note);
-        if (note?.genericNote) category = note.genericNote;
+        const note = game.bottle.tastingNotes.find((n) => n.id === guess.tastingNoteId)
+          || game.bottle.tastingNotes.find((n) => n.note === guess.tastingNote.note);
+        node = nodeIn(note?.flavourNodeId)
+          || (index && note ? nodeIn(taxonomyService.nodeForNote(note, index)) : null)
+          || nodeIn(guess.flavourNodeId);
+        category = node?.name || note?.genericNote || guess.tastingNote.note;
       } else {
-        // Wrong guess — try to categorise the guess text via taxonomy
-        const node = await prisma.flavourNode.findFirst({
-          where: { name: { equals: guess.guessText, mode: "insensitive" } },
-          include: { parent: true },
-        });
-        if (node) {
-          category = node.isGeneric ? node.name : (node.parent?.name || node.name);
-        } else {
-          category = guess.guessText.toLowerCase();
-        }
+        node = nodeIn(guess.flavourNodeId) || (index ? nodeIn(taxonomyService.guessNodeId(guess, index)) : null);
+        category = node?.name || guess.guessText;
       }
 
-      if (category) guesses.push({ category: category.toLowerCase(), isCorrect: guess.isCorrect });
+      if (category) guesses.push({ category: category.toLowerCase(), nodeId: node?.id || null, isCorrect: guess.isCorrect });
     }
 
     await palateProfileService.recordGameResults(player.userId, game.id, {
@@ -1938,6 +1928,7 @@ async function makeOfflineGame(queued) {
     mode: payload.mode || "PARALLEL",
     roundTimerSecs: payload.roundTimerSecs || 60,
     maxRounds: payload.maxRounds || 20,
+    tasteMode: payload.tasteMode || "CASUAL",
     guestPlayerNames: payload.guestPlayerNames || [],
   };
   for (let tries = 1; ; tries++) {
@@ -2055,6 +2046,7 @@ async function getBottleCacheData(bottleId, _userId) {
       note: n.note,
       genericNote: n.genericNote,
       sourceTier: n.sourceTier,
+      flavourNodeId: n.flavourNodeId ?? null, // the node of the drink's tree it is (Priority 11)
     })),
     affiliateLinks: bottle.affiliateLinks,
     cachedAt: new Date().toISOString(),

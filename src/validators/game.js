@@ -1,5 +1,8 @@
 const { body, query, validationResult } = require("express-validator");
-const { GameStatus, GameVisibility, DrinkCategory } = require("@prisma/client");
+const { GameStatus, GameVisibility, DrinkCategory, TasteMode } = require("@prisma/client");
+
+// Priority 10: the taste levels a game can be played at (how much of the taxonomy it offers)
+const TASTE_MODES = Object.values(TasteMode);
 const { getSetting } = require("../services/settingsService");
 
 // The rounds and guess timer a game may be set up with (frontend#34, J1), as staff last set them
@@ -83,6 +86,12 @@ const createGameRules = [
   body("scoreboardVisible")
     .optional()
     .isBoolean(),
+  body("tasteMode")
+    .optional()
+    .isString()
+    .toUpperCase()
+    .isIn(TASTE_MODES)
+    .withMessage(`Taste level must be one of ${TASTE_MODES.join(", ")}`),
   body("cellarClubId")
     .optional()
     .isString(),
@@ -168,6 +177,11 @@ const offlineSyncRules = [
   body("mode")
     .optional()
     .isIn(["COMPETITIVE", "PARALLEL"]),
+  // A game played offline keeps the taste level it was played at; one this server doesn't know (a
+  // newer app's) is played back at Casual rather than refused and lost
+  body("tasteMode")
+    .optional({ values: "null" })
+    .customSanitizer((value) => (TASTE_MODES.includes(String(value).toUpperCase()) ? String(value).toUpperCase() : "CASUAL")),
   ...playedGameSetupRules(),
   body("guestPlayerNames")
     .optional()

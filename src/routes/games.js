@@ -124,6 +124,7 @@ router.post("/:gameId/start", async (req, res, next) => {
         multiplayerType: game.multiplayerType,
         roundTimerSecs: game.roundTimerSecs,
         mode: game.mode,
+        tasteMode: game.tasteMode,
       });
     }
 

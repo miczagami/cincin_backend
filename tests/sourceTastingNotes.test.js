@@ -18,6 +18,7 @@ const mockDb = {
     }),
   },
   tastingNote: { findMany: jest.fn(), findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
+  flavourNode: { findMany: jest.fn() },
 };
 jest.mock("../src/config/database", () => mockDb);
 
@@ -38,6 +39,7 @@ beforeEach(() => {
   process.env.ANTHROPIC_API_KEY = "test-key";
   mockDb.tastingNote.findUnique.mockResolvedValue(null);
   mockDb.tastingNote.create.mockResolvedValue({});
+  mockDb.flavourNode.findMany.mockResolvedValue([]);
 });
 
 test("players get note counts back, never the notes themselves", async () => {
@@ -108,4 +110,48 @@ test("a bottle whose last AI attempt was over a day ago is tried again", async (
   await scanService.sourceTastingNotes("b1");
 
   expect(mockCreateMessage).toHaveBeenCalledTimes(1);
+});
+
+describe("AI-written notes land on the drink's flavour tree (Priority 11)", () => {
+  const TREE = [
+    { id: "o-fruit", name: "Fruit", parentId: null, level: "ORIGIN", sortOrder: 0, aliases: [] },
+    { id: "c-red", name: "Red fruit", parentId: "o-fruit", level: "CLUSTER", sortOrder: 0, aliases: ["red berries"] },
+    { id: "cherry", name: "cherry", parentId: "c-red", level: "DESCRIPTOR", sortOrder: 0, aliases: [] },
+  ];
+  beforeEach(() => {
+    mockDb.flavourNode.findMany.mockResolvedValue(TREE);
+    mockDb.bottle.findUnique.mockResolvedValue(bottle([]));
+    mockDb.tastingNote.findMany.mockResolvedValue([]);
+  });
+
+  test("the AI is asked for generic names from the tree", async () => {
+    mockCreateMessage.mockResolvedValue({ text: "[]" });
+    await scanService.sourceTastingNotes("b1");
+    expect(mockDb.flavourNode.findMany.mock.calls[0][0].where.drinkTypes).toEqual({ has: "WINE" });
+    expect(mockCreateMessage.mock.calls[0][1].system).toContain("red fruit, cherry");
+  });
+
+  test("each note is stored with the node its name, or else its generic name, names", async () => {
+    mockCreateMessage.mockResolvedValue({ text: JSON.stringify([
+      { note: "Morello cherry", generic: "cherry" },
+      { note: "Red berries", generic: null },
+      { note: "Cassis", generic: null },
+    ]) });
+
+    await scanService.sourceTastingNotes("b1");
+
+    const stored = Object.fromEntries(mockDb.tastingNote.create.mock.calls.map(([{ data }]) => [data.note, data.flavourNodeId]));
+    expect(stored).toEqual({ "Morello cherry": "cherry", "Red berries": "c-red", Cassis: null });
+  });
+
+  test("notes are still written when the tree can't be read, without nodes", async () => {
+    mockDb.flavourNode.findMany.mockRejectedValue(new Error("down"));
+    mockCreateMessage.mockResolvedValue({ text: JSON.stringify([{ note: "Plum", generic: null }]) });
+    jest.spyOn(console, "error").mockImplementation(() => {});
+
+    await scanService.sourceTastingNotes("b1");
+
+    expect(mockDb.tastingNote.create.mock.calls[0][0].data).toMatchObject({ note: "Plum", flavourNodeId: null });
+    console.error.mockRestore();
+  });
 });

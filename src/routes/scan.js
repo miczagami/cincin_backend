@@ -1,6 +1,8 @@
 const express = require("express");
 const router = express.Router();
-const { body, query } = require("express-validator");
+const { body, query, matchedData } = require("express-validator");
+const taxonomyService = require("../services/taxonomyService");
+const { DRINK_CATEGORIES } = require("../utils/drinks");
 const scanService = require("../services/scanService");
 const { requireAuth, requireAgeVerified } = require("../middleware/auth");
 const { validate } = require("../validators/auth");
@@ -52,7 +54,7 @@ router.get(
   "/search",
   [
     query("q").trim().isLength({ min: 2 }).withMessage("Query must be at least 2 characters"),
-    query("category").optional().isIn(["WINE", "BEER", "SPIRITS", "OTHER"]),
+    query("category").optional().isIn(DRINK_CATEGORIES),
     query("limit").optional().isInt({ min: 1, max: 20 }),
   ],
   validate,
@@ -102,35 +104,42 @@ router.post("/source-notes/:bottleId", async (req, res, next) => {
 
 // ─── Flavour Taxonomy (Section 2.4) ───
 
-// GET /api/scan/taxonomy — get full flavour taxonomy tree
+// Priority 10: the drink's tree, and the taste level (a game's tasteMode) whose nodes to offer
+const taxonomyFilters = [
+  query("drinkType").optional().toUpperCase().isIn(DRINK_CATEGORIES),
+  query("mode").optional().toUpperCase().isIn(taxonomyService.MODES),
+];
+
+// GET /api/scan/taxonomy?drinkType=WINE&mode=CASUAL — the flavour taxonomy: origin groups, clusters, descriptors
 router.get(
   "/taxonomy",
-  [query("drinkType").optional().isIn(["WINE", "BEER", "SPIRITS", "OTHER"])],
+  taxonomyFilters,
   validate,
   async (req, res, next) => {
     try {
-      const tree = await scanService.getFlavourTaxonomy(req.query.drinkType || null);
-      res.json(tree);
+      const { drinkType, mode } = matchedData(req, { locations: ["query"] });
+      res.json(await scanService.getFlavourTaxonomy(drinkType || null, { mode: mode || null }));
     } catch (err) { next(err); }
   }
 );
 
-// GET /api/scan/taxonomy/search — search flavours for autocomplete
+// GET /api/scan/taxonomy/search?q=che&drinkType=WINE&mode=CASUAL — flavour groups and notes for autocomplete
 router.get(
   "/taxonomy/search",
   [
     query("q").trim().isLength({ min: 1 }).withMessage("Query required"),
-    query("drinkType").optional().isIn(["WINE", "BEER", "SPIRITS", "OTHER"]),
-    query("limit").optional().isInt({ min: 1, max: 20 }),
+    ...taxonomyFilters,
+    query("limit").optional().isInt({ min: 1, max: 20 }).toInt(),
   ],
   validate,
   async (req, res, next) => {
     try {
-      const results = await scanService.searchFlavours(req.query.q, {
-        limit: parseInt(req.query.limit) || 10,
-        drinkType: req.query.drinkType || null,
-      });
-      res.json(results);
+      const { q, drinkType, mode, limit } = matchedData(req, { locations: ["query"] });
+      res.json(await scanService.searchFlavours(q, {
+        limit: limit || 10,
+        drinkType: drinkType || null,
+        mode: mode || null,
+      }));
     } catch (err) { next(err); }
   }
 );

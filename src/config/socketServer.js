@@ -160,7 +160,7 @@ function initSocketServer(httpServer, { reconnectWindowMs: windowMs = RECONNECT_
     on("game:start", ({ gameId }) => handleStartGame(socket, gameId));
 
     // ── Submit guess (multi-device simultaneous) ──
-    on("game:guess", ({ gameId, guessText }) => handleGuess(socket, gameId, guessText));
+    on("game:guess", ({ gameId, guessText, flavourNodeId }) => handleGuess(socket, gameId, guessText, flavourNodeId));
 
     // ── Opt out (multi-device) ──
     on("game:opt-out", ({ gameId }) => handleOptOut(socket, gameId));
@@ -521,12 +521,14 @@ function startLiveGames() {
  * Handle a guess submission in multi-device mode.
  * Uses the existing gameService.submitGuess for evaluation.
  */
-async function handleGuess(socket, gameId, guessText) {
+async function handleGuess(socket, gameId, guessText, flavourNodeId) {
   const gameService = require("../services/gameService");
 
   const result = await gameService.submitGuess(gameId, socket.userId, guessText, {
     isGuest: false,
     guestPlayerId: null,
+    // Picked on the flavour wheel (Priority 14): anything but a short id is ignored, as over REST
+    flavourNodeId: typeof flavourNodeId === "string" && flavourNodeId.length <= 64 ? flavourNodeId : null,
   });
 
   // Track submission count

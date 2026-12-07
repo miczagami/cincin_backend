@@ -161,6 +161,7 @@ router.post("/:gameId/guess", submitGuessRules, validate, async (req, res, next)
       {
         isGuest: req.body.isGuest || false,
         guestPlayerId: req.body.guestPlayerId || null,
+        flavourNodeId: req.body.flavourNodeId || null, // picked on the flavour wheel (Priority 14)
       }
     );
     res.json(result);

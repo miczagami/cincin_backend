@@ -4,6 +4,7 @@ const config = require("../config");
 const palateProfileService = require("./palateProfileService");
 const commerceService = require("./commerceService");
 const aiClient = require("./aiClient");
+const taxonomyService = require("./taxonomyService");
 const { getSetting } = require("./settingsService");
 const { reportError, errorLogText } = require("../monitoring");
 const {
@@ -619,7 +620,7 @@ async function getGameState(gameId, userId) {
  * Handles both registered and guest players.
  * Phase 2: Enhanced with AI guess evaluation for free-text.
  */
-async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPlayerId = null } = {}) {
+async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPlayerId = null, flavourNodeId = null } = {}) {
   const game = await prisma.game.findUnique({
     where: { id: gameId },
     include: {
@@ -670,10 +671,13 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
   }
 
   // --- GUESS EVALUATION ---
-  const { matchedNote, matchType, isSpecific, aiEvaluation } = await evaluateGuess(
+  // A guess picked on the flavour wheel (flavourNodeId) is judged by its node, if it is one of the
+  // bottle's drink's wheel; any other guess, or one with a node that isn't, by its words
+  const { matchedNote, matchType, isSpecific, aiEvaluation, resolvedNodeId } = await evaluateGuess(
     guessText,
     game.bottle.tastingNotes,
-    game
+    game,
+    { flavourNodeId }
   );
 
   const isCorrect = !!matchedNote;
@@ -694,6 +698,7 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
           isSpecific,
           pointsAwarded: points,
           matchedVia: matchType,
+          ...(taxonomyService.schema.guestGuessNode && resolvedNodeId ? { flavourNodeId: resolvedNodeId } : {}),
         },
       }),
       prisma.guestPlayer.update({
@@ -726,6 +731,7 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
         pointsAwarded: points,
         matchedVia: matchType,
         aiEvaluation: aiEvaluation || undefined,
+        ...(taxonomyService.schema.guessNode && resolvedNodeId ? { flavourNodeId: resolvedNodeId } : {}),
       },
     }),
     prisma.gamePlayer.update({
@@ -757,8 +763,13 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
  *   1. Exact match (case-insensitive)
  *   2. Generic category match (via taxonomy)
  *   3. AI evaluation for synonyms, alternate spellings, regional terms
+ *
+ * A guess picked on the flavour wheel (`flavourNodeId`, Priority 14) that is a cluster or descriptor
+ * of the bottle's drink's wheel skips all three: it is judged by its node alone (matchWheelNode), and
+ * resolves to that node (resolvedNodeId) right or wrong. A node that isn't one is ignored, and the
+ * guess is judged by its words as any other.
  */
-async function evaluateGuess(guessText, tastingNotes, game) {
+async function evaluateGuess(guessText, tastingNotes, game, { flavourNodeId = null } = {}) {
   const normalised = guessText.trim().toLowerCase();
 
   // In competitive mode, filter out already-claimed notes
@@ -781,8 +792,24 @@ async function evaluateGuess(guessText, tastingNotes, game) {
     availableNotes = tastingNotes.filter(n => !claimedIds.has(n.id));
   }
 
+  // The wheel's node, if the guess was picked on it and it is one of the bottle's drink's wheel
+  const picked = flavourNodeId && game.bottle?.category
+    ? await taxonomyService.resolveWheelNode(flavourNodeId, game.bottle.category)
+    : null;
+
   if (availableNotes.length === 0) {
-    return { matchedNote: null, matchType: "EXACT", isSpecific: false, aiEvaluation: null };
+    return { matchedNote: null, matchType: "EXACT", isSpecific: false, aiEvaluation: null, resolvedNodeId: picked?.id || null };
+  }
+
+  if (picked) {
+    const found = taxonomyService.matchWheelNode(picked, availableNotes);
+    return {
+      matchedNote: found?.note || null,
+      matchType: found && !found.isSpecific ? "GENERIC_MATCH" : "EXACT",
+      isSpecific: !!found?.isSpecific,
+      aiEvaluation: null,
+      resolvedNodeId: picked.id,
+    };
   }
 
   // Pass 1: Exact match on specific note
@@ -1472,7 +1499,7 @@ async function getResults(gameId, userId) {
   // Allow access for players, guests (via host), and via share token
   if (!isInGame(game, userId)) throw new AppError("You are not in this game", 403);
 
-  return resultsOf(game);
+  return withWheelNodes(resultsOf(game), game);
 }
 
 /** Whether `userId` is in `game` (a row with its hostId and players): its host or a registered player. */
@@ -1482,7 +1509,8 @@ function isInGame(game, userId) {
 
 /** A game's results, as everyone in it is shown them, with no viewer to check: for its share link. */
 async function getGameResults(gameId) {
-  return resultsOf(await findResultsGame(gameId));
+  const game = await findResultsGame(gameId);
+  return withWheelNodes(resultsOf(game), game);
 }
 
 /**
@@ -1491,7 +1519,7 @@ async function getGameResults(gameId) {
  */
 async function getRoomResults(gameId) {
   const game = await findResultsGame(gameId);
-  return { results: resultsOf(game), isInGame: (userId) => isInGame(game, userId) };
+  return { results: await withWheelNodes(resultsOf(game), game), isInGame: (userId) => isInGame(game, userId) };
 }
 
 /** The game, as its results are built from: its bottle, and its players and guests with their guesses. */
@@ -1619,6 +1647,48 @@ function resultsOf(game) {
     })),
     noteReveal,
     affiliateLinks: game.bottle.affiliateLinks,
+  };
+}
+
+/**
+ * `results` (resultsOf's) with the flavour wheel's node for each revealed note and each guess
+ * (flavourNodeId, null where the wheel has none), so the app can draw the reveal on the wheel. The
+ * game is over by then, so this gives nothing away. Without the taxonomy (it can't be read), the
+ * results go out as they are, with no nodes.
+ */
+async function withWheelNodes(results, game) {
+  let index;
+  try {
+    index = taxonomyService.indexTree(await taxonomyService.getWheelTree(game.bottle.category));
+  } catch (err) {
+    console.error("[results] flavour wheel nodes not added:", err.message);
+    return results;
+  }
+  return {
+    ...results,
+    noteReveal: results.noteReveal.map((note) => ({
+      ...note,
+      flavourNodeId: taxonomyService.noteNodeId(
+        { ...note, flavourNodeId: game.bottle.tastingNotes.find((n) => n.id === note.id)?.flavourNodeId },
+        index
+      ),
+    })),
+    leaderboard: results.leaderboard.map((player) => {
+      // The player's guesses as stored, in the order resultsOf listed them
+      const stored = (player.type === "guest"
+        ? game.guestPlayers.find((g) => g.displayName === player.displayName)
+        : game.players.find((p) => p.userId === player.userId))?.guesses || [];
+      return {
+        ...player,
+        guesses: player.guesses.map((guess, i) => ({
+          ...guess,
+          flavourNodeId: taxonomyService.guessNodeId(
+            { guessText: guess.guessText, flavourNodeId: stored[i]?.flavourNodeId },
+            index
+          ),
+        })),
+      };
+    }),
   };
 }
 
@@ -1811,7 +1881,10 @@ async function processOfflineGame(queueId) {
     for (const round of payload.rounds || []) {
       for (const turn of round.guesses || []) {
         if (turn.optOut === true) await optOut(game.id, queued.userId, offlineGuesser(game, turn));
-        else await submitGuess(game.id, queued.userId, turn.guessText, offlineGuesser(game, turn));
+        else await submitGuess(game.id, queued.userId, turn.guessText, {
+          ...offlineGuesser(game, turn),
+          flavourNodeId: typeof turn.flavourNodeId === "string" ? turn.flavourNodeId : null,
+        });
 
         // Advance turn between each guess in pass-the-phone
         if (game.multiplayerType === "PASS_THE_PHONE") {

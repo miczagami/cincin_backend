@@ -296,12 +296,16 @@ test("an unknown visibility is refused", async () => {
 // Tagging a game to a club at creation puts it in the club's approval queue, so only a member of an
 // open club can, whether or not the game is listed for the club
 describe("a private game tagged to a club when it's made", () => {
+  // A pass-the-phone game needs a guest to be made for a club at all: with none it's a solo game,
+  // which a club refuses before it looks at who the host is
+  const GUESTS = ["Guesty"];
+
   test("is refused for a club the host isn't in, and the club's queue stays empty", async () => {
     const admin = await player();
     const stranger = await player();
     const { id: clubId } = await club(admin);
 
-    const res = await api.post("/games", { bottleId: WINE, cellarClubId: clubId }, { token: stranger.token });
+    const res = await api.post("/games", { bottleId: WINE, guestPlayerNames: GUESTS, cellarClubId: clubId }, { token: stranger.token });
 
     expect(res.status).toBe(403);
     expect(await prisma.game.count({ where: { cellarClubId: clubId } })).toBe(0);
@@ -313,7 +317,7 @@ describe("a private game tagged to a club when it's made", () => {
     const { id: clubId } = await club(admin, [leaver]);
     await api.post(`/clubs/${clubId}/leave`, undefined, { token: leaver.token });
 
-    const res = await api.post("/games", { bottleId: WINE, cellarClubId: clubId }, { token: leaver.token });
+    const res = await api.post("/games", { bottleId: WINE, guestPlayerNames: GUESTS, cellarClubId: clubId }, { token: leaver.token });
     expect(res.status).toBe(403);
   });
 
@@ -322,8 +326,21 @@ describe("a private game tagged to a club when it's made", () => {
     const { id: clubId } = await club(admin);
     await prisma.cellarClub.update({ where: { id: clubId }, data: { archivedAt: new Date() } });
 
-    const res = await api.post("/games", { bottleId: WINE, cellarClubId: clubId }, { token: admin.token });
+    const res = await api.post("/games", { bottleId: WINE, guestPlayerNames: GUESTS, cellarClubId: clubId }, { token: admin.token });
     expect(res.status).toBe(400);
+  });
+
+  test("is refused while the club has no season under way, as tagging a finished game is", async () => {
+    const admin = await player();
+    const member = await player();
+    const { id: clubId } = await club(admin, [member]);
+    await prisma.season.updateMany({ where: { clubId }, data: { status: "ENDED" } });
+
+    const res = await api.post("/games", { bottleId: WINE, guestPlayerNames: GUESTS, cellarClubId: clubId }, { token: member.token });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/no active season/i);
+    expect(await prisma.game.count({ where: { cellarClubId: clubId } })).toBe(0);
   });
 
   test("is made for a member, waiting for the admin's approval", async () => {
@@ -331,7 +348,7 @@ describe("a private game tagged to a club when it's made", () => {
     const member = await player();
     const { id: clubId } = await club(admin, [member]);
 
-    const res = await api.post("/games", { bottleId: WINE, cellarClubId: clubId }, { token: member.token });
+    const res = await api.post("/games", { bottleId: WINE, guestPlayerNames: GUESTS, cellarClubId: clubId }, { token: member.token });
 
     expect(res.status).toBe(201);
     expect(res.body).toMatchObject({ cellarClubId: clubId, clubApprovalStatus: "PENDING", visibility: "PRIVATE" });

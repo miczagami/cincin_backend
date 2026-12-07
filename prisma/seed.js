@@ -245,111 +245,29 @@ async function main() {
 
   console.log(`  ✅ ${bottles.length} bottles with tasting notes created`);
 
-  // ─── Flavour Taxonomy (same as Phase 2) ───
-  const taxonomyRoot = [
-    { name: "fruity", isGeneric: true, children: [
-      { name: "cherry", isGeneric: true, children: [
-        { name: "Rainier cherry" }, { name: "Morello cherry" }, { name: "maraschino cherry" },
-      ]},
-      { name: "berry", isGeneric: true, children: [
-        { name: "blackberry" }, { name: "blueberry" }, { name: "raspberry" }, { name: "strawberry" },
-      ]},
-      { name: "citrus", isGeneric: true, children: [
-        { name: "lemon" }, { name: "grapefruit" }, { name: "Meyer lemon" }, { name: "orange zest" },
-      ]},
-      { name: "tropical fruit", isGeneric: true, children: [
-        { name: "passionfruit" }, { name: "mango" }, { name: "pineapple" }, { name: "guava" }, { name: "lychee" },
-      ]},
-      { name: "plum", isGeneric: true, children: [
-        { name: "dark plum" }, { name: "damson plum" },
-      ]},
-      { name: "peach", isGeneric: true, children: [
-        { name: "white peach" }, { name: "yellow peach" },
-      ]},
-      { name: "stone fruit", isGeneric: true, children: [
-        { name: "dried apricot" }, { name: "nectarine" },
-      ]},
-    ]},
-    { name: "oak & wood", isGeneric: true, children: [
-      { name: "oak", isGeneric: true, children: [
-        { name: "French oak" }, { name: "American oak" }, { name: "charred oak" },
-      ]},
-      { name: "cedar" }, { name: "sandalwood" },
-    ]},
-    { name: "spice", isGeneric: true, children: [
-      { name: "pepper", isGeneric: true, children: [
-        { name: "black pepper" }, { name: "white pepper" },
-      ]},
-      { name: "cinnamon" }, { name: "clove" }, { name: "nutmeg" },
-      { name: "star anise" }, { name: "five spice" }, { name: "rye spice" },
-    ]},
-    { name: "floral", isGeneric: true, children: [
-      { name: "violets" }, { name: "rose" }, { name: "lavender" }, { name: "elderflower" },
-    ]},
-    { name: "earthy", isGeneric: true, children: [
-      { name: "tobacco" }, { name: "leather" }, { name: "truffle" }, { name: "mushroom" },
-      { name: "new leather" },
-    ]},
-    { name: "mineral", isGeneric: true, children: [
-      { name: "graphite" }, { name: "wet stone" }, { name: "slate" }, { name: "iron" },
-    ]},
-    { name: "sweet", isGeneric: true, children: [
-      { name: "vanilla", isGeneric: true, children: [
-        { name: "vanilla bean" }, { name: "vanilla cream" },
-      ]},
-      { name: "chocolate", isGeneric: true, children: [
-        { name: "dark chocolate" }, { name: "milk chocolate" }, { name: "cocoa" },
-      ]},
-      { name: "caramel", isGeneric: true, children: [
-        { name: "butterscotch" }, { name: "toffee" },
-      ]},
-      { name: "honey" },
-    ]},
-    { name: "herbal & green", isGeneric: true, children: [
-      { name: "herb", isGeneric: true, children: [
-        { name: "sage" }, { name: "thyme" }, { name: "dried herb" }, { name: "lemongrass" },
-      ]},
-      { name: "green", isGeneric: true, children: [
-        { name: "cut grass" }, { name: "green pepper" },
-      ]},
-      { name: "olive", isGeneric: true, children: [
-        { name: "black olive" }, { name: "green olive" },
-      ]},
-    ]},
-  ];
+  // ─── Flavour taxonomy ───
+  // Not seeded: the per-drink flavour trees (Priority 10, prisma/taxonomy/trees.js) are loaded by the
+  // migrations, so every database, production's included, has the same ones.
+  console.log(`  ✅ Flavour taxonomy: ${await prisma.flavourNode.count()} nodes, from the migrations`);
 
-  // Siblings keep the order they are listed in here on the flavour wheel (sortOrder, Priority 14)
-  async function createNodes(nodes, parentId = null) {
-    for (const [sortOrder, node] of nodes.entries()) {
-      const { children, ...data } = node;
-      const existing = await prisma.flavourNode.findFirst({
-        where: { name: data.name, parentId },
-      });
-      const created = existing
-        ? await prisma.flavourNode.update({ where: { id: existing.id }, data: { sortOrder } })
-        : await prisma.flavourNode.create({
-            data: { ...data, parentId, sortOrder, isGeneric: data.isGeneric || false, drinkTypes: ["WINE", "BEER", "SPIRITS"] },
-          });
-      if (children) await createNodes(children, created.id);
+  // Each seeded note on its drink's tree (Priority 11), as notes the app writes are
+  const { buildWheelTree, indexTree, nodeForNote } = require("../src/services/taxonomyService");
+  let linked = 0;
+  for (const drink of ["WINE", "BEER", "SPIRITS", "SAKE"]) {
+    const nodes = await prisma.flavourNode.findMany({
+      where: { approved: true, drinkTypes: { has: drink } },
+      select: { id: true, name: true, parentId: true, level: true, sortOrder: true, colour: true, aliases: true },
+    });
+    const index = indexTree(buildWheelTree(nodes, drink), new Map(nodes.map((n) => [n.id, n.aliases])));
+    const unlinked = await prisma.tastingNote.findMany({ where: { flavourNodeId: null, bottle: { category: drink } } });
+    for (const note of unlinked) {
+      const flavourNodeId = nodeForNote(note, index);
+      if (!flavourNodeId) continue;
+      await prisma.tastingNote.update({ where: { id: note.id }, data: { flavourNodeId } });
+      linked++;
     }
   }
-
-  await createNodes(taxonomyRoot);
-  console.log("  ✅ Flavour taxonomy seeded");
-
-  // ─── Flavour wheel colours (Priority 14) ───
-  // The poster's starter colour on each node named like one of its clusters (src/utils/wheelColours.js),
-  // unless the node has a colour already: a colour tuned since is kept. Clusters with none are given
-  // one from a fallback palette by the API.
-  const { starterColour } = require("../src/utils/wheelColours");
-  let coloured = 0;
-  for (const node of await prisma.flavourNode.findMany({ where: { colour: null }, select: { id: true, name: true } })) {
-    const colour = starterColour(node.name);
-    if (!colour) continue;
-    await prisma.flavourNode.update({ where: { id: node.id }, data: { colour } });
-    coloured++;
-  }
-  console.log(`  ✅ Flavour wheel colours set on ${coloured} nodes`);
+  console.log(`  ✅ ${linked} tasting notes put on their drink's flavour tree`);
 
   // ─── Phase 3: Cellar Club test data ───
   // Create a test club with a season

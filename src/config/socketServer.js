@@ -323,6 +323,7 @@ async function handleStartGame(socket, gameId) {
     multiplayerType: game.multiplayerType,
     roundTimerSecs: game.roundTimerSecs,
     mode: game.mode,
+    tasteMode: game.tasteMode,
   });
 
   return { started: true };
@@ -1000,6 +1001,7 @@ async function getLobbyState(gameId) {
     status: game.status,
     multiplayerType: game.multiplayerType,
     mode: game.mode,
+    tasteMode: game.tasteMode,
     roundTimerSecs: game.roundTimerSecs,
     maxRounds: game.maxRounds,
     lobbyExpiresAt: game.lobbyExpiresAt,

@@ -54,3 +54,26 @@ test("records nothing for a player with no guesses", async () => {
   expect(prisma.palateCategory.create).not.toHaveBeenCalled();
   expect(prisma.palateSnapshot.upsert).not.toHaveBeenCalled();
 });
+
+describe("by node of the drink's flavour tree (Priority 11)", () => {
+  test("a guess's node is kept on the drink's row, never on the aggregate row", async () => {
+    prisma.palateCategory.findFirst.mockResolvedValue(null);
+
+    await recordGameResults("u1", "g3", { drinkType: "WINE", guesses: [
+      { category: "cherry", nodeId: "wine-d-cherry", isCorrect: true },
+      { category: "cherry", nodeId: "wine-d-cherry", isCorrect: false },
+    ] });
+
+    const created = prisma.palateCategory.create.mock.calls.map(([{ data }]) => data);
+    expect(created.find((r) => r.drinkType === "WINE")).toMatchObject({ category: "cherry", nodeId: "wine-d-cherry", totalGuesses: 2 });
+    expect(created.find((r) => r.drinkType === null)).not.toHaveProperty("nodeId");
+  });
+
+  test("a row keeps its node when a game brings none", async () => {
+    prisma.palateCategory.findFirst.mockResolvedValue({ id: "row", nodeId: "wine-d-cherry", totalGuesses: 1, correctGuesses: 1, gamesAppearedIn: 1 });
+
+    await recordGameResults("u1", "g4", { drinkType: "WINE", guesses: [{ category: "cherry", isCorrect: true }] });
+
+    for (const [{ data }] of prisma.palateCategory.update.mock.calls) expect(data).not.toHaveProperty("nodeId");
+  });
+});

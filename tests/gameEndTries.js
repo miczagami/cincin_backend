@@ -12,10 +12,23 @@ function answerLost(message) {
   return { tryEnd, committed: () => committed };
 }
 
-// A later try of an End: it finds nothing left to end, and the game ended at the time `endedAt`
-// gives (read when the try runs, so it can be the time the first try committed)
+// The fields of `row` a read's `select` asks for (every field, with no select), as the database answers it
+const selected = (row, select) => (select
+  ? Object.fromEntries(Object.entries(row).filter(([field]) => select[field])) : { ...row });
+
+// A later try of an End: it finds nothing left to end, and the game, completed, ended at the time
+// `endedAt` gives (read when the try runs, so it can be the time the first try committed)
 const laterTryFindsEnded = (endedAt) => async (end) => end({
-  game: { updateMany: async () => ({ count: 0 }), findUnique: async () => ({ endedAt: endedAt() }) },
+  game: {
+    updateMany: async () => ({ count: 0 }),
+    findUnique: async ({ select }) => selected({ status: "COMPLETED", endedAt: endedAt() }, select),
+  },
 });
 
-module.exports = { answerLost, laterTryFindsEnded };
+// A later try of an End that finds the game ended otherwise meanwhile: `status` (CANCELLED or
+// EXPIRED), as the sweep left it at `endedAt` (#53)
+const laterTryFindsEndedOtherwise = (status, endedAt) => async (end) => end({
+  game: { updateMany: async () => ({ count: 0 }), findUnique: async ({ select }) => selected({ status, endedAt }, select) },
+});
+
+module.exports = { answerLost, laterTryFindsEnded, laterTryFindsEndedOtherwise };

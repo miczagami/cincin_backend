@@ -169,6 +169,7 @@ app.use("/api/users", require("./routes/users"));
 app.use("/api/games", require("./routes/games"));
 app.use("/api/scan", require("./routes/scan"));
 app.use("/api/bottles", require("./routes/bottles"));
+app.use("/api/taxonomy", require("./routes/taxonomy"));            // flavour wheel tree (Priority 14)
 app.use("/api/clubs", require("./routes/cellarClubs"));
 app.use("/api/consents", require("./routes/consents"));                // Terms, Privacy, marketing consents
 app.use("/api/unsubscribe", require("./routes/unsubscribe"));          // emails' unsubscribe link, no sign-in

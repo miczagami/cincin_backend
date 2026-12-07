@@ -358,6 +358,10 @@ model FlavourNode {
   drinkTypes   DrinkCategory[]
   aiExtended   Boolean         @default(false) // flagged for manual review
   approved     Boolean         @default(true)
+  // Priority 14: the flavour wheel
+  colour       String?         // a cluster's fill on the wheel (#RRGGBB); descriptors take a tint of it
+  sortOrder    Int             @default(0) // order among siblings on the wheel, then by name
+  updatedAt    DateTime        @default(now()) @updatedAt // the wheel's ETag changes with it
 
   parent       FlavourNode?    @relation("FlavourTree", fields: [parentId], references: [id])
   children     FlavourNode[]   @relation("FlavourTree")

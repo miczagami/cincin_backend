@@ -4,6 +4,7 @@ const config = require("../config");
 const palateProfileService = require("./palateProfileService");
 const commerceService = require("./commerceService");
 const aiClient = require("./aiClient");
+const taxonomyService = require("./taxonomyService");
 const { getSetting } = require("./settingsService");
 const { reportError, errorLogText } = require("../monitoring");
 const {
@@ -444,6 +445,13 @@ async function outOfGame(gamePlayerId, optedOut) {
 
 const lobbyExpired = () => new AppError("This game lobby has expired.", 400);
 
+// Why an action on a game that is not in progress (in its lobby, or ended) is refused
+const GAME_NOT_IN_PROGRESS = "Game is not in progress";
+const gameNotInProgress = () => new AppError(GAME_NOT_IN_PROGRESS, 400);
+
+/** Whether a game in `status` has ended otherwise than by an end: cancelled or expired (#53). */
+const endedOtherwise = (status) => status === "CANCELLED" || status === "EXPIRED";
+
 // ═══════════════════════════════════════════
 //  GAME STATE — GET CURRENT (Phase 2)
 // ═══════════════════════════════════════════
@@ -612,7 +620,7 @@ async function getGameState(gameId, userId) {
  * Handles both registered and guest players.
  * Phase 2: Enhanced with AI guess evaluation for free-text.
  */
-async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPlayerId = null } = {}) {
+async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPlayerId = null, flavourNodeId = null } = {}) {
   const game = await prisma.game.findUnique({
     where: { id: gameId },
     include: {
@@ -624,7 +632,7 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
   });
 
   if (!game) throw new AppError("Game not found", 404);
-  if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
+  if (game.status !== "IN_PROGRESS") throw gameNotInProgress();
 
   const currentRound = game.rounds[0];
   if (!currentRound) throw new AppError("No active round", 400);
@@ -663,10 +671,13 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
   }
 
   // --- GUESS EVALUATION ---
-  const { matchedNote, matchType, isSpecific, aiEvaluation } = await evaluateGuess(
+  // A guess picked on the flavour wheel (flavourNodeId) is judged by its node, if it is one of the
+  // bottle's drink's wheel; any other guess, or one with a node that isn't, by its words
+  const { matchedNote, matchType, isSpecific, aiEvaluation, resolvedNodeId } = await evaluateGuess(
     guessText,
     game.bottle.tastingNotes,
-    game
+    game,
+    { flavourNodeId }
   );
 
   const isCorrect = !!matchedNote;
@@ -687,6 +698,7 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
           isSpecific,
           pointsAwarded: points,
           matchedVia: matchType,
+          ...(taxonomyService.schema.guestGuessNode && resolvedNodeId ? { flavourNodeId: resolvedNodeId } : {}),
         },
       }),
       prisma.guestPlayer.update({
@@ -719,6 +731,7 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
         pointsAwarded: points,
         matchedVia: matchType,
         aiEvaluation: aiEvaluation || undefined,
+        ...(taxonomyService.schema.guessNode && resolvedNodeId ? { flavourNodeId: resolvedNodeId } : {}),
       },
     }),
     prisma.gamePlayer.update({
@@ -750,8 +763,13 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
  *   1. Exact match (case-insensitive)
  *   2. Generic category match (via taxonomy)
  *   3. AI evaluation for synonyms, alternate spellings, regional terms
+ *
+ * A guess picked on the flavour wheel (`flavourNodeId`, Priority 14) that is a cluster or descriptor
+ * of the bottle's drink's wheel skips all three: it is judged by its node alone (matchWheelNode), and
+ * resolves to that node (resolvedNodeId) right or wrong. A node that isn't one is ignored, and the
+ * guess is judged by its words as any other.
  */
-async function evaluateGuess(guessText, tastingNotes, game) {
+async function evaluateGuess(guessText, tastingNotes, game, { flavourNodeId = null } = {}) {
   const normalised = guessText.trim().toLowerCase();
 
   // In competitive mode, filter out already-claimed notes
@@ -774,8 +792,24 @@ async function evaluateGuess(guessText, tastingNotes, game) {
     availableNotes = tastingNotes.filter(n => !claimedIds.has(n.id));
   }
 
+  // The wheel's node, if the guess was picked on it and it is one of the bottle's drink's wheel
+  const picked = flavourNodeId && game.bottle?.category
+    ? await taxonomyService.resolveWheelNode(flavourNodeId, game.bottle.category)
+    : null;
+
   if (availableNotes.length === 0) {
-    return { matchedNote: null, matchType: "EXACT", isSpecific: false, aiEvaluation: null };
+    return { matchedNote: null, matchType: "EXACT", isSpecific: false, aiEvaluation: null, resolvedNodeId: picked?.id || null };
+  }
+
+  if (picked) {
+    const found = taxonomyService.matchWheelNode(picked, availableNotes);
+    return {
+      matchedNote: found?.note || null,
+      matchType: found && !found.isSpecific ? "GENERIC_MATCH" : "EXACT",
+      isSpecific: !!found?.isSpecific,
+      aiEvaluation: null,
+      resolvedNodeId: picked.id,
+    };
   }
 
   // Pass 1: Exact match on specific note
@@ -986,7 +1020,7 @@ async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null } 
   // has ended (one cancelled or expired, #48), would complete it, and it would count as played
   const game = await prisma.game.findUnique({ where: { id: gameId }, select: { status: true } });
   if (!game) throw new AppError("Game not found", 404);
-  if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
+  if (game.status !== "IN_PROGRESS") throw gameNotInProgress();
 
   let player;
 
@@ -1071,7 +1105,7 @@ async function advanceGame(gameId, hostId) {
 
   if (!game) throw new AppError("Game not found", 404);
   if (game.hostId !== hostId) throw new AppError("Only host can advance", 403);
-  if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
+  if (game.status !== "IN_PROGRESS") throw gameNotInProgress();
 
   // Build combined ordered player list
   const allPlayers = [
@@ -1238,13 +1272,26 @@ class OverlappingEndFailed extends AppError {
 }
 
 /**
+ * An end of a game that has ended otherwise (cancelled or expired) meanwhile: it is refused as an end
+ * of an ended game is, and is no fault (#53).
+ */
+class GameEndedOtherwise extends AppError {
+  constructor() {
+    super(GAME_NOT_IN_PROGRESS, 400);
+    this.endedOtherwise = true;
+  }
+}
+
+/**
  * End the game with `reason`. Resolves to { game, endedNow, waited, unread }: the game, with its
  * players and guesses, whether this call ended it, whether it waited on another end, and whether
  * the game this call ended could not be read after (then `game` is only its ID and how it ended). Ends of one game
  * run one at a time: an end that comes while another is running waits for it and is answered by
  * how it went: never endedNow, unread as that end was (then with the game it answered with, not read
  * again), and if the game did not end, an OverlappingEndFailed (with waitedOnAnotherEnd set). So of
- * several ends, only the one that ended the game says so.
+ * several ends, only the one that ended the game says so. An end of a game cancelled or expired
+ * before it wrote the game (by the sweep), waiting or not, ends nothing and is refused with a
+ * GameEndedOtherwise (#53).
  * `userId`, the player whose action ended it, if any, names them on a fault that is reported. A
  * failure is tagged for its report (reportTags) with game_end, the end's `reason`, so every caller
  * reports it alike.
@@ -1268,6 +1315,7 @@ async function endOrWaitOnEnd(gameId, reason, { userId }) {
     // It ended the game and couldn't read it (and reported that): this end is answered as it was
     if (ran?.unread) return { game: ran.game, endedNow: false, waited: true, unread: true };
     const game = await findEndedGame(gameId);
+    if (endedOtherwise(game.status)) throw new GameEndedOtherwise();
     if (game.status !== "COMPLETED") throw new OverlappingEndFailed();
     return { game, endedNow: false, waited: true };
   }
@@ -1346,12 +1394,17 @@ async function runEnd(gameId, reason, { userId }) {
       await addBonusPoints(tx, await commerceService.recordSponsoredBonuses(tx, gameId));
       return played;
     }
+    // Only a game an end may complete: one cancelled or expired has ended otherwise, and is left so (#53)
     const { count } = await tx.game.updateMany({
-      where: { id: gameId, status: { not: "COMPLETED" } },
+      where: { id: gameId, status: { in: ["LOBBY", "IN_PROGRESS"] } },
       data: completed,
     });
     if (count || !again) return count;
-    return endedHere(await tx.game.findUnique({ where: { id: gameId }, select: { endedAt: true } })) ? 1 : 0;
+    // A later try that finds nothing to end: the game has completed (by this end's earlier try, whose
+    // answer was lost, or by another end), or ended otherwise meanwhile, which refuses this end
+    const found = await tx.game.findUnique({ where: { id: gameId }, select: { status: true, endedAt: true } });
+    if (endedOtherwise(found?.status)) throw new GameEndedOtherwise();
+    return endedHere(found) ? 1 : 0;
   });
   let triedAgain = false;
   // How the game ended, as the check after the last failure read it
@@ -1361,6 +1414,7 @@ async function runEnd(gameId, reason, { userId }) {
     try {
       transitioned = await endInOneTransaction({ again: triedAgain });
     } catch (err) {
+      if (err.endedOtherwise) throw err;
       if (tries < END_TRIES) {
         triedAgain = true;
         console.warn(`[Game] ending game ${gameId} failed, trying again: ${err.message}`);
@@ -1369,6 +1423,8 @@ async function runEnd(gameId, reason, { userId }) {
       checked = await prisma.game.findUnique({
         where: { id: gameId }, select: { status: true, endedAt: true, endReason: true },
       }).catch(() => null);
+      // The game was cancelled or expired meanwhile: this end ended nothing, and is refused, not failed
+      if (endedOtherwise(checked?.status)) throw new GameEndedOtherwise();
       if (checked?.status !== "COMPLETED") throw err;
       transitioned = endedHere(checked) ? 1 : 0;
     }
@@ -1393,6 +1449,9 @@ async function runEnd(gameId, reason, { userId }) {
     unread = true;
     return { id: gameId, ...(endedNow ? completed : { status: "COMPLETED", ...checked }) };
   });
+
+  // Nothing was ended: the game was cancelled or expired before this end's first try wrote it
+  if (!endedNow && endedOtherwise(game.status)) throw new GameEndedOtherwise();
 
   // Update palate profile stats + trend snapshots for registered players. The game has ended by
   // now, and ending it again would find nothing to end, so a fault here is reported, not passed on.
@@ -1422,11 +1481,11 @@ async function hostEndGame(gameId, hostId) {
   const game = await prisma.game.findUnique({ where: { id: gameId } });
   if (!game) throw new AppError("Game not found", 404);
   if (game.hostId !== hostId) throw new AppError("Only the host can end the game", 403);
-  if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
+  if (game.status !== "IN_PROGRESS") throw gameNotInProgress();
 
   // A failed end reaches the error handler, which reports it tagged as endGameOnce tags it
   const { game: ended, endedNow, waited, unread } = await endGameOnce(gameId, "HOST_ENDED", { userId: hostId });
-  if (!endedNow && !waited) throw new AppError("Game is not in progress", 400);
+  if (!endedNow && !waited) throw gameNotInProgress();
   return { game: ended, endedNow, unread };
 }
 
@@ -1440,7 +1499,7 @@ async function getResults(gameId, userId) {
   // Allow access for players, guests (via host), and via share token
   if (!isInGame(game, userId)) throw new AppError("You are not in this game", 403);
 
-  return resultsOf(game);
+  return withWheelNodes(resultsOf(game), game);
 }
 
 /** Whether `userId` is in `game` (a row with its hostId and players): its host or a registered player. */
@@ -1450,7 +1509,8 @@ function isInGame(game, userId) {
 
 /** A game's results, as everyone in it is shown them, with no viewer to check: for its share link. */
 async function getGameResults(gameId) {
-  return resultsOf(await findResultsGame(gameId));
+  const game = await findResultsGame(gameId);
+  return withWheelNodes(resultsOf(game), game);
 }
 
 /**
@@ -1459,7 +1519,7 @@ async function getGameResults(gameId) {
  */
 async function getRoomResults(gameId) {
   const game = await findResultsGame(gameId);
-  return { results: resultsOf(game), isInGame: (userId) => isInGame(game, userId) };
+  return { results: await withWheelNodes(resultsOf(game), game), isInGame: (userId) => isInGame(game, userId) };
 }
 
 /** The game, as its results are built from: its bottle, and its players and guests with their guesses. */
@@ -1587,6 +1647,48 @@ function resultsOf(game) {
     })),
     noteReveal,
     affiliateLinks: game.bottle.affiliateLinks,
+  };
+}
+
+/**
+ * `results` (resultsOf's) with the flavour wheel's node for each revealed note and each guess
+ * (flavourNodeId, null where the wheel has none), so the app can draw the reveal on the wheel. The
+ * game is over by then, so this gives nothing away. Without the taxonomy (it can't be read), the
+ * results go out as they are, with no nodes.
+ */
+async function withWheelNodes(results, game) {
+  let index;
+  try {
+    index = taxonomyService.indexTree(await taxonomyService.getWheelTree(game.bottle.category));
+  } catch (err) {
+    console.error("[results] flavour wheel nodes not added:", err.message);
+    return results;
+  }
+  return {
+    ...results,
+    noteReveal: results.noteReveal.map((note) => ({
+      ...note,
+      flavourNodeId: taxonomyService.noteNodeId(
+        { ...note, flavourNodeId: game.bottle.tastingNotes.find((n) => n.id === note.id)?.flavourNodeId },
+        index
+      ),
+    })),
+    leaderboard: results.leaderboard.map((player) => {
+      // The player's guesses as stored, in the order resultsOf listed them
+      const stored = (player.type === "guest"
+        ? game.guestPlayers.find((g) => g.displayName === player.displayName)
+        : game.players.find((p) => p.userId === player.userId))?.guesses || [];
+      return {
+        ...player,
+        guesses: player.guesses.map((guess, i) => ({
+          ...guess,
+          flavourNodeId: taxonomyService.guessNodeId(
+            { guessText: guess.guessText, flavourNodeId: stored[i]?.flavourNodeId },
+            index
+          ),
+        })),
+      };
+    }),
   };
 }
 
@@ -1779,7 +1881,10 @@ async function processOfflineGame(queueId) {
     for (const round of payload.rounds || []) {
       for (const turn of round.guesses || []) {
         if (turn.optOut === true) await optOut(game.id, queued.userId, offlineGuesser(game, turn));
-        else await submitGuess(game.id, queued.userId, turn.guessText, offlineGuesser(game, turn));
+        else await submitGuess(game.id, queued.userId, turn.guessText, {
+          ...offlineGuesser(game, turn),
+          flavourNodeId: typeof turn.flavourNodeId === "string" ? turn.flavourNodeId : null,
+        });
 
         // Advance turn between each guess in pass-the-phone
         if (game.multiplayerType === "PASS_THE_PHONE") {
@@ -1971,6 +2076,7 @@ module.exports = {
   autoSkipTurn,
   hostEndGame,
   endGameOnce,
+  gameNotInProgress,
   getResults,
   getGameResults,
   getRoomResults,

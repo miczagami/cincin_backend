@@ -318,21 +318,38 @@ async function main() {
     ]},
   ];
 
+  // Siblings keep the order they are listed in here on the flavour wheel (sortOrder, Priority 14)
   async function createNodes(nodes, parentId = null) {
-    for (const node of nodes) {
+    for (const [sortOrder, node] of nodes.entries()) {
       const { children, ...data } = node;
       const existing = await prisma.flavourNode.findFirst({
         where: { name: data.name, parentId },
       });
-      const created = existing || await prisma.flavourNode.create({
-        data: { ...data, parentId, isGeneric: data.isGeneric || false, drinkTypes: ["WINE", "BEER", "SPIRITS"] },
-      });
+      const created = existing
+        ? await prisma.flavourNode.update({ where: { id: existing.id }, data: { sortOrder } })
+        : await prisma.flavourNode.create({
+            data: { ...data, parentId, sortOrder, isGeneric: data.isGeneric || false, drinkTypes: ["WINE", "BEER", "SPIRITS"] },
+          });
       if (children) await createNodes(children, created.id);
     }
   }
 
   await createNodes(taxonomyRoot);
   console.log("  ✅ Flavour taxonomy seeded");
+
+  // ─── Flavour wheel colours (Priority 14) ───
+  // The poster's starter colour on each node named like one of its clusters (src/utils/wheelColours.js),
+  // unless the node has a colour already: a colour tuned since is kept. Clusters with none are given
+  // one from a fallback palette by the API.
+  const { starterColour } = require("../src/utils/wheelColours");
+  let coloured = 0;
+  for (const node of await prisma.flavourNode.findMany({ where: { colour: null }, select: { id: true, name: true } })) {
+    const colour = starterColour(node.name);
+    if (!colour) continue;
+    await prisma.flavourNode.update({ where: { id: node.id }, data: { colour } });
+    coloured++;
+  }
+  console.log(`  ✅ Flavour wheel colours set on ${coloured} nodes`);
 
   // ─── Phase 3: Cellar Club test data ───
   // Create a test club with a season

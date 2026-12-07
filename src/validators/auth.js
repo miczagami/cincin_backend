@@ -86,7 +86,7 @@ const socialLoginChecks = withConsents([
     .isLength({ min: 1, max: 50 }),
 ]);
 
-// Finishing an Apple sign-up from the agreement step (backend#46)
+// Finishing an Apple or Google sign-up from the agreement step (backend#46, #55)
 const socialSignUpCompleteChecks = withConsents([
   body("signupToken")
     .isString().withMessage("Sign-up token required")

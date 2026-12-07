@@ -145,3 +145,93 @@ describe("the marketing suppression group", () => {
     expect(msg).not.toHaveProperty("asm");
   });
 });
+
+describe("a club passing to the player (#50)", () => {
+  const HANDED_OVER = {
+    type: "club_handed_to_you",
+    title: "You now run <b>Reds</b> & co",
+    body: "<b>Reds</b> & co's admin has left, so the club has passed to you.",
+    data: { clubId: "club-1" },
+  };
+
+  test("is emailed, with the club's name (which its admin chose) escaped, and a button to the club", async () => {
+    prisma.user.findUnique.mockResolvedValue(player());
+
+    const result = await notificationService.createNotification("user-1", HANDED_OVER);
+
+    expect(result.emailSent).toBe(true);
+    const { html } = mockSend.mock.calls.at(-1)[0];
+    expect(html).toContain("You now run &lt;b&gt;Reds&lt;/b&gt; &amp; co");
+    expect(html).not.toContain("<b>Reds</b>");
+    expect(html).toContain(`${config.appUrl}/clubs/club-1`);
+  });
+
+  test("reaches a player who turned club notifications off in the app only", async () => {
+    prisma.user.findUnique.mockResolvedValue(player({ notifCellarClubActivity: false }));
+
+    await notificationService.createNotification("user-1", HANDED_OVER);
+
+    expect(prisma.notification.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ type: "club_handed_to_you", channel: "in_app" }),
+    }));
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  test("isn't emailed to a player who turned notification emails off", async () => {
+    prisma.user.findUnique.mockResolvedValue(player({ notifEmail: false }));
+
+    const result = await notificationService.createNotification("user-1", HANDED_OVER);
+
+    expect(result.emailSent).toBe(false);
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+});
+
+// Players choose the names that notifications carry (a season's name, a display name), so an
+// email shows them as text: markup in one must not become part of mail sent from CinCin
+describe("player-chosen text in an email", () => {
+  test("a season_ended email shows its title and body escaped", async () => {
+    prisma.user.findUnique.mockResolvedValue(player());
+
+    const result = await notificationService.createNotification("user-1", {
+      type: "season_ended",
+      title: "<b>Reds</b> & Whites has ended!",
+      body: "<b>Sam</b> & co wins with 42 points!",
+      data: { clubId: "club-1", seasonId: "season-1" },
+    });
+
+    expect(result.emailSent).toBe(true);
+    const { html } = mockSend.mock.calls.at(-1)[0];
+    expect(html).toContain("&lt;b&gt;Reds&lt;/b&gt; &amp; Whites has ended!");
+    expect(html).toContain("&lt;b&gt;Sam&lt;/b&gt; &amp; co wins with 42 points!");
+    expect(html).not.toContain("<b>");
+  });
+
+  // game_invite has no builder of its own, so it stands for the generic email
+  test.each([
+    "game_invite", "monthly_palate_wrapped", "quarterly_summary", "season_end_report",
+    "payment_failed", "club_membership_reduced",
+  ])("a %s email shows its title and body escaped", (type) => {
+    const html = notificationService.buildEmailHtml(type, {
+      title: `<img src="https://evil.test/x.png"> & title`,
+      body: `<a href="https://evil.test">Claim</a> & body`,
+      data: {},
+    });
+
+    expect(html).toContain("&lt;img src=&quot;https://evil.test/x.png&quot;&gt; &amp; title");
+    expect(html).toContain("&lt;a href=&quot;https://evil.test&quot;&gt;Claim&lt;/a&gt; &amp; body");
+    expect(html).not.toMatch(/<img|<a href="https:\/\/evil/);
+  });
+
+  test("a season-end email shows the club and champion it is given escaped", () => {
+    const html = notificationService.buildEmailHtml("season_end_report", {
+      title: "Season over", body: "Results are in.",
+      data: { clubName: "<i>Reds</i>", champion: "<i>Sam</i>", championScore: "<i>42</i>" },
+    });
+
+    expect(html).toContain("&lt;i&gt;Reds&lt;/i&gt;");
+    expect(html).toContain("&lt;i&gt;Sam&lt;/i&gt;");
+    expect(html).toContain("&lt;i&gt;42&lt;/i&gt; points");
+    expect(html).not.toContain("<i>");
+  });
+});

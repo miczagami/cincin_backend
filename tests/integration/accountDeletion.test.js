@@ -358,6 +358,24 @@ test("a club the deleted player runs passes to its longest-standing member, and 
   expect(asAlex.isAdmin).toBe(true);
   expect(asAlex.members.map(({ userId }) => userId)).not.toContain(player.id);
   expect(await prisma.clubActivity.count({ where: { clubId: club.id, type: "MEMBER_LEFT", actorId: player.id } })).toBe(1);
+  // Alex is told she now runs it (#50); Sam, still a plain member, is told nothing
+  const handedOver = (member) => prisma.notification.findMany({
+    where: { userId: member.id, type: "club_handed_to_you" }, select: { title: true, data: true },
+  });
+  expect(await handedOver(alex)).toEqual([
+    { title: "You now run Her club", data: expect.objectContaining({ clubId: club.id, appPath: `/clubs/${club.id}` }) },
+  ]);
+  expect(await handedOver(sam)).toEqual([]);
+});
+
+test("a club the deleted player runs alone is archived without telling anyone it passed to them", async () => {
+  const player = await subscriber();
+  const club = await clubRunBy(player);
+
+  await deleteAccountOf(player);
+
+  expect((await prisma.cellarClub.findUnique({ where: { id: club.id } })).archivedAt).toEqual(expect.any(Date));
+  expect(await prisma.notification.count({ where: { type: "club_handed_to_you", data: { path: ["clubId"], equals: club.id } } })).toBe(0);
 });
 
 test("a club the deleted player still runs though a downgrade took her out of it is handed over too", async () => {

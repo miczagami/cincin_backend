@@ -133,6 +133,7 @@ const CATEGORY_PREF_MAP = {
   club_game_approved: "notifCellarClubActivity",
   club_game_rejected: "notifCellarClubActivity",
   club_member_joined: "notifCellarClubActivity",
+  club_handed_to_you: "notifCellarClubActivity",
   club_game_open: "notifCellarClubActivity",
   season_ending: "notifSeasonReminders",
   season_ended: "notifSeasonReminders",
@@ -163,6 +164,7 @@ const NOTIFICATION_KINDS = {
   club_game_approved: KIND.SERVICE,
   club_game_rejected: KIND.SERVICE,
   club_member_joined: KIND.SERVICE,
+  club_handed_to_you: KIND.SERVICE, // a club passed to the player when its admin left (#50)
   club_game_open: KIND.SERVICE, // a game opened for the player's club to join
   club_removed: KIND.SERVICE,
   season_ending: KIND.SERVICE,
@@ -200,6 +202,7 @@ const EMAIL_TYPES = [
   "payment_failed",
   "season_ended",
   "club_membership_reduced",
+  "club_handed_to_you", // the player now runs a club, which they may not see in the app for a while
   "monthly_palate_wrapped",
   "quarterly_summary",
   "season_end_report",
@@ -727,6 +730,9 @@ async function sendAccountEmail(email, { userId, type, subject, heading, body, a
  * Map notification type → SendGrid Dynamic Template ID.
  * These template IDs must be created in the SendGrid dashboard.
  * Falls back to inline HTML if no template is configured.
+ * The data a template gets (title, body, flattenData's fields) is not escaped here and carries names
+ * players choose: a template must show it with double braces ({{title}}), which SendGrid escapes,
+ * never triple braces ({{{title}}}), which put it in the email as HTML.
  */
 function getTemplateId(type) {
   const templates = {
@@ -783,6 +789,8 @@ function buildEmailContent(type, { title, body, data }) {
       return buildPaymentFailedEmail({ title, body, data, deepLink });
     case "club_membership_reduced":
       return buildMembershipReducedEmail({ title, body, data, deepLink });
+    case "club_handed_to_you":
+      return buildClubHandedOverEmail({ title, body, deepLink });
     default:
       return buildGenericEmail({ title, body, deepLink });
   }
@@ -890,11 +898,11 @@ function emailWrapper(content, { unsubscribeUrl } = {}) {
  * Monthly Palate Wrapped email — shareable card-style design.
  */
 function buildWrappedEmail({ title, body, data, deepLink }) {
-  const gamesPlayed = data?.gamesPlayed || "—";
-  const accuracy = data?.accuracy || "—";
-  const topStrength = data?.topStrength || "—";
-  const biggestMiss = data?.biggestMiss || "—";
-  const period = data?.period || "This Month";
+  const gamesPlayed = escapeHtml(data?.gamesPlayed || "—");
+  const accuracy = escapeHtml(data?.accuracy || "—");
+  const topStrength = escapeHtml(data?.topStrength || "—");
+  const biggestMiss = escapeHtml(data?.biggestMiss || "—");
+  const period = escapeHtml(data?.period || "This Month");
 
   return `
     <!-- Period badge -->
@@ -902,7 +910,7 @@ function buildWrappedEmail({ title, body, data, deepLink }) {
       Palate Wrapped · ${period}
     </p>
     <h1 style="font-size:24px;font-weight:900;color:#FFFFFF;margin:0 0 24px;text-align:center;">
-      ${title}
+      ${escapeHtml(title)}
     </h1>
 
     <!-- Stat cards row -->
@@ -943,7 +951,7 @@ function buildWrappedEmail({ title, body, data, deepLink }) {
     </table>
 
     <p style="font-size:14px;color:#D4D4D4;line-height:1.6;margin:0 0 24px;">
-      ${body}
+      ${escapeHtml(body)}
     </p>
 
     <!-- CTA -->
@@ -961,20 +969,20 @@ function buildWrappedEmail({ title, body, data, deepLink }) {
  * Quarterly Summary email.
  */
 function buildQuarterlySummaryEmail({ title, body, data, deepLink }) {
-  const quarter = data?.quarter || "Q?";
-  const gamesPlayed = data?.gamesPlayed || "—";
-  const bottlesScanned = data?.bottlesScanned || "—";
-  const newFlavours = data?.newFlavours || "—";
+  const quarter = escapeHtml(data?.quarter || "Q?");
+  const gamesPlayed = escapeHtml(data?.gamesPlayed || "—");
+  const bottlesScanned = escapeHtml(data?.bottlesScanned || "—");
+  const newFlavours = escapeHtml(data?.newFlavours || "—");
 
   return `
     <p style="font-size:11px;color:#22D3EE;text-transform:uppercase;letter-spacing:2px;font-weight:700;margin:0 0 8px;text-align:center;">
       Quarterly Summary · ${quarter}
     </p>
     <h1 style="font-size:24px;font-weight:900;color:#FFFFFF;margin:0 0 16px;text-align:center;">
-      ${title}
+      ${escapeHtml(title)}
     </h1>
     <p style="font-size:14px;color:#D4D4D4;line-height:1.6;margin:0 0 24px;text-align:center;">
-      ${body}
+      ${escapeHtml(body)}
     </p>
 
     <!-- Quick stats -->
@@ -1008,22 +1016,23 @@ function buildQuarterlySummaryEmail({ title, body, data, deepLink }) {
 }
 
 /**
- * Season End / Season End Report email.
+ * Season End / Season End Report email. Its heading is the club's name when `data` carries it,
+ * else the notification's title (which names the season).
  */
-function buildSeasonEndEmail({ body, data, deepLink }) {
-  const clubName = data?.clubName || "Your Club";
-  const champion = data?.champion || "—";
-  const championScore = data?.championScore || "—";
+function buildSeasonEndEmail({ title, body, data, deepLink }) {
+  const heading = escapeHtml(data?.clubName || title || "Your Club");
+  const champion = escapeHtml(data?.champion || "—");
+  const championScore = escapeHtml(data?.championScore || "—");
 
   return `
     <p style="font-size:11px;color:#22D3EE;text-transform:uppercase;letter-spacing:2px;font-weight:700;margin:0 0 8px;text-align:center;">
       Season Complete
     </p>
     <h1 style="font-size:24px;font-weight:900;color:#FFFFFF;margin:0 0 8px;text-align:center;">
-      ${clubName}
+      ${heading}
     </h1>
     <p style="font-size:14px;color:#D4D4D4;line-height:1.6;margin:0 0 24px;text-align:center;">
-      ${body}
+      ${escapeHtml(body)}
     </p>
 
     <!-- Champion spotlight -->
@@ -1058,10 +1067,10 @@ function buildPaymentFailedEmail({ title, body, deepLink }) {
       <span style="display:inline-block;width:48px;height:48px;border-radius:50%;background-color:rgba(248,113,113,0.15);line-height:48px;font-size:24px;">⚠️</span>
     </div>
     <h1 style="font-size:22px;font-weight:900;color:#FFFFFF;margin:0 0 12px;text-align:center;">
-      ${title}
+      ${escapeHtml(title)}
     </h1>
     <p style="font-size:14px;color:#D4D4D4;line-height:1.6;margin:0 0 24px;text-align:center;">
-      ${body}
+      ${escapeHtml(body)}
     </p>
     <p style="font-size:13px;color:#A3A3A3;line-height:1.5;margin:0 0 24px;text-align:center;">
       Please update your payment method to keep your Pro subscription active.
@@ -1084,10 +1093,10 @@ function buildPaymentFailedEmail({ title, body, deepLink }) {
 function buildMembershipReducedEmail({ title, body }) {
   return `
     <h1 style="font-size:22px;font-weight:900;color:#FFFFFF;margin:0 0 12px;text-align:center;">
-      ${title}
+      ${escapeHtml(title)}
     </h1>
     <p style="font-size:14px;color:#D4D4D4;line-height:1.6;margin:0 0 24px;text-align:center;">
-      ${body}
+      ${escapeHtml(body)}
     </p>
     <p style="font-size:13px;color:#A3A3A3;line-height:1.5;margin:0 0 24px;text-align:center;">
       As a Free member, you can be in 1 Cellar Club. Upgrade to Pro for unlimited club memberships.
@@ -1104,15 +1113,46 @@ function buildMembershipReducedEmail({ title, body }) {
 }
 
 /**
+ * A club has passed to the player (#50). Its title and body carry the club's name, which its admin
+ * chose, so both are escaped.
+ */
+function buildClubHandedOverEmail({ title, body, deepLink }) {
+  return `
+    <h1 style="font-size:22px;font-weight:900;color:#FFFFFF;margin:0 0 16px;">
+      ${escapeHtml(title)}
+    </h1>
+    <p style="font-size:14px;color:#D4D4D4;line-height:1.6;margin:0 0 24px;">
+      ${escapeHtml(body)}
+    </p>
+
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+      <tr>
+        <td align="center">
+          <a href="${deepLink}" class="btn">Open your club</a>
+        </td>
+      </tr>
+    </table>
+  `;
+}
+
+/**
+ * `text` safe to put in an email's HTML. Notification titles, bodies and data carry names players
+ * choose (a club's, a season's, a display name), so every builder shows them through this.
+ */
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+/**
  * Generic notification email.
  */
 function buildGenericEmail({ title, body, deepLink }) {
   return `
     <h1 style="font-size:22px;font-weight:900;color:#FFFFFF;margin:0 0 16px;">
-      ${title}
+      ${escapeHtml(title)}
     </h1>
     <p style="font-size:14px;color:#D4D4D4;line-height:1.6;margin:0 0 24px;">
-      ${body}
+      ${escapeHtml(body)}
     </p>
 
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0">

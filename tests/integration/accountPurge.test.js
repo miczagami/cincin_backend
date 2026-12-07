@@ -129,6 +129,74 @@ function playedGame(players) {
   });
 }
 
+/**
+ * A finished pass-the-phone game `host` hosted, with guests named `names` (each with one guess), and
+ * the registered `players` beside the host.
+ */
+async function gameWithGuests(host, names, players = []) {
+  const game = await prisma.game.create({
+    data: {
+      hostId: host.id,
+      bottleId: BOTTLE_ID,
+      gameCode: newGameCode(),
+      status: "COMPLETED",
+      multiplayerType: "PASS_THE_PHONE",
+      players: { create: [host, ...players].map((p, i) => ({ userId: p.id, playerOrder: i, totalScore: 5 })) },
+      guestPlayers: {
+        create: names.map((displayName, i) => ({ displayName, playerOrder: players.length + 1 + i, totalScore: 7 - i })),
+      },
+      rounds: { create: { roundNumber: 1 } },
+    },
+    include: { guestPlayers: true, rounds: true },
+  });
+  for (const guest of game.guestPlayers) {
+    await prisma.guestGuess.create({ data: { roundId: game.rounds[0].id, guestPlayerId: guest.id, guessText: "cherry", isCorrect: true, pointsAwarded: 3 } });
+  }
+  return game;
+}
+
+/** The guests of the game `gameId`, in the order they played: their names, scores and points guessed. */
+async function guestsIn(gameId) {
+  const guests = await prisma.guestPlayer.findMany({
+    where: { gameId },
+    orderBy: { playerOrder: "asc" },
+    select: { displayName: true, totalScore: true, guesses: { select: { pointsAwarded: true } } },
+  });
+  return guests.map(({ guesses, ...guest }) => ({ ...guest, points: guesses.map((g) => g.pointsAwarded) }));
+}
+
+test("the guests in the games a deleted host hosted are named Guest 1, Guest 2 within each game, and keep their guesses and scores", async () => {
+  const host = await deletedPlayer({ daysAgo: 31 });
+  const first = await gameWithGuests(host, ["Sam Citizen", "Alex Smith"]);
+  const second = await gameWithGuests(host, ["Jo Bloggs"]);
+
+  await purgeDeletedAccounts();
+
+  expect(await guestsIn(first.id)).toEqual([
+    { displayName: "Guest 1", totalScore: 7, points: [3] },
+    { displayName: "Guest 2", totalScore: 6, points: [3] },
+  ]);
+  expect(await guestsIn(second.id)).toEqual([{ displayName: "Guest 1", totalScore: 7, points: [3] }]);
+});
+
+test("the guests in another player's game keep their names, even when the deleted player played in it", async () => {
+  const deleted = await deletedPlayer({ daysAgo: 31 });
+  const theirs = await gameWithGuests(await createUser(), ["Kept Name"], [deleted]);
+
+  await purgeDeletedAccounts();
+
+  expect(await guestsIn(theirs.id)).toEqual([{ displayName: "Kept Name", totalScore: 7, points: [3] }]);
+});
+
+test("a host still within the grace period keeps their guests' names", async () => {
+  const host = await deletedPlayer({ daysAgo: 29 });
+  const game = await gameWithGuests(host, ["Sam Citizen"]);
+
+  await purgeDeletedAccounts();
+
+  expect(await guestsIn(game.id)).toEqual([{ displayName: "Sam Citizen", totalScore: 7, points: [3] }]);
+});
+
 /** Records of the player's own: what they did and what CinCin worked out or sent them. */
 async function ownRecords(player) {
   const userId = player.id;

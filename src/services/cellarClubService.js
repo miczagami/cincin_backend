@@ -375,11 +375,11 @@ async function leaveEveryClub(userId) {
  * would archive it. A club already archived, or no longer theirs, is only left.
  */
 async function handOverAndLeave(clubId, userId) {
-  const { archived, left, to } = await prisma.$transaction(async (tx) => {
+  const { archived, left, to, name } = await prisma.$transaction(async (tx) => {
     // One hand-over of a club at a time; another waits here, then finds it handed over. Not FOR
     // UPDATE: that would also hold up activity written for the club (its foreign key) meanwhile
     await tx.$queryRaw`SELECT id FROM cellar_clubs WHERE id = ${clubId} FOR NO KEY UPDATE`;
-    const club = await tx.cellarClub.findUnique({ where: { id: clubId }, select: { adminId: true, archivedAt: true } });
+    const club = await tx.cellarClub.findUnique({ where: { id: clubId }, select: { name: true, adminId: true, archivedAt: true } });
     let archived = false;
     let to = null;
     if (club.adminId === userId && !club.archivedAt) {
@@ -391,11 +391,49 @@ async function handOverAndLeave(clubId, userId) {
     }
     await tx.cellarMember.updateMany({ where: { clubId, userId, role: "ADMIN" }, data: { role: "MEMBER" } });
     const { count } = await tx.cellarMember.updateMany({ where: { clubId, userId, leftAt: null }, data: { leftAt: new Date() } });
-    return { archived, left: count === 1, to };
+    return { archived, left: count === 1, to, name: club.name };
   });
   if (archived) await createActivity(clubId, "SEASON_ENDED", userId, { reason: "club_archived" });
   if (left) await recordLeaving(clubId, userId);
+  if (to) await tellNewAdmin(to, { clubId, name });
   return { archived, to };
+}
+
+/**
+ * Tell the member a club has just passed to that they now run it (#50), in the app and by email, as
+ * their club notification settings allow. The club has passed to them already: a failure to tell
+ * them is logged, and doesn't fail the deletion or downgrade that handed it over.
+ */
+async function tellNewAdmin(userId, { clubId, name }) {
+  const notificationService = require("./notificationService");
+  try {
+    await notificationService.createNotification(userId, {
+      type: "club_handed_to_you",
+      title: `You now run ${name}`,
+      body: `${name}'s admin has left, so the club has passed to you as its longest-standing member. You can now approve its games, manage its members and archive it.`,
+      data: { clubId },
+    });
+  } catch (err) {
+    console.error(`[Clubs] Telling user ${userId} they now run club ${clubId} failed:`, err.message);
+  }
+}
+
+/**
+ * Take the player out of a club because their plan no longer allows it (a downgrade to Free, #59).
+ * A club they run passes on as it does when its admin deletes their account (handOverAndLeave);
+ * one they only belong to they just leave, with nothing in its feed. Resolves to whether it was a
+ * club they ran.
+ */
+async function leaveOverPlanLimit(clubId, userId) {
+  // Only as a plain member of a club they don't run: one made its admin meanwhile (a club handed
+  // to them) waits on this row, and is then handed over in turn below
+  const { count } = await prisma.cellarMember.updateMany({
+    where: { clubId, userId, leftAt: null, role: { not: "ADMIN" }, club: { adminId: { not: userId } } },
+    data: { leftAt: new Date() },
+  });
+  if (count === 1) return false;
+  const { archived, to } = await handOverAndLeave(clubId, userId);
+  return archived || to !== null;
 }
 
 /** Make the club's longest-standing member its admin, within `tx`: their user ID, or null when nobody can be. */
@@ -1313,6 +1351,7 @@ module.exports = {
   joinClub,
   leaveClub,
   leaveEveryClub,
+  leaveOverPlanLimit,
   removeMember,
   // Game approval
   tagGameToClub,

@@ -72,6 +72,7 @@ const SENT = [
   ["payment_failed", { action: "update_payment" }], // services/subscriptionService.js
   ["club_membership_reduced", { clubsRemoved: 2 }],
   ["club_member_joined", { clubId: "club-1" }], // services/cellarClubService.js
+  ["club_handed_to_you", { clubId: "club-1" }],
   ["club_removed", { clubId: "club-1" }],
   ["club_game_submitted", { clubId: "club-1", gameId: "g-1" }],
   ["club_game_approved", { clubId: "club-1", gameId: "g-1" }],

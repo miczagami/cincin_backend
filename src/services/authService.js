@@ -170,9 +170,10 @@ async function login({ email, password }) {
  * Identity comes only from the verified provider ID token.
  * Creates an account if none exists, logs in if it does.
  *
- * A new Apple identity that sends no consents gets a sign-up token instead of an account (backend#46):
- * Apple's identity token expires quickly and is meant to be verified once, so the app can't hold it
- * while the player is on the agreement step. The app finishes with completeSocialSignUp.
+ * A new identity that sends no consents gets a sign-up token instead of an account (backend#46 for
+ * Apple, #55 for Google): Apple's identity token expires quickly and is meant to be verified once,
+ * and neither provider's token should sit in the app while the player is on the agreement step. The
+ * app finishes with completeSocialSignUp. One that sends its consents is created in one call.
  */
 async function socialLogin({ provider, token, displayName, consents }, context = {}) {
   const identity = await verifyIdToken(provider, token);
@@ -183,11 +184,9 @@ async function socialLogin({ provider, token, displayName, consents }, context =
     if (!identity.email || !identity.emailVerified) {
       throw new AppError("A verified email is required to create an account", 400);
     }
-    if (provider === "APPLE" && consents === undefined) {
+    if (consents === undefined) {
       return { needsConsent: true, signupToken: signSignUpToken(provider, identity, displayName) };
     }
-    // Google answers before the app's agreement step: a new account is refused with
-    // consent_required, and the app sends the same sign-in again with the consents (decision 1, B)
     requireDocumentsAgreed(consents);
     user = await createSocialAccount(provider, identity, displayName, consents, context);
   } else if (user.deletedAt) {
@@ -198,7 +197,7 @@ async function socialLogin({ provider, token, displayName, consents }, context =
 }
 
 /**
- * Finish an Apple sign-up from the agreement step: the sign-up token a first sign-in got
+ * Finish an Apple or Google sign-up from the agreement step: the sign-up token a first sign-in got
  * (socialLogin) and the consents the player gave. Creates the account with its consents.
  */
 async function completeSocialSignUp({ signupToken, displayName, consents }, context = {}) {
@@ -264,11 +263,13 @@ const SIGNUP_TOKEN_EXPIRY = "10m";
 
 /**
  * A sign-up token for a new social identity the provider has just verified: it names the provider's
- * subject and the verified email (and the name the app sent, if any), for the agreement step to finish.
+ * subject and the verified email, and the name the app sent or else the one the provider gave
+ * (Google gives one, Apple doesn't), for the agreement step to finish.
  */
 function signSignUpToken(provider, identity, displayName) {
+  const name = displayName || identity.name;
   return jwt.sign(
-    { type: "social_signup", provider, email: identity.email, ...(displayName && { displayName }) },
+    { type: "social_signup", provider, email: identity.email, ...(name && { displayName: name }) },
     config.jwt.secret,
     { subject: identity.providerUserId, expiresIn: SIGNUP_TOKEN_EXPIRY, jwtid: crypto.randomUUID() }
   );

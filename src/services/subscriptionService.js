@@ -500,7 +500,9 @@ async function activateSubscription(userId, subscription, eventId) {
 /**
  * When downgrading from Pro to Free, reduce club memberships to the Free limit (1 unless staff
  * change it). User is notified and must choose which club to keep (handled client-side).
- * For now, we keep the oldest memberships and leave the rest.
+ * For now, we keep the oldest memberships and leave the rest. A club they run among the rest passes
+ * to its longest-standing member, or is archived with nobody left to run it, as when its admin
+ * deletes their account (#59).
  */
 async function handleDowngradeClubMemberships(userId) {
   const { getSetting } = require("./settingsService");
@@ -512,21 +514,23 @@ async function handleDowngradeClubMemberships(userId) {
 
   if (memberships.length <= maxClubs) return;
 
-  // Keep the oldest memberships, mark others as left
+  // Keep the oldest memberships, leave the others
+  const { leaveOverPlanLimit } = require("./cellarClubService");
   const toLeave = memberships.slice(maxClubs);
+  let ran = 0;
   for (const m of toLeave) {
-    await prisma.cellarMember.update({
-      where: { id: m.id },
-      data: { leftAt: new Date() },
-    });
+    if (await leaveOverPlanLimit(m.clubId, userId)) ran += 1;
   }
+  const passedOn = ran === 0 ? ""
+    : ran === 1 ? " The club you ran has passed to its longest-standing member, or been archived if no one else was in it."
+    : " The clubs you ran have passed to their longest-standing members, or been archived where no one else was in them.";
 
   // Notify user
   const notificationService = require("./notificationService");
   await notificationService.createNotification(userId, {
     type: "club_membership_reduced",
     title: "Club memberships updated",
-    body: `Your free account is limited to ${maxClubs} Cellar Club${maxClubs === 1 ? "" : "s"}. You've been removed from ${toLeave.length} club(s). Upgrade to Pro for unlimited clubs.`,
+    body: `Your free account is limited to ${maxClubs} Cellar Club${maxClubs === 1 ? "" : "s"}. You've been removed from ${toLeave.length} club(s).${passedOn} Upgrade to Pro for unlimited clubs.`,
     data: { clubsRemoved: toLeave.length },
   });
 }

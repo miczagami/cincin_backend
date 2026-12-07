@@ -10,6 +10,7 @@
 const express = require("express");
 const router = express.Router();
 const gameService = require("../services/gameService");
+const { decodeCursor } = require("../utils/historyCursor");
 const cellarClubService = require("../services/cellarClubService");
 const { reportError, errorLogText } = require("../monitoring");
 const { endGame, announceEnded, broadcastToGame } = require("../config/socketServer");
@@ -96,7 +97,10 @@ router.get("/history", gameHistoryRules, validate, async (req, res, next) => {
   try {
     const limit = parseInt(req.query.limit) || 20;
     const offset = parseInt(req.query.offset) || 0;
-    const history = await gameService.getGameHistory(req.user.id, { limit, offset, status: req.query.status });
+    const statuses = req.query.status ? [].concat(req.query.status) : undefined;
+    // A cursor (#56) goes on from a page's last game; offset is kept for older apps
+    const before = req.query.before ? decodeCursor(req.query.before) : null;
+    const history = await gameService.getGameHistory(req.user.id, { limit, offset, statuses, before });
     res.json(history);
   } catch (err) { next(err); }
 });

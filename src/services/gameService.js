@@ -7,6 +7,7 @@ const aiClient = require("./aiClient");
 const taxonomyService = require("./taxonomyService");
 const { getSetting } = require("./settingsService");
 const { reportError, errorLogText } = require("../monitoring");
+const { encodeCursor } = require("../utils/historyCursor");
 const {
   generateCode, calculatePoints, getNoteCountRange, AppError,
 } = require("../utils/helpers");
@@ -1701,7 +1702,13 @@ async function getResultsByShareToken(shareToken) {
  * Get game history for a user (Section 4.10, Appendix C — Pro only).
  * With a `status`, only games in that status count towards `limit` and `offset`.
  */
-async function getGameHistory(userId, { limit = 20, offset = 0, status } = {}) {
+/**
+ * A player's games, newest first (by `createdAt`, then id), each with its `cursor` (#56): only
+ * those in `statuses`, if given, and only those after `before` (a cursor, decoded), else from
+ * `offset`. A cursor page skips nothing when a game above it is deleted meanwhile; offset is kept
+ * for older apps. Pro only.
+ */
+async function getGameHistory(userId, { limit = 20, offset = 0, statuses, before } = {}) {
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: { subscriptionTier: true },
@@ -1712,7 +1719,18 @@ async function getGameHistory(userId, { limit = 20, offset = 0, status } = {}) {
   }
 
   const games = await prisma.gamePlayer.findMany({
-    where: { userId, ...(status && { game: { status } }) },
+    where: {
+      userId,
+      game: {
+        ...(statuses?.length && { status: { in: statuses } }),
+        ...(before && {
+          OR: [
+            { createdAt: { lt: before.createdAt } },
+            { createdAt: before.createdAt, id: { lt: before.id } },
+          ],
+        }),
+      },
+    },
     include: {
       game: {
         include: {
@@ -1730,9 +1748,9 @@ async function getGameHistory(userId, { limit = 20, offset = 0, status } = {}) {
         },
       },
     },
-    orderBy: { game: { createdAt: "desc" } },
+    orderBy: [{ game: { createdAt: "desc" } }, { gameId: "desc" }],
     take: limit,
-    skip: offset,
+    skip: before ? 0 : offset,
   });
 
   return games.map(gp => {
@@ -1753,6 +1771,7 @@ async function getGameHistory(userId, { limit = 20, offset = 0, status } = {}) {
       status: gp.game.status,
       mode: gp.game.mode,
       playedAt: gp.game.startedAt || gp.game.createdAt,
+      cursor: encodeCursor(gp.game),
     };
   });
 }

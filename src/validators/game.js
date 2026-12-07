@@ -4,6 +4,7 @@ const { GameStatus, GameVisibility, DrinkCategory, TasteMode } = require("@prism
 // Priority 10: the taste levels a game can be played at (how much of the taxonomy it offers)
 const TASTE_MODES = Object.values(TasteMode);
 const { getSetting } = require("../services/settingsService");
+const { decodeCursor } = require("../utils/historyCursor");
 
 // The rounds and guess timer a game may be set up with (frontend#34, J1), as staff last set them
 // (settingsService): read per request, so a change applies without a restart. A numeric string
@@ -213,13 +214,17 @@ function playedTurn(req, path) {
 
 // GET /games/history: optional filter to games in one status. An empty ?status= is no filter, as
 // before the filter existed; a repeated one is refused.
+// GET /games/history: one or more statuses (status=COMPLETED&status=EXPIRED), and a page's last
+// game's cursor to go on from (#56)
 const gameHistoryRules = [
   query("status")
     .optional({ values: "falsy" })
-    .not().isArray()
-    .withMessage("Give at most one status")
-    .isIn(Object.values(GameStatus))
+    .custom((value) => [].concat(value).every((status) => Object.values(GameStatus).includes(status)))
     .withMessage(`Status must be one of ${Object.values(GameStatus).join(", ")}`),
+  query("before")
+    .optional()
+    .custom((value) => decodeCursor(value) !== null)
+    .withMessage("before must be a cursor from an earlier page"),
 ];
 
 // GET /games/open: the lobbies a player can find, a page at a time. The route reads limit and

@@ -169,7 +169,8 @@ router.post("/:gameId/guess", submitGuessRules, validate, async (req, res, next)
 
 // POST /api/games/:gameId/opt-out — opt out (supports guest players). The last player out ends
 // the game, as over a socket: the opt-out is saved by then, so it is answered with the locked score
-// even if the end fails, and the room is told the end failed instead.
+// even if the end fails, and the room is told the end failed instead. A game the sweep cancelled or
+// expired meanwhile is not ended, and the opt-out, though saved, is refused as for an ended game (#53).
 router.post("/:gameId/opt-out", async (req, res, next) => {
   try {
     // allOut is for ending the game here, and is not part of the answer
@@ -181,7 +182,7 @@ router.post("/:gameId/opt-out", async (req, res, next) => {
         guestPlayerId: req.body.guestPlayerId || null,
       }
     );
-    if (allOut) await endGame(req.params.gameId, "ALL_OPTED_OUT", { userId: req.user.id });
+    if (allOut) await endGame(req.params.gameId, "ALL_OPTED_OUT", { userId: req.user.id, asked: true });
     res.json(result);
   } catch (err) { next(err); }
 });

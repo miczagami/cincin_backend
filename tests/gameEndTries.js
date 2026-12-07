@@ -18,4 +18,10 @@ const laterTryFindsEnded = (endedAt) => async (end) => end({
   game: { updateMany: async () => ({ count: 0 }), findUnique: async () => ({ endedAt: endedAt() }) },
 });
 
-module.exports = { answerLost, laterTryFindsEnded };
+// A later try of an End that finds the game ended otherwise meanwhile: `status` (CANCELLED or
+// EXPIRED), as the sweep left it at `endedAt` (#53)
+const laterTryFindsEndedOtherwise = (status, endedAt) => async (end) => end({
+  game: { updateMany: async () => ({ count: 0 }), findUnique: async () => ({ status, endedAt }) },
+});
+
+module.exports = { answerLost, laterTryFindsEnded, laterTryFindsEndedOtherwise };

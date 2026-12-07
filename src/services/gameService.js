@@ -1373,7 +1373,11 @@ async function runEnd(gameId, reason, { userId }) {
       data: completed,
     });
     if (count || !again) return count;
-    return endedHere(await tx.game.findUnique({ where: { id: gameId }, select: { endedAt: true } })) ? 1 : 0;
+    // A later try that finds nothing to end: the game has completed (by this end's earlier try, whose
+    // answer was lost, or by another end), or ended otherwise meanwhile, which refuses this end
+    const found = await tx.game.findUnique({ where: { id: gameId }, select: { status: true, endedAt: true } });
+    if (endedOtherwise(found?.status)) throw new GameEndedOtherwise();
+    return endedHere(found) ? 1 : 0;
   });
   let triedAgain = false;
   // How the game ended, as the check after the last failure read it
@@ -1383,6 +1387,7 @@ async function runEnd(gameId, reason, { userId }) {
     try {
       transitioned = await endInOneTransaction({ again: triedAgain });
     } catch (err) {
+      if (err.endedOtherwise) throw err;
       if (tries < END_TRIES) {
         triedAgain = true;
         console.warn(`[Game] ending game ${gameId} failed, trying again: ${err.message}`);
@@ -1391,6 +1396,8 @@ async function runEnd(gameId, reason, { userId }) {
       checked = await prisma.game.findUnique({
         where: { id: gameId }, select: { status: true, endedAt: true, endReason: true },
       }).catch(() => null);
+      // The game was cancelled or expired meanwhile: this end ended nothing, and is refused, not failed
+      if (endedOtherwise(checked?.status)) throw new GameEndedOtherwise();
       if (checked?.status !== "COMPLETED") throw err;
       transitioned = endedHere(checked) ? 1 : 0;
     }
@@ -1416,8 +1423,8 @@ async function runEnd(gameId, reason, { userId }) {
     return { id: gameId, ...(endedNow ? completed : { status: "COMPLETED", ...checked }) };
   });
 
-  // Nothing was ended: the game was cancelled or expired before this end wrote it
-  if (!endedNow && game.status !== "COMPLETED") throw new GameEndedOtherwise();
+  // Nothing was ended: the game was cancelled or expired before this end's first try wrote it
+  if (!endedNow && endedOtherwise(game.status)) throw new GameEndedOtherwise();
 
   // Update palate profile stats + trend snapshots for registered players. The game has ended by
   // now, and ending it again would find nothing to end, so a fault here is reported, not passed on.

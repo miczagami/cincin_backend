@@ -283,6 +283,20 @@ test("a game the sweep expires while its last player opts out stays expired, and
   expect(await statusOf(game)).toBe("EXPIRED");
 });
 
+// As over REST: the last player's socket, not in the game's room (or the sweep would leave the game)
+test("a game the sweep expires while its last player opts out over a socket stays expired, and the opt-out is refused", async () => {
+  const game = await strandedGame();
+  const socket = await connectSocket(server.url, game.token);
+  try {
+    const optedOut = await endWhileSweepExpires(game, () => socket.timeout(10000).emitWithAck("game:opt-out", { gameId: game.gameId }));
+
+    expect(optedOut).toEqual({ success: false, error: "Game is not in progress" });
+    expect(await statusOf(game)).toBe("EXPIRED");
+  } finally {
+    socket.close();
+  }
+});
+
 test("an expired game shows as expired in its players' history, and counts as no game played", async () => {
   const game = await strandedGame();
   await prisma.guess.create({

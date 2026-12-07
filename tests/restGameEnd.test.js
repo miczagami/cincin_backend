@@ -19,7 +19,7 @@ const palateProfileService = require("../src/services/palateProfileService");
 const { signIn } = require("./signedIn");
 const { startRecordingSentry } = require("./recordingSentry");
 const { captureConsole } = require("./captureConsole");
-const { answerLost, laterTryFindsEnded } = require("./gameEndTries");
+const { answerLost, laterTryFindsEnded, laterTryFindsEndedOtherwise } = require("./gameEndTries");
 
 const sentry = startRecordingSentry();
 const app = require("../src/app");
@@ -430,4 +430,58 @@ test("an end whose tries both fail, and finds the game completed by another end,
   expect(await gameService.endGameOnce("game-1", "ALL_OPTED_OUT")).toEqual({
     game: { id: "game-1", status: "COMPLETED", endedAt, endReason: "HOST_ENDED" }, endedNow: false, waited: false, unread: true,
   });
+});
+
+// The sweep expires the game between the End's first try, which fails, and its second, which finds
+// nothing to end; no read of the game works after. The End ended nothing, so it is refused as an end
+// of an ended game, and nothing is reported or told to the room (#53)
+test("the host's End, whose first try fails while the sweep expires the game, and whose reads fail, is refused", async () => {
+  prisma.$transaction
+    .mockImplementationOnce(async () => { throw new Error("Connection reset by peer"); })
+    .mockImplementation(laterTryFindsEndedOtherwise("EXPIRED", new Date("2026-11-29T09:30:00Z")));
+  prisma.game.findUnique.mockImplementation(async () => { throw new Error("Connection refused (expired)"); });
+  const room = await hostInRoom("game-1");
+  try {
+    await expect(endGame("game-1", "HOST_ENDED", { userId: HOST.id, answered: true }))
+      .rejects.toThrow("Game is not in progress");
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2); // not tried again once refused
+    expect(await room.toldSoFar()).toEqual([]);
+    expect(await sentry.events()).toEqual([]);
+  } finally {
+    room.close();
+  }
+});
+
+// Every try fails, and the check after finds the sweep expired the game: the End ended nothing, so it
+// is refused as an end of an ended game, not reported as a fault, and the room isn't told (#53)
+test("the host's End, whose tries all fail and which finds the game expired after, is refused", async () => {
+  prisma.$transaction.mockRejectedValue(new Error("Connection reset by peer"));
+  prisma.game.findUnique.mockResolvedValue({ status: "EXPIRED", endedAt: new Date("2026-11-29T09:30:00Z"), endReason: null });
+  const room = await hostInRoom("game-1");
+  try {
+    await expect(endGame("game-1", "HOST_ENDED", { userId: HOST.id, answered: true }))
+      .rejects.toThrow("Game is not in progress");
+
+    expect(await room.toldSoFar()).toEqual([]);
+    expect(await sentry.events()).toEqual([]);
+  } finally {
+    room.close();
+  }
+});
+
+// An end nobody asked for (the host gone too long, the last round, every note claimed) of a game the
+// sweep expired meanwhile: the game has ended, so there is nothing to refuse, report or tell (#53)
+test("an end the server starts of a game expired meanwhile resolves as ended, and tells and reports nothing", async () => {
+  prisma.$transaction.mockResolvedValue(0); // nothing left to end
+  prisma.game.findUnique.mockResolvedValue({ ...GAME, status: "EXPIRED", endedAt: new Date("2026-11-29T09:30:00Z") });
+  const room = await hostInRoom("game-1");
+  try {
+    await expect(endGame("game-1", "HOST_DISCONNECTED")).resolves.toBe(true);
+
+    expect(await room.toldSoFar()).toEqual([]);
+    expect(await sentry.events()).toEqual([]);
+  } finally {
+    room.close();
+  }
 });

@@ -586,7 +586,7 @@ async function handleOptOut(socket, gameId) {
   // Check if all active players submitted or opted out
   const activePlayers = game.players.filter((p) => p.status === "ACTIVE");
   if (allOut) {
-    await endGame(gameId, "ALL_OPTED_OUT", { userId: socket.userId });
+    await endGame(gameId, "ALL_OPTED_OUT", { userId: socket.userId, refuseEndedOtherwise: true });
   } else if (game.roundSubmissions >= activePlayers.length + 1) {
     // +1 because the opt-out player was active when we queried but just opted out
     await revealRoundResults(gameId, game.currentRound);
@@ -606,7 +606,7 @@ async function handleHostEnd(socket, gameId) {
   // As over REST, a game that has ended (or expired, or was cancelled) can't be ended again. Over
   // sockets the host can also end a game still in its lobby, which cancels it (#48)
   if (game.status !== "IN_PROGRESS" && game.status !== "LOBBY") {
-    throw new AppError("Game is not in progress", 400);
+    throw require("../services/gameService").gameNotInProgress();
   }
   if (game.status === "LOBBY") {
     await require("../services/gameService").cancelLobby(gameId);
@@ -796,9 +796,13 @@ const END_FAILED = "The game could not be ended. Please try again.";
  * on an answer (the last opt-out, the last round, every note claimed, the host gone), so the room
  * gets game:end-failed { gameId, error }, and the app can then offer the host End Game: once, as an
  * end tried again that fails again is neither reported nor told to the room. An end that waited on
- * another end of the game, which failed, leaves the report and the room to that end.
+ * another end of the game, which failed, leaves the report and the room to that end. A game
+ * cancelled or expired meanwhile has ended otherwise, with nothing to report or tell the room (#53):
+ * an end a player asked for is refused, "Game is not in progress", as an end of an ended game is:
+ * the last opt-out (`refuseEndedOtherwise`), and the host's End, which `answered` implies it for.
+ * Any other end (nobody asked for it) resolves to true.
  */
-async function endGame(gameId, reason, { userId, answered = false } = {}) {
+async function endGame(gameId, reason, { userId, answered = false, refuseEndedOtherwise = answered } = {}) {
   const gameService = require("../services/gameService");
 
   let endedNow;
@@ -807,6 +811,12 @@ async function endGame(gameId, reason, { userId, answered = false } = {}) {
     ({ endedNow, unread } = await gameService.endGameOnce(gameId, reason, { userId }));
   } catch (err) {
     if (err.waitedOnAnotherEnd) return false;
+    // The game was cancelled or expired meanwhile: nothing failed. A player who asked for the end is
+    // refused, as for an ended game
+    if (err.endedOtherwise) {
+      if (refuseEndedOtherwise) throw err;
+      return true;
+    }
     // The end tried again (each read of the live games tries a revealed last round's end again)
     // and failing again has nothing new to tell the room, or to report
     if (!answered && gamesToldEndFailed.has(gameId)) return false;

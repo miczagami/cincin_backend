@@ -129,7 +129,7 @@ A host chooses who can find a multi-device or remote game's lobby with `visibili
 - `CLUB` — members of the club named by `cellarClubId`. The host must be a member and the club not archived. Every other member gets a `club_game_open` notification (in-app, plus push unless they turned off club activity) that opens `/game/join?code=…`.
 - `PUBLIC` — every signed-in, age-verified player.
 
-Whatever its visibility, a game created with a `cellarClubId` is tagged to that club and waits for the admin's approval. Only an active member of a club that isn't archived can do this: anyone else gets 403, and an archived club gets 400.
+Whatever its visibility, a game created with a `cellarClubId` is tagged to that club and waits for the admin's approval. Only an active member of a club that isn't archived and has a season under way can do this: anyone else gets 403, and an archived club or one with no active season gets 400 (as `POST /api/clubs/:id/games/:gameId/tag` does for a finished game).
 
 `GET /api/games/open` returns `{ games, total, limit, offset }`, newest first. It lists only lobbies that haven't started or expired. Each game has its code, host, bottle, settings, `club` (for a club's game), `playerCount` and `joined`. Players join through `POST /api/games/join` with the code.
 

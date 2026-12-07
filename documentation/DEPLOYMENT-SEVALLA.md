@@ -97,6 +97,12 @@ No migration, so no step 9.2 backup: the **Migrate database** job (11:21:37 to 1
 - **Undoing it:** delete `CONSENT_REQUIRED` (or set it to anything but `true`), then restart the same way. Agreements already recorded stay.
 - **Not a quiet hour** (step 9.1): the API's eighth restart of the day, at 22:40 Sydney on a Monday.
 
+**Done on 7 December, 13:12 UTC (00:12 Sydney, Tuesday):** a deploy of `main` at `c5949de` (miczagami/cincin_backend#93) shipped #56: `GET /api/games/history` takes `status` more than once (`status=COMPLETED&status=EXPIRED`), pages by cursor (`before`, from the `cursor` each game now carries), and orders games made at the same moment by id. `offset` still works for older apps. No migration, so no step 9.2 backup: the **Migrate database** job found 25 migrations and "No pending migrations to apply". The deploy (`00a4a81d`) ran from 13:11:53 to 13:12:48 UTC. **Deployments** wasn't checked for another one under way first; the one before was 11:40 UTC's restart. The web process started at 13:12:41 UTC (`Environment: production`, `Stripe: configured`, `Cron: enabled`) and the old instance stopped 6 s later. No errors in the runtime log since, other than npm's update notice.
+- **The app went at the same time, and again once the API was live.** miczagami/cincin_frontend#103 (`79f1887`) auto-deployed from 13:11:50 to 13:12:24 UTC. It doesn't need #56, and it carries two fixes for the terms gate: an offline game whose sync is answered `409 consent_required` stays waiting to be sent again (before, it was marked synced though never saved, so it was never sent again), and **Log out** on the gate offers to keep unsent offline games. The app side of #56, miczagami/cincin_frontend#104 (`5e92fba`: the history page asks for completed and expired games only, and pages by cursor), auto-deployed from 14:06:45 to 14:07:17 UTC.
+- **`CONSENT_REQUIRED` was on for 92 minutes before #103's fixes were live** (11:40 to 13:12 UTC). The access log shows no `/api` requests from 11:40 UTC to 13:46 UTC, so no player was turned away in that gap and no offline game was lost.
+- **Undoing it:** roll the app back first, then the API to deployment `4c8b1088` (`d934bb9`). The API before #56 refuses two statuses, so the history page fails if the API goes back alone. Nothing to restore: the deploy changed no schema.
+- **A quiet hour** (step 9.1): the API's ninth restart of the day, but the first after midnight in Sydney.
+
 ### Services
 
 | Service | Sevalla name | State |

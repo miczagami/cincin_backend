@@ -444,6 +444,13 @@ async function outOfGame(gamePlayerId, optedOut) {
 
 const lobbyExpired = () => new AppError("This game lobby has expired.", 400);
 
+// Why an action on a game that is not in progress (in its lobby, or ended) is refused
+const GAME_NOT_IN_PROGRESS = "Game is not in progress";
+const gameNotInProgress = () => new AppError(GAME_NOT_IN_PROGRESS, 400);
+
+/** Whether a game in `status` has ended otherwise than by an end: cancelled or expired (#53). */
+const endedOtherwise = (status) => status === "CANCELLED" || status === "EXPIRED";
+
 // ═══════════════════════════════════════════
 //  GAME STATE — GET CURRENT (Phase 2)
 // ═══════════════════════════════════════════
@@ -624,7 +631,7 @@ async function submitGuess(gameId, userId, guessText, { isGuest = false, guestPl
   });
 
   if (!game) throw new AppError("Game not found", 404);
-  if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
+  if (game.status !== "IN_PROGRESS") throw gameNotInProgress();
 
   const currentRound = game.rounds[0];
   if (!currentRound) throw new AppError("No active round", 400);
@@ -986,7 +993,7 @@ async function optOut(gameId, userId, { isGuest = false, guestPlayerId = null } 
   // has ended (one cancelled or expired, #48), would complete it, and it would count as played
   const game = await prisma.game.findUnique({ where: { id: gameId }, select: { status: true } });
   if (!game) throw new AppError("Game not found", 404);
-  if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
+  if (game.status !== "IN_PROGRESS") throw gameNotInProgress();
 
   let player;
 
@@ -1071,7 +1078,7 @@ async function advanceGame(gameId, hostId) {
 
   if (!game) throw new AppError("Game not found", 404);
   if (game.hostId !== hostId) throw new AppError("Only host can advance", 403);
-  if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
+  if (game.status !== "IN_PROGRESS") throw gameNotInProgress();
 
   // Build combined ordered player list
   const allPlayers = [
@@ -1238,13 +1245,26 @@ class OverlappingEndFailed extends AppError {
 }
 
 /**
+ * An end of a game that has ended otherwise (cancelled or expired) meanwhile: it is refused as an end
+ * of an ended game is, and is no fault (#53).
+ */
+class GameEndedOtherwise extends AppError {
+  constructor() {
+    super(GAME_NOT_IN_PROGRESS, 400);
+    this.endedOtherwise = true;
+  }
+}
+
+/**
  * End the game with `reason`. Resolves to { game, endedNow, waited, unread }: the game, with its
  * players and guesses, whether this call ended it, whether it waited on another end, and whether
  * the game this call ended could not be read after (then `game` is only its ID and how it ended). Ends of one game
  * run one at a time: an end that comes while another is running waits for it and is answered by
  * how it went: never endedNow, unread as that end was (then with the game it answered with, not read
  * again), and if the game did not end, an OverlappingEndFailed (with waitedOnAnotherEnd set). So of
- * several ends, only the one that ended the game says so.
+ * several ends, only the one that ended the game says so. An end of a game cancelled or expired
+ * before it wrote the game (by the sweep), waiting or not, ends nothing and is refused with a
+ * GameEndedOtherwise (#53).
  * `userId`, the player whose action ended it, if any, names them on a fault that is reported. A
  * failure is tagged for its report (reportTags) with game_end, the end's `reason`, so every caller
  * reports it alike.
@@ -1268,6 +1288,7 @@ async function endOrWaitOnEnd(gameId, reason, { userId }) {
     // It ended the game and couldn't read it (and reported that): this end is answered as it was
     if (ran?.unread) return { game: ran.game, endedNow: false, waited: true, unread: true };
     const game = await findEndedGame(gameId);
+    if (endedOtherwise(game.status)) throw new GameEndedOtherwise();
     if (game.status !== "COMPLETED") throw new OverlappingEndFailed();
     return { game, endedNow: false, waited: true };
   }
@@ -1346,12 +1367,17 @@ async function runEnd(gameId, reason, { userId }) {
       await addBonusPoints(tx, await commerceService.recordSponsoredBonuses(tx, gameId));
       return played;
     }
+    // Only a game an end may complete: one cancelled or expired has ended otherwise, and is left so (#53)
     const { count } = await tx.game.updateMany({
-      where: { id: gameId, status: { not: "COMPLETED" } },
+      where: { id: gameId, status: { in: ["LOBBY", "IN_PROGRESS"] } },
       data: completed,
     });
     if (count || !again) return count;
-    return endedHere(await tx.game.findUnique({ where: { id: gameId }, select: { endedAt: true } })) ? 1 : 0;
+    // A later try that finds nothing to end: the game has completed (by this end's earlier try, whose
+    // answer was lost, or by another end), or ended otherwise meanwhile, which refuses this end
+    const found = await tx.game.findUnique({ where: { id: gameId }, select: { status: true, endedAt: true } });
+    if (endedOtherwise(found?.status)) throw new GameEndedOtherwise();
+    return endedHere(found) ? 1 : 0;
   });
   let triedAgain = false;
   // How the game ended, as the check after the last failure read it
@@ -1361,6 +1387,7 @@ async function runEnd(gameId, reason, { userId }) {
     try {
       transitioned = await endInOneTransaction({ again: triedAgain });
     } catch (err) {
+      if (err.endedOtherwise) throw err;
       if (tries < END_TRIES) {
         triedAgain = true;
         console.warn(`[Game] ending game ${gameId} failed, trying again: ${err.message}`);
@@ -1369,6 +1396,8 @@ async function runEnd(gameId, reason, { userId }) {
       checked = await prisma.game.findUnique({
         where: { id: gameId }, select: { status: true, endedAt: true, endReason: true },
       }).catch(() => null);
+      // The game was cancelled or expired meanwhile: this end ended nothing, and is refused, not failed
+      if (endedOtherwise(checked?.status)) throw new GameEndedOtherwise();
       if (checked?.status !== "COMPLETED") throw err;
       transitioned = endedHere(checked) ? 1 : 0;
     }
@@ -1393,6 +1422,9 @@ async function runEnd(gameId, reason, { userId }) {
     unread = true;
     return { id: gameId, ...(endedNow ? completed : { status: "COMPLETED", ...checked }) };
   });
+
+  // Nothing was ended: the game was cancelled or expired before this end's first try wrote it
+  if (!endedNow && endedOtherwise(game.status)) throw new GameEndedOtherwise();
 
   // Update palate profile stats + trend snapshots for registered players. The game has ended by
   // now, and ending it again would find nothing to end, so a fault here is reported, not passed on.
@@ -1422,11 +1454,11 @@ async function hostEndGame(gameId, hostId) {
   const game = await prisma.game.findUnique({ where: { id: gameId } });
   if (!game) throw new AppError("Game not found", 404);
   if (game.hostId !== hostId) throw new AppError("Only the host can end the game", 403);
-  if (game.status !== "IN_PROGRESS") throw new AppError("Game is not in progress", 400);
+  if (game.status !== "IN_PROGRESS") throw gameNotInProgress();
 
   // A failed end reaches the error handler, which reports it tagged as endGameOnce tags it
   const { game: ended, endedNow, waited, unread } = await endGameOnce(gameId, "HOST_ENDED", { userId: hostId });
-  if (!endedNow && !waited) throw new AppError("Game is not in progress", 400);
+  if (!endedNow && !waited) throw gameNotInProgress();
   return { game: ended, endedNow, unread };
 }
 
@@ -1971,6 +2003,7 @@ module.exports = {
   autoSkipTurn,
   hostEndGame,
   endGameOnce,
+  gameNotInProgress,
   getResults,
   getGameResults,
   getRoomResults,

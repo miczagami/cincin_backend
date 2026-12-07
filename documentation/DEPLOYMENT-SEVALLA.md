@@ -71,7 +71,7 @@ It also carried #85, the record of the 07:13 UTC deploy. Step 9.2's backup came 
 | `20261209090200_flavour_node_backfill` | Links existing notes, guesses and drink palate rows by name. |
 
 The web process started (`Environment: production`, `Stripe: configured`, `Cron: enabled`) and the old instance stopped 6 s later. No errors in the runtime log since, other than npm's update notice.
-- **The API went first, then the app.** Its merge (miczagami/cincin_frontend#101) auto-deployed from 11:15 UTC. Until then, the app sent no taste level, so the API played every game at Casual.
+- **The API went first, then the app.** Its merge (miczagami/cincin_frontend#101, `2b259d6`) auto-deployed from 11:15:03 to 11:15:35 UTC. Until then, the app sent no taste level, so the API played every game at Casual.
 - **The trees come from the migrations, not the seed**, so the 07:13 UTC entry's note on the seed no longer applies. Each cluster's colour and order are set in `prisma/taxonomy/trees.js`. To change a tree, edit that file and generate a new migration with `prisma/taxonomy/build.js`; don't edit nodes in the database.
 - **Not checked live:** how many of production's notes and guesses the backfill linked. That needs the database's external connection opened: count `tasting_notes` with a `flavourNodeId`, as `PRIORITY11-CHANGELOG.md` (cincin_frontend) sets out. No user count was noted with the backup, for the same reason.
 - **Undoing it needs a restore, not a column drop.** The first migration deleted the old nodes and the backfill wrote to existing rows. Roll back to deployment `161b220a` (`aa6ef44`), then restore `before-87-deploy-flavourtrees` the way "Rolling back" sets out. Everything written since 11:12 UTC would be lost.

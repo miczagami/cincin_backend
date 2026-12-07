@@ -169,7 +169,25 @@ async function eraseLocalData(userId) {
     await deidentifyEndedSeasons(tx, userId);
     await deidentifyClubActivity(tx, userId);
     await deidentifyNoticesNaming(tx, userId, names);
+    await anonymiseGuestsOf(tx, userId);
   });
+}
+
+/**
+ * The guests in the games the player hosted are named "Guest 1", "Guest 2" and so on within each
+ * game, in the order they played (#58). A guest's name is all CinCin holds of them, typed in by
+ * the host for someone who never agreed to anything. Their guesses and scores stay, so the other
+ * players' games still add up. One statement, however many games the player hosted.
+ */
+function anonymiseGuestsOf(tx, userId) {
+  return tx.$executeRaw`
+    UPDATE guest_players SET "displayName" = 'Guest ' || numbered.n
+    FROM (
+      SELECT guest.id, ROW_NUMBER() OVER (PARTITION BY guest."gameId" ORDER BY guest."playerOrder", guest.id) AS n
+      FROM guest_players guest JOIN games ON games.id = guest."gameId"
+      WHERE games."hostId" = ${userId}
+    ) numbered
+    WHERE guest_players.id = numbered.id`;
 }
 
 // The notices other players were sent that start with a player's name, by type, and the words

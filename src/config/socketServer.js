@@ -604,7 +604,7 @@ async function handleHostEnd(socket, gameId) {
   // As over REST, a game that has ended (or expired, or was cancelled) can't be ended again. Over
   // sockets the host can also end a game still in its lobby, which cancels it (#48)
   if (game.status !== "IN_PROGRESS" && game.status !== "LOBBY") {
-    throw new AppError("Game is not in progress", 400);
+    throw require("../services/gameService").gameNotInProgress();
   }
   if (game.status === "LOBBY") {
     await require("../services/gameService").cancelLobby(gameId);

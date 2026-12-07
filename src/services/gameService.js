@@ -133,9 +133,11 @@ async function createGame(hostId, {
 
 /**
  * A game is tagged to a club when it's made only by one of the club's members, and only while the
- * club is open, as cellarClubService.tagGameToClub tags a finished one: a tagged game waits in the
- * club's approval queue, and one listed for the club (visibility CLUB) tells its members it has
- * opened, so nobody else can put games in front of them.
+ * club is open and has a season under way, as cellarClubService.tagGameToClub tags a finished one:
+ * a tagged game waits in the club's approval queue, and one listed for the club (visibility CLUB)
+ * tells its members it has opened, so nobody else can put games in front of them. A season's
+ * leaderboard counts only the games that end within it, so a game made between seasons would wait in
+ * the queue to count for nothing. Membership is checked first, so an outsider learns nothing of the club.
  */
 async function requireClubToTagFor(clubId, hostId) {
   const membership = await prisma.cellarMember.findUnique({
@@ -144,6 +146,8 @@ async function requireClubToTagFor(clubId, hostId) {
   });
   if (!membership || membership.leftAt) throw new AppError("You can only add a game to a club you're in", 403);
   if (membership.club.archivedAt) throw new AppError("This club has been archived", 400);
+  const activeSeason = await prisma.season.findFirst({ where: { clubId, status: "ACTIVE" }, select: { id: true } });
+  if (!activeSeason) throw new AppError("Club has no active season", 400);
 }
 
 // ═══════════════════════════════════════════

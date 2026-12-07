@@ -330,6 +330,19 @@ describe("a private game tagged to a club when it's made", () => {
     expect(res.status).toBe(400);
   });
 
+  test("is refused while the club has no season under way, as tagging a finished game is", async () => {
+    const admin = await player();
+    const member = await player();
+    const { id: clubId } = await club(admin, [member]);
+    await prisma.season.updateMany({ where: { clubId }, data: { status: "ENDED" } });
+
+    const res = await api.post("/games", { bottleId: WINE, guestPlayerNames: GUESTS, cellarClubId: clubId }, { token: member.token });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/no active season/i);
+    expect(await prisma.game.count({ where: { cellarClubId: clubId } })).toBe(0);
+  });
+
   test("is made for a member, waiting for the admin's approval", async () => {
     const admin = await player();
     const member = await player();

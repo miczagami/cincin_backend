@@ -10,11 +10,13 @@
 const express = require("express");
 const router = express.Router();
 const gameService = require("../services/gameService");
+const cellarClubService = require("../services/cellarClubService");
+const { reportError, errorLogText } = require("../monitoring");
 const { endGame, announceEnded, broadcastToGame } = require("../config/socketServer");
 const { requireAuth, requireAgeVerified } = require("../middleware/auth");
 const {
   validate, createGameRules, joinGameRules, submitGuessRules,
-  guestPlayerRules, offlineSyncRules, gameHistoryRules,
+  guestPlayerRules, offlineSyncRules, gameHistoryRules, openGamesRules,
 } = require("../validators/game");
 
 // ─── Public routes (no auth) ───
@@ -43,6 +45,31 @@ router.post("/", createGameRules, validate, async (req, res, next) => {
     }
 
     res.status(201).json(game);
+
+    // A game listed for a club tells its members it has opened. The host isn't kept waiting while
+    // a large club is told, and a member who can't be told costs them nothing: it is reported.
+    if (game.visibility === "CLUB") {
+      cellarClubService.announceOpenGame(game).catch((err) => {
+        console.error(`[Games] Telling the club game ${game.id} opened failed: ${errorLogText(err)}`);
+        reportError(err, { userId: req.user.id, tags: { notification: "club_game_open" } });
+      });
+    }
+  } catch (err) { next(err); }
+});
+
+// GET /api/games/open — lobbies the player can find to join: public ones, and those listed for
+// their clubs (?q= text, ?category= drink, ?clubId= one club's, ?limit= & ?offset= paging)
+router.get("/open", openGamesRules, validate, async (req, res, next) => {
+  try {
+    // Express 5's req.query is read-only, so the validators' sanitizers don't reach it
+    const { q, category, clubId, limit, offset } = req.query;
+    res.json(await gameService.findOpenGames(req.user.id, {
+      q: q?.trim() || undefined,
+      category: category || undefined,
+      clubId: clubId || undefined,
+      limit: parseInt(limit) || 20,
+      offset: parseInt(offset) || 0,
+    }));
   } catch (err) { next(err); }
 });
 

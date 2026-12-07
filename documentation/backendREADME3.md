@@ -104,7 +104,8 @@ Real-time multiplayer and Cellar Club system for the CinCin AI tasting game.
 ### Games (Phase 1 + 2 + 3)
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/api/games` | Create game |
+| POST | `/api/games` | Create game (`visibility`: `PRIVATE` default, `CLUB` with `cellarClubId`, or `PUBLIC`; multi-device and remote games only) |
+| GET | `/api/games/open` | Find lobbies to join: public ones and those listed for the player's clubs (`q`, `category`, `clubId`, `limit` ≤ 50, `offset`) |
 | POST | `/api/games/join` | Join via game code |
 | POST | `/api/games/:id/start` | Start game (host) |
 | GET | `/api/games/:id/state` | Get current game state |
@@ -119,6 +120,18 @@ Real-time multiplayer and Cellar Club system for the CinCin AI tasting game.
 | GET | `/api/games/history` | Game history (Pro only) |
 | GET | `/api/games/shared/:shareToken` | View shared results (public) |
 | POST | `/api/games/offline-sync` | Sync offline game |
+
+#### Finding a game to join
+
+A host chooses who can find a multi-device or remote game's lobby with `visibility` when creating it:
+
+- `PRIVATE` (default) — only players the host gives the code to, as before.
+- `CLUB` — members of the club named by `cellarClubId`. The host must be a member and the club not archived. Every other member gets a `club_game_open` notification (in-app, plus push unless they turned off club activity) that opens `/game/join?code=…`.
+- `PUBLIC` — every signed-in, age-verified player.
+
+Whatever its visibility, a game created with a `cellarClubId` is tagged to that club and waits for the admin's approval. Only an active member of a club that isn't archived can do this: anyone else gets 403, and an archived club gets 400.
+
+`GET /api/games/open` returns `{ games, total, limit, offset }`, newest first. It lists only lobbies that haven't started or expired. Each game has its code, host, bottle, settings, `club` (for a club's game), `playerCount` and `joined`. Players join through `POST /api/games/join` with the code.
 
 ### Bottles (Phase 2)
 | Method | Path | Description |

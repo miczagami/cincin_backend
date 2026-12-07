@@ -28,6 +28,7 @@ async function createGame(hostId, {
   optOutTiming = "START_OF_ROUND",
   scoreboardVisible = true,
   cellarClubId = null,
+  visibility = "PRIVATE", // who can find the lobby in findOpenGames
   guestPlayerNames = [], // Phase 2: names for non-account players in pass-the-phone
 }, { offline = null } = {}) {
   // A pass-the-phone game with no guests is a solo game (startGame), which a club doesn't count
@@ -40,6 +41,8 @@ async function createGame(hostId, {
     include: { tastingNotes: { select: { id: true } } },
   });
   if (!bottle) throw new AppError("Bottle not found", 404);
+  if (visibility === "CLUB" && !cellarClubId) throw new AppError("Choose the club to list the game for", 400);
+  if (cellarClubId) await requireClubToTagFor(cellarClubId, hostId);
 
   // Enforce free-tier defaults (Appendix A — Free vs Pro)
   const user = await prisma.user.findUnique({
@@ -80,6 +83,7 @@ async function createGame(hostId, {
       scoreboardVisible,
       cellarClubId,
       clubApprovalStatus: cellarClubId ? "PENDING" : null,
+      visibility,
       shareToken,
       lobbyExpiresAt,
       // A game played offline is made when it syncs, holding the ID the app gave it (its localId)
@@ -124,6 +128,102 @@ async function createGame(hostId, {
     noteRange,
     lobbyExpiresAt,
     totalPlayers: game.players.length + game.guestPlayers.length,
+  };
+}
+
+/**
+ * A game is tagged to a club when it's made only by one of the club's members, and only while the
+ * club is open, as cellarClubService.tagGameToClub tags a finished one: a tagged game waits in the
+ * club's approval queue, and one listed for the club (visibility CLUB) tells its members it has
+ * opened, so nobody else can put games in front of them.
+ */
+async function requireClubToTagFor(clubId, hostId) {
+  const membership = await prisma.cellarMember.findUnique({
+    where: { clubId_userId: { clubId, userId: hostId } },
+    select: { leftAt: true, club: { select: { archivedAt: true } } },
+  });
+  if (!membership || membership.leftAt) throw new AppError("You can only add a game to a club you're in", 403);
+  if (membership.club.archivedAt) throw new AppError("This club has been archived", 400);
+}
+
+// ═══════════════════════════════════════════
+//  FIND A GAME TO JOIN
+// ═══════════════════════════════════════════
+
+const OPEN_GAME_BOTTLE = {
+  id: true, name: true, vintage: true, region: true, producer: true,
+  category: true, subcategory: true, imageUrl: true,
+};
+
+/**
+ * The lobbies `userId` can find and join by code, newest first: every PUBLIC one, and each one
+ * listed for a club they are in (CLUB). Only a lobby still open is listed: not started, not past its
+ * expiry (before the sweep cancels it), and not hosted by a deleted account. `q` matches the
+ * bottle's name, producer or region, the host's name, or, for a club's game, the club's name;
+ * `category` is the bottle's; `clubId` keeps to the games listed for that club.
+ */
+async function findOpenGames(userId, { q, category, clubId, limit = 20, offset = 0 } = {}) {
+  const contains = q ? { contains: q, mode: "insensitive" } : null;
+  const where = {
+    status: "LOBBY",
+    multiplayerType: { not: "PASS_THE_PHONE" },
+    host: { deletedAt: null },
+    AND: [
+      {
+        OR: [
+          { visibility: "PUBLIC" },
+          {
+            visibility: "CLUB",
+            cellarClub: { archivedAt: null, members: { some: { userId, leftAt: null } } },
+          },
+        ],
+      },
+      { OR: [{ lobbyExpiresAt: null }, { lobbyExpiresAt: { gt: new Date() } }] },
+      ...(contains ? [{
+        OR: [
+          { bottle: { name: contains } },
+          { bottle: { producer: contains } },
+          { bottle: { region: contains } },
+          { host: { displayName: contains } },
+          // A club's name is found only through its own members' search: the clause above keeps it so
+          { visibility: "CLUB", cellarClub: { name: contains } },
+        ],
+      }] : []),
+      ...(category ? [{ bottle: { category } }] : []),
+      ...(clubId ? [{ visibility: "CLUB", cellarClubId: clubId }] : []),
+    ],
+  };
+
+  const [games, total] = await Promise.all([
+    prisma.game.findMany({
+      where,
+      select: {
+        id: true, gameCode: true, visibility: true, multiplayerType: true, mode: true,
+        maxRounds: true, roundTimerSecs: true, lobbyExpiresAt: true, createdAt: true,
+        host: { select: { id: true, displayName: true, avatarUrl: true } },
+        bottle: { select: OPEN_GAME_BOTTLE },
+        cellarClub: { select: { id: true, name: true } },
+        players: { where: { userId }, select: { id: true } },
+        _count: { select: { players: true, guestPlayers: true } },
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+      take: limit,
+      skip: offset,
+    }),
+    prisma.game.count({ where }),
+  ]);
+
+  return {
+    games: games.map(({ cellarClub, players, _count, ...game }) => ({
+      ...game,
+      // Only a club's members see a game listed for it, so only they are shown the club
+      club: game.visibility === "CLUB" ? cellarClub : null,
+      playerCount: _count.players + _count.guestPlayers,
+      joined: players.length > 0,
+    })),
+    total,
+    limit,
+    offset,
   };
 }
 
@@ -1873,6 +1973,7 @@ module.exports = {
   isInGame,
   getResultsByShareToken,
   getGameHistory,
+  findOpenGames,
   queueOfflineGame,
   getBottleCacheData,
   evaluateGuess,

@@ -1210,6 +1210,41 @@ async function checkExpiredSeasons() {
 }
 
 // ═══════════════════════════════════════════
+//  GAMES OPENED FOR THE CLUB
+// ═══════════════════════════════════════════
+
+/**
+ * Tell every member of `game`'s club but its host that the game has opened for them to join
+ * (a game listed for the club: visibility CLUB). The notification opens the app's join screen
+ * with the game's code. Members are told one at a time, as a season's end tells them; one that
+ * can't be told doesn't stop the rest (createNotification falls back to an in-app copy).
+ */
+async function announceOpenGame(game) {
+  if (game.visibility !== "CLUB" || !game.cellarClubId) return;
+  const [club, host] = await Promise.all([
+    prisma.cellarClub.findUnique({
+      where: { id: game.cellarClubId },
+      select: {
+        name: true,
+        members: { where: { leftAt: null, userId: { not: game.hostId } }, select: { userId: true } },
+      },
+    }),
+    prisma.user.findUnique({ where: { id: game.hostId }, select: { displayName: true } }),
+  ]);
+  if (!club) return;
+
+  const bottleName = game.bottle?.name;
+  for (const m of club.members) {
+    await createNotification(m.userId, {
+      type: "club_game_open",
+      title: `New game in ${club.name}`,
+      body: `${host?.displayName || "A member"} opened a game${bottleName ? ` of ${bottleName}` : ""}. Join before the lobby closes.`,
+      data: { clubId: game.cellarClubId, gameId: game.id, gameCode: game.gameCode },
+    });
+  }
+}
+
+// ═══════════════════════════════════════════
 //  HELPERS
 // ═══════════════════════════════════════════
 
@@ -1284,6 +1319,8 @@ module.exports = {
   approveGame,
   rejectGame,
   getPendingGames,
+  // Games opened for the club
+  announceOpenGame,
   // Seasons
   getSeasonLeaderboard,
   endSeason,

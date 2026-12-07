@@ -405,6 +405,11 @@ model Game {
   cellarClubId     String?
   clubApprovalStatus ClubApprovalStatus?
 
+  // Who can find the game's lobby in the open-games search (GET /api/games/open): nobody but those
+  // the host gives its code (PRIVATE), the members of its club, who are also told it has opened
+  // (CLUB), or every player (PUBLIC). Joining is by code whatever it is.
+  visibility       GameVisibility @default(PRIVATE)
+
   // Phase 2: Offline support
   createdOffline   Boolean      @default(false)
   syncedAt         DateTime?
@@ -434,6 +439,7 @@ model Game {
   @@index([status])
   @@index([shareToken])
   @@index([cellarClubId])
+  @@index([status, visibility])
   @@unique([hostId, offlineLocalId])
   @@map("games")
 }
@@ -573,6 +579,12 @@ enum GameStatus {
   COMPLETED
   EXPIRED
   CANCELLED
+}
+
+enum GameVisibility {
+  PRIVATE
+  CLUB
+  PUBLIC
 }
 
 enum GameMode {

@@ -191,6 +191,98 @@ test("a game its host ends after the sweep found it idle keeps the host's end", 
   expect(await endOf(game)).toEqual({ status: "COMPLETED", endReason: "HOST_ENDED" });
 });
 
+/**
+ * Run `end` (resolving to its answer) while the sweep is expiring `game`: the sweep has locked the
+ * game, but not yet committed, when the end comes, so the end has found the game in progress and
+ * writes it only once the sweep has expired it (#53). `meanwhile`, if given, runs once the end is
+ * waiting for the game, and before the sweep commits. Resolves to the end's answer.
+ */
+async function endWhileSweepExpires(game, end, { meanwhile } = {}) {
+  const release = await holdWrites({
+    op: "UPDATE", table: "games", where: `NEW.id = '${game.gameId}' AND NEW.status = 'EXPIRED'`,
+  });
+  let sweep;
+  let ending;
+  try {
+    sweep = sweepAfter(31 * MINUTE);
+    await faultedWriteStarted();
+    ending = end();
+    await writeWaitingForRow();
+    await meanwhile?.();
+  } finally {
+    await release();
+    await clearWriteFault();
+  }
+  await sweep;
+  return ending;
+}
+
+// The host's end has found the game in progress, and the sweep expires it before the end writes it
+test("a game the sweep expires while its host is ending it stays expired, and the end is refused", async () => {
+  const game = await strandedGame();
+
+  const ended = await endWhileSweepExpires(game, () => hostEnd(game));
+
+  expect([ended.status, ended.body.error]).toEqual([400, "Game is not in progress"]);
+  expect(await statusOf(game)).toBe("EXPIRED");
+});
+
+// As over REST: the host's socket, not in the game's room (or the sweep would leave the game)
+test("a game the sweep expires while its host is ending it over a socket stays expired, and the end is refused", async () => {
+  const game = await strandedGame();
+  const socket = await connectSocket(server.url, game.token);
+  try {
+    const ended = await endWhileSweepExpires(game, () => socket.timeout(10000).emitWithAck("game:end", { gameId: game.gameId }));
+
+    expect(ended).toEqual({ success: false, error: "Game is not in progress" });
+    expect(await statusOf(game)).toBe("EXPIRED");
+  } finally {
+    socket.close();
+  }
+});
+
+// A second End comes while the first is waiting on the sweep, so it waits on the first end, and is
+// answered as it is
+test("both of two ends of a game the sweep expires while they run are refused", async () => {
+  const game = await strandedGame();
+  const findUnique = prisma.game.findUnique.bind(prisma.game);
+  let reads = 0;
+  let secondRead;
+  const secondHasRead = new Promise((resolve) => { secondRead = resolve; });
+  const read = jest.spyOn(prisma.game, "findUnique").mockImplementation(async (args) => {
+    const found = await findUnique(args);
+    if (args.where?.id === game.gameId && ++reads === 2) setImmediate(secondRead); // then it waits on the first
+    return found;
+  });
+  try {
+    let ending;
+    const first = await endWhileSweepExpires(game, () => hostEnd(game), {
+      meanwhile: () => {
+        ending = hostEnd(game);
+        return secondHasRead;
+      },
+    });
+    const second = await ending;
+
+    expect([first.status, first.body.error]).toEqual([400, "Game is not in progress"]);
+    expect([second.status, second.body.error]).toEqual([400, "Game is not in progress"]);
+    expect(await statusOf(game)).toBe("EXPIRED");
+  } finally {
+    read.mockRestore();
+  }
+});
+
+// The last player out ends the game: the opt-out has found it in progress, and the sweep expires it
+// before the end writes it
+test("a game the sweep expires while its last player opts out stays expired, and the opt-out is refused", async () => {
+  const game = await strandedGame();
+
+  const optedOut = await endWhileSweepExpires(game, () => api.post(`/games/${game.gameId}/opt-out`, {}, { token: game.token }));
+
+  expect([optedOut.status, optedOut.body.error]).toEqual([400, "Game is not in progress"]);
+  expect(await statusOf(game)).toBe("EXPIRED");
+});
+
 test("an expired game shows as expired in its players' history, and counts as no game played", async () => {
   const game = await strandedGame();
   await prisma.guess.create({

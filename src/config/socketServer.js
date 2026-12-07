@@ -794,7 +794,9 @@ const END_FAILED = "The game could not be ended. Please try again.";
  * on an answer (the last opt-out, the last round, every note claimed, the host gone), so the room
  * gets game:end-failed { gameId, error }, and the app can then offer the host End Game: once, as an
  * end tried again that fails again is neither reported nor told to the room. An end that waited on
- * another end of the game, which failed, leaves the report and the room to that end.
+ * another end of the game, which failed, leaves the report and the room to that end. An end of a
+ * game cancelled or expired meanwhile is refused ("Game is not in progress", as an end of an ended
+ * game is): that is passed on to the caller, with nothing to report or tell the room (#53).
  */
 async function endGame(gameId, reason, { userId, answered = false } = {}) {
   const gameService = require("../services/gameService");
@@ -805,6 +807,9 @@ async function endGame(gameId, reason, { userId, answered = false } = {}) {
     ({ endedNow, unread } = await gameService.endGameOnce(gameId, reason, { userId }));
   } catch (err) {
     if (err.waitedOnAnotherEnd) return false;
+    // The game was cancelled or expired meanwhile: nothing failed, and the end is refused to its
+    // caller as an end of an ended game is
+    if (err.endedOtherwise) throw err;
     // The end tried again (each read of the live games tries a revealed last round's end again)
     // and failing again has nothing new to tell the room, or to report
     if (!answered && gamesToldEndFailed.has(gameId)) return false;

@@ -1,108 +1,70 @@
 /**
- * Flavour wheel taxonomy (Priority 14).
+ * CinCin's flavour taxonomy (Priority 10, wheel from Priority 14).
  *
- * Builds the tree the app's flavour wheel draws, for one drink:
+ * One tree per drink (prisma/taxonomy/trees.js), three levels deep:
  *
- *   drink  →  origin groups  →  clusters  →  descriptors
+ *   origin group  →  cluster (a flavour group: 1 point)  →  descriptor (a specific note: 2 points)
  *
- * from the FlavourNode table. It is taxonomy only: no bottle and no tasting note is ever read here,
- * so the wheel can't give an answer away.
+ * Each node has the lowest taste level (minMode) a game shows it at: a game played at a level sees
+ * the nodes at it and below. Taste level only changes what the wheel and autocomplete offer; a guess
+ * of any node of the drink's tree scores the same at every level.
  *
- * Two shapes of taxonomy are understood:
- *  - The per-drink trees with a `level` (ORIGIN | CLUSTER | DESCRIPTOR) and a `minMode`
- *    (CASUAL | ENTHUSIAST | EXPERT) on each node (Priority 10).
- *  - The tree from before it, with no levels (the adapter below): each top-level node is an origin
- *    group, a node under it with children of its own (or marked generic) is a cluster, and their
- *    children are descriptors. Descriptors sitting directly under an origin group are gathered into
- *    one cluster that takes the origin group's own id and name, and the origin group is then drawn
- *    with an id of its own ("origin:<id>"), which can't be guessed.
- *
- * Which columns the table has is read from the Prisma client's schema, so this works before and after
- * those columns are added.
+ * Everything here is taxonomy only: no bottle and no tasting note is ever read, so neither the wheel
+ * nor autocomplete can give an answer away.
  */
 
 const crypto = require("crypto");
 const { Prisma } = require("@prisma/client");
 const prisma = require("../config/database");
 const { clusterColour, isFaultGroup } = require("../utils/wheelColours");
+const { DRINK_CATEGORIES } = require("../utils/drinks");
 
-/** Modes from the fewest nodes to the most: a mode sees every node whose minMode is at or below it. */
+/** Taste levels from the fewest nodes to the most. */
 const MODES = ["CASUAL", "ENTHUSIAST", "EXPERT"];
-/** The drinks the wheel endpoint answers for. One the database doesn't have yet gets an empty tree. */
-const WHEEL_DRINKS = ["WINE", "BEER", "SPIRITS", "SAKE", "OTHER"];
+/** The drinks the wheel answers for. OTHER has no tree: its wheel is empty. */
+const WHEEL_DRINKS = DRINK_CATEGORIES;
 
 const DRINK_NAMES = { WINE: "Wine", BEER: "Beer", SPIRITS: "Spirits", SAKE: "Sake", OTHER: "Other" };
 
 const LEVEL = { DRINK: "DRINK", ORIGIN: "ORIGIN", CLUSTER: "CLUSTER", DESCRIPTOR: "DESCRIPTOR" };
 
-/** Origin groups drawn in place of a real node (the adapter) have ids that start with this. */
-const ORIGIN_PREFIX = "origin:";
+/** The wheel's root has an id made of this and the drink, which is never a node's. */
 const DRINK_PREFIX = "drink:";
 const MAX_NODE_ID_LENGTH = 64;
 
 // ─── What the schema has ───
 
-function modelOf(name) {
-  return Prisma.dmmf?.datamodel?.models?.find((m) => m.name === name) || null;
+function hasField(model, field) {
+  const found = Prisma.dmmf?.datamodel?.models?.find((m) => m.name === model);
+  return !!found?.fields?.some((f) => f.name === field);
 }
 
-function fieldsOf(name) {
-  return new Map((modelOf(name)?.fields || []).map((f) => [f.name, f]));
-}
-
-function enumValues(name) {
-  const found = Prisma.dmmf?.datamodel?.enums?.find((e) => e.name === name);
-  return new Set((found?.values || []).map((v) => v.name));
-}
-
-function readSchema() {
-  const node = fieldsOf("FlavourNode");
-  return {
-    levels: node.has("level"),
-    minMode: node.has("minMode"),
-    minModeNullable: node.has("minMode") && !node.get("minMode").isRequired,
-    sortOrder: node.has("sortOrder"),
-    colour: node.has("colour"),
-    updatedAt: node.has("updatedAt"),
-    guessNode: fieldsOf("Guess").has("flavourNodeId"),
-    guestGuessNode: fieldsOf("GuestGuess").has("flavourNodeId"),
-    drinks: enumValues("DrinkCategory"),
-  };
-}
-
-// Read once; tests may change it to stand in for a schema with or without a column
-const schema = readSchema();
+// Whether guesses can store the node they resolved to (Priority 11). Tests may change it.
+const schema = {
+  guessNode: hasField("Guess", "flavourNodeId"),
+  guestGuessNode: hasField("GuestGuess", "flavourNodeId"),
+};
 
 // ─── Reading the nodes ───
 
-/** The modes a game played in `mode` sees: it and every mode below it. No mode: all of them. */
+/** The taste levels a game played at `mode` sees: it and every level below. No mode: all of them. */
 function modesUpTo(mode) {
   const at = MODES.indexOf(mode);
   return at < 0 ? MODES : MODES.slice(0, at + 1);
 }
 
+/** The approved nodes of `drink`'s tree that `mode` sees (every node with no mode). */
 function nodeWhere(drink, mode) {
   const where = { approved: true, drinkTypes: { has: drink } };
-  if (schema.minMode && mode && MODES.includes(mode)) {
-    const inMode = { minMode: { in: modesUpTo(mode) } };
-    // A node with no minMode is in every mode
-    Object.assign(where, schema.minModeNullable ? { OR: [inMode, { minMode: null }] } : inMode);
-  }
+  if (MODES.includes(mode)) where.minMode = { in: modesUpTo(mode) };
   return where;
 }
 
-function nodeSelect() {
-  const select = { id: true, name: true, parentId: true, isGeneric: true };
-  if (schema.levels) select.level = true;
-  if (schema.sortOrder) select.sortOrder = true;
-  if (schema.colour) select.colour = true;
-  return select;
-}
+const NODE_SELECT = { id: true, name: true, parentId: true, level: true, sortOrder: true, colour: true };
 
-/** The approved nodes of `drink`'s taxonomy that `mode` sees. None for a drink the database lacks. */
 async function readNodes(drink, mode) {
-  if (!schema.drinks.has(drink)) return [];
-  return prisma.flavourNode.findMany({ where: nodeWhere(drink, mode), select: nodeSelect() });
+  if (!WHEEL_DRINKS.includes(drink)) return [];
+  return prisma.flavourNode.findMany({ where: nodeWhere(drink, mode), select: NODE_SELECT });
 }
 
 // ─── Building the tree ───
@@ -125,78 +87,37 @@ function childrenByParent(nodes) {
   return byParent;
 }
 
-const descriptorOf = (node) => ({ id: node.id, name: node.name, level: LEVEL.DESCRIPTOR, colour: null, children: [] });
-
-/** Every node under `id`, depth first, in order: an old tree's deeper notes become its descriptors. */
-function descendants(byParent, id) {
-  const out = [];
-  for (const child of byParent.get(id) || []) {
-    out.push(child, ...descendants(byParent, child.id));
-  }
-  return out;
-}
-
-/** Origin groups from a tree with levels (Priority 10). */
-function originsWithLevels(nodes, byParent) {
-  return nodes
-    .filter((n) => n.level === LEVEL.ORIGIN)
-    .sort(bySortOrder)
-    .map((origin) => ({
-      origin,
-      clusters: (byParent.get(origin.id) || [])
-        .filter((n) => n.level === LEVEL.CLUSTER)
-        .map((cluster) => ({
-          cluster,
-          descriptors: (byParent.get(cluster.id) || []).filter((n) => n.level === LEVEL.DESCRIPTOR),
-        })),
-    }));
-}
-
-/** Origin groups from the tree from before levels (the adapter). */
-function originsFromOldTree(byParent) {
-  return (byParent.get(null) || []).map((root) => {
-    const children = byParent.get(root.id) || [];
-    const isCluster = (n) => n.isGeneric || (byParent.get(n.id) || []).length > 0;
-    const clusters = children.filter(isCluster).map((cluster) => ({
-      cluster,
-      descriptors: descendants(byParent, cluster.id),
-    }));
-    const loose = children.filter((n) => !isCluster(n));
-    // Notes directly under the origin group (or an origin group with none) are a cluster of its own
-    if (loose.length > 0 || children.length === 0) {
-      clusters.push({ cluster: root, descriptors: loose });
-      clusters.sort((a, b) => bySortOrder(a.cluster, b.cluster));
-    }
-    return { origin: { ...root, id: `${ORIGIN_PREFIX}${root.id}` }, clusters };
-  });
-}
-
 /**
  * The wheel tree for `drink` from its `nodes` (as readNodes gives them): { id, name, level, colour,
- * children } at every level. Pure, so it can be tested without a database.
+ * children } at every level. An origin group with no cluster shown is left off. Pure, so it can be
+ * tested without a database.
  */
-function buildWheelTree(nodes, drink, { levels = schema.levels } = {}) {
+function buildWheelTree(nodes, drink) {
   const byParent = childrenByParent(nodes);
-  const groups = levels ? originsWithLevels(nodes, byParent) : originsFromOldTree(byParent);
+  const under = (id, level) => (byParent.get(id) || []).filter((n) => n.level === level);
 
-  const children = groups
-    .filter(({ clusters }) => clusters.length > 0)
-    .map(({ origin, clusters }) => {
+  const children = nodes
+    .filter((n) => n.level === LEVEL.ORIGIN)
+    .sort(bySortOrder)
+    .map((origin) => {
       const inFaultGroup = isFaultGroup(origin.name);
       return {
         id: origin.id,
         name: origin.name,
         level: LEVEL.ORIGIN,
         colour: null,
-        children: clusters.map(({ cluster, descriptors }, index) => ({
+        children: under(origin.id, LEVEL.CLUSTER).map((cluster, index) => ({
           id: cluster.id,
           name: cluster.name,
           level: LEVEL.CLUSTER,
           colour: clusterColour(cluster, { inFaultGroup, index }),
-          children: descriptors.map(descriptorOf),
+          children: under(cluster.id, LEVEL.DESCRIPTOR).map((d) => ({
+            id: d.id, name: d.name, level: LEVEL.DESCRIPTOR, colour: null, children: [],
+          })),
         })),
       };
-    });
+    })
+    .filter((origin) => origin.children.length > 0);
 
   return { id: `${DRINK_PREFIX}${drink}`, name: DRINK_NAMES[drink] || drink, level: LEVEL.DRINK, colour: null, children };
 }
@@ -213,16 +134,15 @@ async function getWheelTree(drink, mode = null) {
  * added, changed or removed (its newest updatedAt and its count).
  */
 async function wheelETag(drink, mode = null) {
-  const stats = await prisma.flavourNode.aggregate({
-    _count: { _all: true },
-    ...(schema.updatedAt ? { _max: { updatedAt: true } } : {}),
-  });
+  const stats = await prisma.flavourNode.aggregate({ _count: { _all: true }, _max: { updatedAt: true } });
   const updated = stats._max?.updatedAt ? new Date(stats._max.updatedAt).getTime() : 0;
-  const key = ["wheel-v1", drink, mode || "ALL", updated, stats._count?._all ?? 0].join("|");
+  const key = ["wheel-v2", drink, mode || "ALL", updated, stats._count?._all ?? 0].join("|");
   return `W/"${crypto.createHash("sha1").update(key).digest("hex").slice(0, 20)}"`;
 }
 
 // ─── Finding nodes in a tree ───
+
+const lower = (text) => String(text || "").trim().toLowerCase();
 
 /** Every cluster and descriptor of `tree` by id, each with its cluster, and by lowercased name. */
 function indexTree(tree) {
@@ -236,50 +156,64 @@ function indexTree(tree) {
       }
     }
   }
-  // A name that is both a descriptor and a cluster names the descriptor: the more specific note
+  // Names are unique within a drink's tree; were one not, the descriptor (the more specific) wins
   for (const { node } of byId.values()) {
-    const key = node.name.trim().toLowerCase();
+    const key = lower(node.name);
     const held = byName.get(key);
     if (!held || (held.level === LEVEL.CLUSTER && node.level === LEVEL.DESCRIPTOR)) byName.set(key, node);
   }
   return { byId, byName };
 }
 
-/** Whether `id` could be a node a player picked on the wheel (not an origin group or the drink). */
+/** Whether `id` could be a node a player picked on the wheel (not the drink at its centre). */
 function isPickableId(id) {
-  return typeof id === "string" && id.length > 0 && id.length <= MAX_NODE_ID_LENGTH
-    && !id.startsWith(ORIGIN_PREFIX) && !id.startsWith(DRINK_PREFIX);
+  return typeof id === "string" && id.length > 0 && id.length <= MAX_NODE_ID_LENGTH && !id.startsWith(DRINK_PREFIX);
 }
 
 /**
- * The node a wheel guess picked, if `flavourNodeId` is a cluster or descriptor of `drink`'s wheel:
- * { id, name, level, ids, names }, where `ids` and `names` (lowercased) are the node's and, for a
- * cluster, those of its descriptors. Null for anything else, which the guess is then judged without.
+ * A cluster or descriptor as a guess: { id, name, level, cluster, ids, names }, where `ids` and
+ * `names` (lowercased) are the node's and, for a cluster, those of its descriptors.
  */
-async function resolveWheelNode(flavourNodeId, drink) {
-  if (!isPickableId(flavourNodeId) || !WHEEL_DRINKS.includes(drink)) return null;
-  const { byId } = indexTree(await getWheelTree(drink));
-  const found = byId.get(flavourNodeId);
-  if (!found) return null;
-  const { node } = found;
+function asGuess({ node, cluster }) {
   const members = node.level === LEVEL.CLUSTER ? [node, ...node.children] : [node];
   return {
     id: node.id,
     name: node.name,
     level: node.level,
+    cluster: { id: cluster.id, name: cluster.name },
     ids: new Set(members.map((m) => m.id)),
-    names: new Set(members.map((m) => m.name.trim().toLowerCase())),
+    names: new Set(members.map((m) => lower(m.name))),
   };
 }
 
 /**
- * Match a wheel pick against the notes a guess may still find. A descriptor finds the note it names
- * (specific), or else a note it is the generic name of (not specific), as the same words typed would.
- * A cluster finds any note in it, by the note's name or its generic name (not specific). A note that
- * carries its own node (flavourNodeId) is matched by that first.
+ * The node a wheel guess picked, if `flavourNodeId` is a cluster or descriptor of `drink`'s tree (at
+ * any taste level), as asGuess gives it. Null for anything else, which the guess is judged without.
+ */
+async function resolveWheelNode(flavourNodeId, drink) {
+  if (!isPickableId(flavourNodeId) || !WHEEL_DRINKS.includes(drink)) return null;
+  const found = indexTree(await getWheelTree(drink)).byId.get(flavourNodeId);
+  return found ? asGuess(found) : null;
+}
+
+/**
+ * The node of `drink`'s tree a typed guess names (any taste level, case and outer spaces ignored),
+ * as asGuess gives it, or null. `index` (indexTree's) saves reading the tree again.
+ */
+async function nodeNamed(text, drink, index = null) {
+  if (!WHEEL_DRINKS.includes(drink)) return null;
+  const tree = index || indexTree(await getWheelTree(drink));
+  const node = tree.byName.get(lower(text));
+  return node ? asGuess(tree.byId.get(node.id)) : null;
+}
+
+/**
+ * Match a node guessed (asGuess's) against the notes a guess may still find. A descriptor finds the
+ * note it names (specific), or else a note it is the generic name of (not specific), as the same
+ * words typed would. A cluster finds any note in it, by the note's name or its generic name (not
+ * specific). A note that carries its own node (flavourNodeId) is matched by that first.
  */
 function matchWheelNode(picked, notes) {
-  const lower = (text) => String(text || "").trim().toLowerCase();
   if (picked.level === LEVEL.DESCRIPTOR) {
     const specific = notes.find((n) => n.flavourNodeId === picked.id)
       || notes.find((n) => lower(n.note) === lower(picked.name));
@@ -298,25 +232,60 @@ function matchWheelNode(picked, notes) {
  */
 function noteNodeId(note, index) {
   if (note.flavourNodeId && index.byId.has(note.flavourNodeId)) return note.flavourNodeId;
-  const named = index.byName.get(String(note.note || "").trim().toLowerCase())
-    || index.byName.get(String(note.genericNote || "").trim().toLowerCase());
+  const named = index.byName.get(lower(note.note)) || index.byName.get(lower(note.genericNote));
   return named ? named.id : null;
 }
 
 /** The wheel node of a guess: the one it was resolved to, else the one its words name. */
 function guessNodeId(guess, index) {
   if (guess.flavourNodeId && index.byId.has(guess.flavourNodeId)) return guess.flavourNodeId;
-  const named = index.byName.get(String(guess.guessText || "").trim().toLowerCase());
+  const named = index.byName.get(lower(guess.guessText));
   return named ? named.id : null;
+}
+
+// ─── Autocomplete ───
+
+/**
+ * Clusters and descriptors of `drink`'s tree that `mode` sees and whose names hold `query`, for the
+ * guess box's suggestions: names that start with it first, then the rest, each by name. Each is
+ * { id, name, level, isGeneric (a cluster), parent: { name } (a descriptor's cluster; null for a
+ * cluster) }. With no drink, every drink's.
+ */
+async function searchNodes(query, { drink = null, mode = null, limit = 10 } = {}) {
+  const text = String(query || "").trim();
+  if (!text) return [];
+  const where = {
+    name: { contains: text, mode: "insensitive" },
+    approved: true,
+    level: { in: [LEVEL.CLUSTER, LEVEL.DESCRIPTOR] },
+  };
+  if (drink) where.drinkTypes = { has: drink };
+  if (MODES.includes(mode)) where.minMode = { in: modesUpTo(mode) };
+
+  const found = await prisma.flavourNode.findMany({
+    where,
+    select: { id: true, name: true, level: true, parent: { select: { name: true, level: true } } },
+    orderBy: { name: "asc" },
+    take: 50,
+  });
+  const starts = (n) => (lower(n.name).startsWith(lower(text)) ? 0 : 1);
+  return found
+    .sort((a, b) => starts(a) - starts(b))
+    .slice(0, limit)
+    .map((n) => ({
+      id: n.id,
+      name: n.name,
+      level: n.level,
+      isGeneric: n.level === LEVEL.CLUSTER,
+      parent: n.level === LEVEL.DESCRIPTOR && n.parent ? { name: n.parent.name } : null,
+    }));
 }
 
 module.exports = {
   MODES,
   WHEEL_DRINKS,
   LEVEL,
-  ORIGIN_PREFIX,
   schema,
-  readSchema,
   modesUpTo,
   nodeWhere,
   buildWheelTree,
@@ -325,7 +294,9 @@ module.exports = {
   indexTree,
   isPickableId,
   resolveWheelNode,
+  nodeNamed,
   matchWheelNode,
   noteNodeId,
   guessNodeId,
+  searchNodes,
 };

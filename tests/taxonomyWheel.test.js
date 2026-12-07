@@ -1,5 +1,6 @@
 /**
- * GET /api/taxonomy/wheel (Priority 14): the flavour wheel's tree for one drink, against a mocked
+ * GET /api/taxonomy/wheel (Priority 14, per-drink trees from Priority 10): the flavour wheel's tree
+ * for one drink, and the guess box's autocomplete (GET /api/scan/taxonomy/search), against a mocked
  * database. Taxonomy only: the database mock has no bottles or tasting notes to read, and the
  * answer is checked to carry nothing but the tree's own fields.
  */
@@ -18,30 +19,35 @@ const { listenDuringTests } = require("./listening");
 const server = listenDuringTests(app);
 const PLAYER = { id: "user-1", displayName: "Sam", subscriptionTier: "FREE", ageVerified: true, emailVerified: true, deletedAt: null };
 
-// Today's tree (no levels): origin groups at the top, clusters under them, notes under those, and
-// notes sitting straight under an origin group ("floral")
-const OLD_TREE = [
-  { id: "fruity", name: "fruity", parentId: null, isGeneric: true, sortOrder: 0, colour: null },
-  { id: "citrus", name: "citrus", parentId: "fruity", isGeneric: true, sortOrder: 1, colour: null },
-  { id: "lemon", name: "lemon", parentId: "citrus", isGeneric: false, sortOrder: 0, colour: null },
-  { id: "grapefruit", name: "grapefruit", parentId: "citrus", isGeneric: false, sortOrder: 1, colour: null },
-  { id: "cherry", name: "cherry", parentId: "fruity", isGeneric: true, sortOrder: 0, colour: "#123abc" },
-  { id: "rainier", name: "Rainier cherry", parentId: "cherry", isGeneric: false, sortOrder: 0, colour: null },
-  { id: "berry", name: "berry", parentId: "fruity", isGeneric: true, sortOrder: 2, colour: null },
-  { id: "raspberry", name: "raspberry", parentId: "berry", isGeneric: false, sortOrder: 0, colour: null },
-  { id: "floral", name: "floral", parentId: null, isGeneric: true, sortOrder: 1, colour: null },
-  { id: "violets", name: "violets", parentId: "floral", isGeneric: false, sortOrder: 0, colour: null },
-  { id: "rose", name: "rose", parentId: "floral", isGeneric: false, sortOrder: 0, colour: null },
+// A drink's tree: origin groups, clusters, descriptors (the faults' clusters take the fault colours)
+const TREE = [
+  { id: "o-fruit", name: "Fruit", parentId: null, level: "ORIGIN", sortOrder: 0, colour: null },
+  { id: "c-citrus", name: "Citrus", parentId: "o-fruit", level: "CLUSTER", sortOrder: 1, colour: null },
+  { id: "lemon", name: "lemon", parentId: "c-citrus", level: "DESCRIPTOR", sortOrder: 0, colour: null },
+  { id: "grapefruit", name: "grapefruit", parentId: "c-citrus", level: "DESCRIPTOR", sortOrder: 1, colour: null },
+  { id: "c-red", name: "Red fruit", parentId: "o-fruit", level: "CLUSTER", sortOrder: 0, colour: "#123abc" },
+  { id: "cherry", name: "cherry", parentId: "c-red", level: "DESCRIPTOR", sortOrder: 0, colour: null },
+  { id: "c-odd", name: "Odd fruit", parentId: "o-fruit", level: "CLUSTER", sortOrder: 2, colour: null },
+  { id: "kiwano", name: "kiwano", parentId: "c-odd", level: "DESCRIPTOR", sortOrder: 0, colour: null },
+  { id: "o-faults", name: "Faults", parentId: null, level: "ORIGIN", sortOrder: 2, colour: null },
+  { id: "c-cork", name: "Cork taint", parentId: "o-faults", level: "CLUSTER", sortOrder: 0, colour: null },
+  { id: "musty", name: "musty", parentId: "c-cork", level: "DESCRIPTOR", sortOrder: 0, colour: null },
+  { id: "c-ox", name: "Oxidised", parentId: "o-faults", level: "CLUSTER", sortOrder: 1, colour: null },
+  { id: "bruised", name: "bruised apple", parentId: "c-ox", level: "DESCRIPTOR", sortOrder: 0, colour: null },
+  { id: "o-floral", name: "Flowers", parentId: null, level: "ORIGIN", sortOrder: 1, colour: null },
+  { id: "c-floral", name: "Floral", parentId: "o-floral", level: "CLUSTER", sortOrder: 0, colour: null },
+  { id: "violet", name: "violet", parentId: "c-floral", level: "DESCRIPTOR", sortOrder: 0, colour: null },
+  { id: "rose", name: "rose", parentId: "c-floral", level: "DESCRIPTOR", sortOrder: 0, colour: null },
+  // An origin group with no cluster shown is left off the wheel
+  { id: "o-empty", name: "Empty", parentId: null, level: "ORIGIN", sortOrder: 3, colour: null },
 ];
 
-const savedSchema = { ...taxonomyService.schema };
 let token;
 beforeEach(() => {
   jest.clearAllMocks();
-  Object.assign(taxonomyService.schema, savedSchema);
   token = signIn(prisma, PLAYER);
-  prisma.flavourNode.findMany.mockImplementation(async ({ where }) => (where.drinkTypes.has === "WINE" ? OLD_TREE : []));
-  prisma.flavourNode.aggregate.mockResolvedValue({ _count: { _all: OLD_TREE.length }, _max: { updatedAt: new Date("2026-12-01T00:00:00Z") } });
+  prisma.flavourNode.findMany.mockImplementation(async ({ where }) => (where.drinkTypes.has === "WINE" ? TREE : []));
+  prisma.flavourNode.aggregate.mockResolvedValue({ _count: { _all: TREE.length }, _max: { updatedAt: new Date("2026-12-01T00:00:00Z") } });
 });
 
 const getWheel = (query, headers = {}) => fetch(`${server.base}/api/taxonomy/wheel${query}`, {
@@ -61,12 +67,12 @@ describe("GET /api/taxonomy/wheel", () => {
     expect(res.status).toBe(200);
     const tree = await res.json();
     expect(tree).toMatchObject({ id: "drink:WINE", name: "Wine", level: "DRINK", colour: null });
-    expect(tree.children.map((o) => [o.level, o.name])).toEqual([["ORIGIN", "fruity"], ["ORIGIN", "floral"]]);
-    const fruity = tree.children[0];
-    // Siblings by sortOrder, then name
-    expect(fruity.children.map((c) => c.name)).toEqual(["cherry", "citrus", "berry"]);
-    expect(fruity.children.every((c) => c.level === "CLUSTER")).toBe(true);
-    expect(fruity.children[1].children.map((d) => [d.level, d.name])).toEqual([["DESCRIPTOR", "lemon"], ["DESCRIPTOR", "grapefruit"]]);
+    // Siblings by sortOrder, then name; the origin group with no cluster is left off
+    expect(tree.children.map((o) => [o.level, o.id])).toEqual([["ORIGIN", "o-fruit"], ["ORIGIN", "o-floral"], ["ORIGIN", "o-faults"]]);
+    const fruit = tree.children[0];
+    expect(fruit.children.map((c) => [c.level, c.name])).toEqual([["CLUSTER", "Red fruit"], ["CLUSTER", "Citrus"], ["CLUSTER", "Odd fruit"]]);
+    expect(fruit.children[1].children.map((d) => [d.level, d.name])).toEqual([["DESCRIPTOR", "lemon"], ["DESCRIPTOR", "grapefruit"]]);
+    expect(tree.children[1].children[0].children.map((d) => d.name)).toEqual(["rose", "violet"]);
   });
 
   test("filters by drink: approved nodes of that drink only", async () => {
@@ -76,30 +82,24 @@ describe("GET /api/taxonomy/wheel", () => {
     }));
   });
 
-  test("filters by mode once nodes have a minMode: a mode sees its own and easier nodes", async () => {
-    Object.assign(taxonomyService.schema, { minMode: true, minModeNullable: false });
+  test("filters by taste level: a level sees its own nodes and those below", async () => {
     await getWheel("?drink=WINE&mode=CASUAL");
     expect(prisma.flavourNode.findMany.mock.calls[0][0].where).toEqual({
       approved: true, drinkTypes: { has: "WINE" }, minMode: { in: ["CASUAL"] },
     });
-    await getWheel("?drink=WINE&mode=ENTHUSIAST");
+    await getWheel("?drink=WINE&mode=enthusiast");
     expect(prisma.flavourNode.findMany.mock.calls[1][0].where.minMode).toEqual({ in: ["CASUAL", "ENTHUSIAST"] });
+    await getWheel("?drink=WINE&mode=EXPERT");
+    expect(prisma.flavourNode.findMany.mock.calls[2][0].where.minMode).toEqual({ in: ["CASUAL", "ENTHUSIAST", "EXPERT"] });
     await getWheel("?drink=WINE");
-    expect(prisma.flavourNode.findMany.mock.calls[2][0].where).not.toHaveProperty("minMode");
+    expect(prisma.flavourNode.findMany.mock.calls[3][0].where).not.toHaveProperty("minMode");
   });
 
-  test("a mode is no filter while nodes have no minMode", async () => {
-    Object.assign(taxonomyService.schema, { minMode: false });
-    await getWheel("?drink=WINE&mode=CASUAL");
-    expect(prisma.flavourNode.findMany.mock.calls[0][0].where).toEqual({ approved: true, drinkTypes: { has: "WINE" } });
-  });
-
-  test("a drink the database has no trees for yet (sake) is an empty wheel", async () => {
-    taxonomyService.schema.drinks = new Set(["WINE", "BEER", "SPIRITS", "OTHER"]);
+  test("sake has a wheel of its own", async () => {
     const res = await getWheel("?drink=SAKE");
     expect(res.status).toBe(200);
+    expect(prisma.flavourNode.findMany.mock.calls[0][0].where.drinkTypes).toEqual({ has: "SAKE" });
     expect(await res.json()).toEqual({ id: "drink:SAKE", name: "Sake", level: "DRINK", colour: null, children: [] });
-    expect(prisma.flavourNode.findMany).not.toHaveBeenCalled();
   });
 
   test("refuses an unknown drink or mode, or none", async () => {
@@ -142,62 +142,88 @@ describe("GET /api/taxonomy/wheel", () => {
     const first = (await getWheel("?drink=WINE")).headers.get("etag");
     expect((await getWheel("?drink=BEER")).headers.get("etag")).not.toBe(first);
     expect((await getWheel("?drink=WINE&mode=CASUAL")).headers.get("etag")).not.toBe(first);
-    prisma.flavourNode.aggregate.mockResolvedValue({ _count: { _all: OLD_TREE.length }, _max: { updatedAt: new Date("2026-12-02T00:00:00Z") } });
+    prisma.flavourNode.aggregate.mockResolvedValue({ _count: { _all: TREE.length }, _max: { updatedAt: new Date("2026-12-02T00:00:00Z") } });
     const changed = await getWheel("?drink=WINE", { "If-None-Match": first });
     expect(changed.status).toBe(200);
     expect(changed.headers.get("etag")).not.toBe(first);
   });
 });
 
-describe("the tree from before levels (the adapter)", () => {
-  const tree = taxonomyService.buildWheelTree(OLD_TREE, "WINE", { levels: false });
+describe("building the tree", () => {
+  const tree = taxonomyService.buildWheelTree(TREE, "WINE");
+  const [fruit, floral, faults] = tree.children;
 
-  test("origin groups get their own ids, which can't be picked", () => {
-    expect(tree.children.map((o) => o.id)).toEqual(["origin:fruity", "origin:floral"]);
-    expect(taxonomyService.isPickableId("origin:fruity")).toBe(false);
+  test("keeps the nodes' own ids and levels; the drink at the centre can't be picked", () => {
+    expect(fruit.children[0]).toMatchObject({ id: "c-red", level: "CLUSTER" });
+    expect(fruit.children[0].children[0]).toMatchObject({ id: "cherry", level: "DESCRIPTOR" });
     expect(taxonomyService.isPickableId("drink:WINE")).toBe(false);
-  });
-
-  test("notes straight under an origin group become a cluster with its id and name", () => {
-    const floral = tree.children[1];
-    expect(floral.children).toHaveLength(1);
-    expect(floral.children[0]).toMatchObject({ id: "floral", name: "floral", level: "CLUSTER" });
-    // rose before violets: equal sortOrder, then by name
-    expect(floral.children[0].children.map((d) => d.name)).toEqual(["rose", "violets"]);
+    expect(taxonomyService.isPickableId("cherry")).toBe(true);
   });
 
   test("colours: stored, else the starter colour for the name, else the fallback palette; none below clusters", () => {
-    const [cherry, citrus, berry] = tree.children[0].children;
-    expect(cherry.colour).toBe("#123ABC");
+    const [red, citrus, odd] = fruit.children;
+    expect(red.colour).toBe("#123ABC");
     expect(citrus.colour).toBe("#8CC63F");
-    expect(tree.children[1].children[0].colour).toBe("#8C84C2"); // floral
-    expect(FALLBACK_PALETTE).toContain(berry.colour);
-    expect(taxonomyService.buildWheelTree(OLD_TREE, "WINE", { levels: false }).children[0].children[2].colour).toBe(berry.colour);
+    expect(floral.children[0].colour).toBe("#8C84C2");
+    expect(FALLBACK_PALETTE).toContain(odd.colour);
+    expect(taxonomyService.buildWheelTree(TREE, "WINE").children[0].children[2].colour).toBe(odd.colour);
     expect(tree.children.every((o) => o.colour === null)).toBe(true);
     expect(citrus.children.every((d) => d.colour === null)).toBe(true);
   });
-});
-
-describe("the per-drink trees with levels", () => {
-  const nodes = [
-    { id: "wine", name: "Wine", parentId: null, level: "DRINK", isGeneric: true },
-    { id: "primary", name: "Primary", parentId: "wine", level: "ORIGIN", isGeneric: true, sortOrder: 0 },
-    { id: "red", name: "Red fruit", parentId: "primary", level: "CLUSTER", isGeneric: true, sortOrder: 0 },
-    { id: "rasp", name: "Raspberry", parentId: "red", level: "DESCRIPTOR", isGeneric: false },
-    { id: "faults", name: "Faults", parentId: "wine", level: "ORIGIN", isGeneric: true, sortOrder: 9 },
-    { id: "cork", name: "Cork taint", parentId: "faults", level: "CLUSTER", isGeneric: true, sortOrder: 0 },
-    { id: "ox", name: "Oxidation", parentId: "faults", level: "CLUSTER", isGeneric: true, sortOrder: 1 },
-    { id: "empty", name: "Empty group", parentId: "wine", level: "ORIGIN", isGeneric: true, sortOrder: 5 },
-  ];
-  const tree = taxonomyService.buildWheelTree(nodes, "WINE", { levels: true });
-
-  test("keeps the tree's own ids and levels, and drops origin groups with no clusters", () => {
-    expect(tree.children.map((o) => o.id)).toEqual(["primary", "faults"]);
-    expect(tree.children[0].children[0]).toMatchObject({ id: "red", level: "CLUSTER", colour: "#D93A3A" });
-    expect(tree.children[0].children[0].children[0]).toMatchObject({ id: "rasp", level: "DESCRIPTOR" });
-  });
 
   test("each fault cluster takes the next fault colour", () => {
-    expect(tree.children[1].children.map((c) => c.colour)).toEqual(["#8B2A3B", "#A85C4A"]);
+    expect(faults.children.map((c) => c.colour)).toEqual(["#8B2A3B", "#A85C4A"]);
+  });
+
+  test("a node whose parent isn't shown at the level is left off with it", () => {
+    const casual = taxonomyService.buildWheelTree(TREE.filter((n) => n.id !== "c-citrus"), "WINE");
+    const names = JSON.stringify(casual);
+    expect(names).not.toMatch(/lemon|grapefruit/);
+  });
+});
+
+describe("GET /api/scan/taxonomy/search (autocomplete)", () => {
+  const search = (query) => fetch(`${server.base}/api/scan/taxonomy/search${query}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  beforeEach(() => {
+    prisma.flavourNode.findMany.mockResolvedValue([
+      { id: "c-red", name: "Red fruit", level: "CLUSTER", parent: { name: "Fruit", level: "ORIGIN" } },
+      { id: "redcurrant", name: "redcurrant", level: "DESCRIPTOR", parent: { name: "Red fruit", level: "CLUSTER" } },
+      { id: "dried-red", name: "sun-dried red pepper", level: "DESCRIPTOR", parent: { name: "Vegetable", level: "CLUSTER" } },
+    ]);
+  });
+
+  test("offers clusters and descriptors of the drink's tree at the game's taste level", async () => {
+    const res = await search("?q=red&drinkType=wine&mode=casual");
+    expect(res.status).toBe(200);
+    expect(prisma.flavourNode.findMany.mock.calls[0][0].where).toEqual({
+      name: { contains: "red", mode: "insensitive" },
+      approved: true,
+      level: { in: ["CLUSTER", "DESCRIPTOR"] },
+      drinkTypes: { has: "WINE" },
+      minMode: { in: ["CASUAL"] },
+    });
+    expect(await res.json()).toEqual([
+      { id: "c-red", name: "Red fruit", level: "CLUSTER", isGeneric: true, parent: null },
+      { id: "redcurrant", name: "redcurrant", level: "DESCRIPTOR", isGeneric: false, parent: { name: "Red fruit" } },
+      { id: "dried-red", name: "sun-dried red pepper", level: "DESCRIPTOR", isGeneric: false, parent: { name: "Vegetable" } },
+    ]);
+  });
+
+  test("names that start with the words come first, and the limit holds", async () => {
+    prisma.flavourNode.findMany.mockResolvedValue([
+      { id: "a", name: "dried cherry", level: "DESCRIPTOR", parent: { name: "Dried fruit", level: "CLUSTER" } },
+      { id: "b", name: "cherry", level: "DESCRIPTOR", parent: { name: "Red fruit", level: "CLUSTER" } },
+    ]);
+    const res = await search("?q=cherry&limit=1");
+    expect((await res.json()).map((n) => n.id)).toEqual(["b"]);
+  });
+
+  test("sake is a drink it knows; an unknown drink or level is refused", async () => {
+    expect((await search("?q=rice&drinkType=SAKE")).status).toBe(200);
+    expect((await search("?q=rice&drinkType=CIDER")).status).toBe(400);
+    expect((await search("?q=rice&mode=MASTER")).status).toBe(400);
   });
 });

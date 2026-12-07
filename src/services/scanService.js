@@ -5,6 +5,8 @@ const aiClient = require("./aiClient");
 const { getSetting } = require("./settingsService");
 const { findBottleImage } = require("./bottleImageService");
 const storageService = require("./storageService");
+const taxonomyService = require("./taxonomyService");
+const { DRINK_CATEGORIES } = require("../utils/drinks");
 
 // ═══════════════════════════════════════════════════════════════
 //  AI PIPELINE v1 — Label Recognition & Tasting Note Sourcing
@@ -333,6 +335,7 @@ function buildSynthesisPrompt(bottle) {
     WINE: `${bottle.subcategory || "wine"} from ${bottle.region || "unknown region"}`,
     BEER: `${bottle.subcategory || "beer"} style`,
     SPIRITS: `${bottle.subcategory || "spirit"}`,
+    SAKE: `${bottle.subcategory || "sake"}${bottle.region ? ` from ${bottle.region}` : ""}`,
     OTHER: `${bottle.subcategory || "beverage"}`,
   };
 
@@ -418,61 +421,22 @@ async function upsertNotes(bottleId, notes, sourceTier) {
 // ═══════════════════════════════════════════════════════════════
 
 /**
- * Get the full flavour taxonomy tree for a drink type.
- * Used by the guess input UI for category picker + autocomplete.
+ * The flavour taxonomy for a drink type, as its origin groups, each with its clusters and their
+ * descriptors ({ id, name, level, colour, children }), with only the nodes `mode` (a taste level)
+ * sees. With no drink type, every drink's.
  */
-async function getFlavourTaxonomy(drinkType = null) {
-  const where = { parentId: null }; // top-level nodes
-  if (drinkType) {
-    where.drinkTypes = { has: drinkType };
-  }
-
-  const roots = await prisma.flavourNode.findMany({
-    where,
-    include: {
-      children: {
-        where: { approved: true },
-        include: {
-          children: {
-            where: { approved: true },
-            orderBy: { name: "asc" },
-          },
-        },
-        orderBy: { name: "asc" },
-      },
-    },
-    orderBy: { name: "asc" },
-  });
-
-  return roots;
+async function getFlavourTaxonomy(drinkType = null, { mode = null } = {}) {
+  const drinks = drinkType ? [drinkType] : taxonomyService.WHEEL_DRINKS;
+  const trees = await Promise.all(drinks.map((drink) => taxonomyService.getWheelTree(drink, mode)));
+  return trees.flatMap((tree) => tree.children);
 }
 
 /**
- * Search the flavour taxonomy for autocomplete suggestions.
+ * Autocomplete for the guess box: flavour groups and specific notes of a drink's tree that hold the
+ * query, at a taste level (taxonomyService.searchNodes).
  */
-async function searchFlavours(query, { limit = 10, drinkType = null } = {}) {
-  if (!query || query.trim().length < 1) return [];
-
-  const where = {
-    name: { contains: query, mode: "insensitive" },
-    approved: true,
-  };
-
-  if (drinkType) {
-    where.drinkTypes = { has: drinkType };
-  }
-
-  return prisma.flavourNode.findMany({
-    where,
-    select: {
-      id: true,
-      name: true,
-      isGeneric: true,
-      parent: { select: { name: true } },
-    },
-    take: limit,
-    orderBy: { name: "asc" },
-  });
+async function searchFlavours(query, { limit = 10, drinkType = null, mode = null } = {}) {
+  return taxonomyService.searchNodes(query, { drink: drinkType, mode, limit });
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -503,7 +467,7 @@ async function callVisionAPI(imageBase64, mimeType) {
   "vintage": year or null,
   "region": "region of origin",
   "country": "country",
-  "category": "WINE" or "BEER" or "SPIRITS" or "OTHER",
+  "category": "WINE" or "BEER" or "SPIRITS" or "SAKE" or "OTHER",
   "subcategory": "e.g. Shiraz, Pale Ale, Single Malt",
   "confidence": 0.0 to 1.0
 }
@@ -718,7 +682,7 @@ Reply with ONLY a JSON array, no markdown and no other text. Each item:
   "vintage": "the year as 4 digits, or null for non-vintage or unknown",
   "region": "region of origin, or null",
   "country": "country of origin, or null",
-  "category": "WINE" or "BEER" or "SPIRITS" or "OTHER",
+  "category": "WINE" or "BEER" or "SPIRITS" or "SAKE" or "OTHER",
   "subcategory": "style, e.g. Shiraz, Pale Ale, Single Malt, or null",
   "varietal": "grape varieties for a wine, or null",
   "abv": alcohol by volume as a number, e.g. 14.5, or null,
@@ -761,7 +725,7 @@ async function withPicture(raw) {
   return imageUrl ? { ...details, imageUrl } : details;
 }
 
-const CATEGORIES = ["WINE", "BEER", "SPIRITS", "OTHER"];
+const CATEGORIES = DRINK_CATEGORIES;
 
 /** Bottle details fit to save, from an AI reply: known fields only, trimmed and bounded. Null without a name. */
 function cleanBottleDetails(raw) {

@@ -331,6 +331,7 @@ enum DrinkCategory {
   WINE
   BEER
   SPIRITS
+  SAKE // Priority 10
   OTHER
 }
 
@@ -358,6 +359,9 @@ model FlavourNode {
   drinkTypes   DrinkCategory[]
   aiExtended   Boolean         @default(false) // flagged for manual review
   approved     Boolean         @default(true)
+  // Priority 10: one tree per drink (prisma/taxonomy/trees.js), origin group → cluster → descriptor
+  level        FlavourLevel
+  minMode      TasteMode       @default(CASUAL) // the lowest taste level a game shows the node at
   // Priority 14: the flavour wheel
   colour       String?         // a cluster's fill on the wheel (#RRGGBB); descriptors take a tint of it
   sortOrder    Int             @default(0) // order among siblings on the wheel, then by name
@@ -370,6 +374,22 @@ model FlavourNode {
   @@index([parentId])
   @@index([name])
   @@map("flavour_nodes")
+}
+
+/// Where a node sits in its drink's tree: an origin group (where flavours come from: never a guess),
+/// a cluster (a flavour group, 1 point) or a descriptor (a specific note, 2 points).
+enum FlavourLevel {
+  ORIGIN
+  CLUSTER
+  DESCRIPTOR
+}
+
+/// How much of the taxonomy a game offers: each level sees the nodes at it and below. Scoring is the
+/// same at every level.
+enum TasteMode {
+  CASUAL
+  ENTHUSIAST
+  EXPERT
 }
 
 // ═══════════════════════════════════════════
@@ -390,6 +410,7 @@ model Game {
   maxRounds        Int          @default(20)
   optOutTiming     OptOutTiming @default(START_OF_ROUND)
   scoreboardVisible Boolean     @default(true)
+  tasteMode        TasteMode    @default(CASUAL) // Priority 10: the taxonomy the wheel and autocomplete offer
 
   // State
   currentRound     Int          @default(0)

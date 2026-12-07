@@ -29,8 +29,10 @@ describe("scan", () => {
     expect(confirm.body.noteRange).toEqual({ low: expect.any(Number), high: expect.any(Number) });
     expect(JSON.stringify(confirm.body)).not.toMatch(/blackberry/i);
 
-    const taxonomy = await api.get("/scan/taxonomy/search?q=ber", { token: hostToken });
-    expect(taxonomy.body.map((n) => n.name)).toContain("berry");
+    // Priority 10: the wine tree at the Casual level (blueberry is an Enthusiast's)
+    const taxonomy = await api.get("/scan/taxonomy/search?q=berr&drinkType=WINE&mode=CASUAL", { token: hostToken });
+    expect(taxonomy.body.map((n) => n.name)).toEqual(expect.arrayContaining(["blackberry", "raspberry", "strawberry"]));
+    expect(taxonomy.body.map((n) => n.name)).not.toContain("blueberry");
   });
 });
 

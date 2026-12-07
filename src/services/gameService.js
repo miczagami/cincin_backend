@@ -28,6 +28,7 @@ async function createGame(hostId, {
   maxRounds = 20,
   optOutTiming = "START_OF_ROUND",
   scoreboardVisible = true,
+  tasteMode = "CASUAL", // Priority 10: how much of the taxonomy the wheel and autocomplete offer
   cellarClubId = null,
   visibility = "PRIVATE", // who can find the lobby in findOpenGames
   guestPlayerNames = [], // Phase 2: names for non-account players in pass-the-phone
@@ -82,6 +83,7 @@ async function createGame(hostId, {
       maxRounds,
       optOutTiming,
       scoreboardVisible,
+      tasteMode,
       cellarClubId,
       clubApprovalStatus: cellarClubId ? "PENDING" : null,
       visibility,
@@ -583,6 +585,7 @@ async function getGameState(gameId, userId) {
         : roundDeadline(game)?.toISOString() ?? null,
       optOutTiming: game.optOutTiming,
       scoreboardVisible: game.scoreboardVisible,
+      tasteMode: game.tasteMode,
       hostId: game.hostId,
     },
     bottle: {
@@ -839,8 +842,8 @@ async function evaluateGuess(guessText, tastingNotes, game, { flavourNodeId = nu
     };
   }
 
-  // Pass 2b: Check flavour taxonomy for parent-child relationships
-  const taxonomyMatch = await matchViaTaxonomy(normalised, availableNotes);
+  // Pass 2b: a flavour group or specific note of the bottle's drink's tree, named
+  const taxonomyMatch = await matchViaTaxonomy(normalised, availableNotes, game.bottle?.category);
   if (taxonomyMatch) {
     return taxonomyMatch;
   }
@@ -861,55 +864,23 @@ async function evaluateGuess(guessText, tastingNotes, game, { flavourNodeId = nu
 }
 
 /**
- * Check the flavour taxonomy for parent-child relationships.
- * E.g. guess "cherry" matches note "Rainier cherry" at generic level.
+ * Judge a typed guess that names a node of the bottle's drink's tree (Priority 10) as the same node
+ * picked on the wheel would be: a cluster ("red fruit") finds any note in it (not specific), a
+ * descriptor finds the note it names (specific) or one it is the generic name of. Null when the words
+ * name no node, or the node finds no note, so the AI pass can still try.
  */
-async function matchViaTaxonomy(normalised, availableNotes) {
-  // Look up the guess in the taxonomy
-  const guessNode = await prisma.flavourNode.findFirst({
-    where: { name: { equals: normalised, mode: "insensitive" } },
-    include: { children: true, parent: true },
-  });
-
-  if (!guessNode) return null;
-
-  // If the guess is a generic category, check if any note matches a child
-  if (guessNode.isGeneric && guessNode.children.length > 0) {
-    const childNames = new Set(guessNode.children.map(c => c.name.toLowerCase()));
-    // Also add the generic name itself
-    childNames.add(guessNode.name.toLowerCase());
-
-    for (const note of availableNotes) {
-      const noteName = note.note.toLowerCase();
-      const genericName = (note.genericNote || "").toLowerCase();
-
-      if (childNames.has(noteName) || genericName === guessNode.name.toLowerCase()) {
-        return {
-          matchedNote: note,
-          matchType: "GENERIC_MATCH",
-          isSpecific: false,
-          aiEvaluation: null,
-        };
-      }
-    }
-  }
-
-  // If the guess is specific, check if it matches a note directly or via parent
-  if (!guessNode.isGeneric && guessNode.parent) {
-    const match = availableNotes.find(
-      n => n.note.toLowerCase() === guessNode.name.toLowerCase()
-    );
-    if (match) {
-      return {
-        matchedNote: match,
-        matchType: "EXACT",
-        isSpecific: true,
-        aiEvaluation: null,
-      };
-    }
-  }
-
-  return null;
+async function matchViaTaxonomy(normalised, availableNotes, drink) {
+  const node = await taxonomyService.nodeNamed(normalised, drink);
+  if (!node) return null;
+  const found = taxonomyService.matchWheelNode(node, availableNotes);
+  if (!found) return null;
+  return {
+    matchedNote: found.note,
+    matchType: found.isSpecific ? "EXACT" : "GENERIC_MATCH",
+    isSpecific: found.isSpecific,
+    aiEvaluation: null,
+    resolvedNodeId: node.id,
+  };
 }
 
 // A tasting descriptor: up to 6 words of letters or digits, joined by spaces, hyphens,
@@ -1781,6 +1752,14 @@ async function getGameHistory(userId, { limit = 20, offset = 0, status } = {}) {
  * stores the category stats and the per-game trend snapshot.
  */
 async function updatePalateStats(game) {
+  // The bottle's drink's tree, read once, to put wrong guesses in the flavour group they name
+  let index = null;
+  try {
+    index = taxonomyService.indexTree(await taxonomyService.getWheelTree(game.bottle.category));
+  } catch (err) {
+    console.error("[palate] flavour tree not read:", err.message);
+  }
+
   for (const player of game.players) {
     const guesses = [];
 
@@ -1795,16 +1774,9 @@ async function updatePalateStats(game) {
         const note = game.bottle.tastingNotes.find(n => n.note === guess.tastingNote.note);
         if (note?.genericNote) category = note.genericNote;
       } else {
-        // Wrong guess — try to categorise the guess text via taxonomy
-        const node = await prisma.flavourNode.findFirst({
-          where: { name: { equals: guess.guessText, mode: "insensitive" } },
-          include: { parent: true },
-        });
-        if (node) {
-          category = node.isGeneric ? node.name : (node.parent?.name || node.name);
-        } else {
-          category = guess.guessText.toLowerCase();
-        }
+        // Wrong guess: the flavour group (cluster) of the node it names, else its own words
+        const node = index ? await taxonomyService.nodeNamed(guess.guessText, game.bottle.category, index) : null;
+        category = node ? node.cluster.name : guess.guessText.toLowerCase();
       }
 
       if (category) guesses.push({ category: category.toLowerCase(), isCorrect: guess.isCorrect });
@@ -1938,6 +1910,7 @@ async function makeOfflineGame(queued) {
     mode: payload.mode || "PARALLEL",
     roundTimerSecs: payload.roundTimerSecs || 60,
     maxRounds: payload.maxRounds || 20,
+    tasteMode: payload.tasteMode || "CASUAL",
     guestPlayerNames: payload.guestPlayerNames || [],
   };
   for (let tries = 1; ; tries++) {

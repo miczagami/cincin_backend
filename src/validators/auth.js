@@ -1,6 +1,7 @@
 const { body, validationResult } = require("express-validator");
 const { ConsentType } = require("@prisma/client");
 const { requireCurrentVersions } = require("../services/consentService");
+const { DRINK_CATEGORIES } = require("../utils/drinks");
 
 /**
  * Middleware that checks validation results and throws if errors exist.
@@ -112,7 +113,7 @@ const updateProfileRules = [
   body("drinkPreferences")
     .optional()
     .isArray()
-    .custom(val => val.every(v => ["WINE", "BEER", "SPIRITS", "OTHER"].includes(v)))
+    .custom(val => val.every(v => DRINK_CATEGORIES.includes(v)))
     .withMessage("Invalid drink category"),
 ];
 

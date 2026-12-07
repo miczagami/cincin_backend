@@ -137,6 +137,19 @@ describe("syncing a game played offline", () => {
     expect(game).toMatchObject(held);
   });
 
+  // Priority 10: the taste level it was played at is kept; one this server doesn't know (a newer
+  // app's) syncs at Casual
+  test.each([["ENTHUSIAST", "ENTHUSIAST"], ["expert", "EXPERT"], ["SOMMELIER", "CASUAL"], [undefined, "CASUAL"]])(
+    "a game played at the taste level %p syncs at %p", async (tasteMode, kept) => {
+      const res = await syncOfflineGame({ tasteMode });
+
+      expect(res.status).toBe(202);
+      const { status, game } = await syncOutcome(res);
+      expect(status).toBe("COMPLETED");
+      expect(game.tasteMode).toBe(kept);
+    }
+  );
+
   test.each([["rounds", { maxRounds: "lots" }], ["guess timer", { roundTimerSecs: "slow" }]])("a value for %s that isn't a number is refused", async (_what, settings) => {
     const res = await syncOfflineGame(settings);
 

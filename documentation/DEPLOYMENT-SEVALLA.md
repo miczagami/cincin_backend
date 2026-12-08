@@ -15,7 +15,7 @@ DNS stays on Cloudflare. Nothing changes for players until the DNS records are s
 
 **Where configuration lives:** this runbook covers how to host on Sevalla. The [production configuration checklist](https://github.com/miczagami/cincin_frontend/blob/claude/sharp-gauss-5tdzpq/research/production-config-checklist.md) covers what each feature needs in production: every variable, provider dashboard, webhook and non-Sevalla DNS record, and how to check each one. Update that link when the checklist moves out of `research/`. Where the two disagree about hosting on Sevalla (commas in values, `/health`, the Node version, Stripe's test event, the Stripe webhook's API version, step numbers), this runbook is the newer one.
 
-## Where the move stands (7 December 2026, 22:40 Sydney / 11:40 UTC)
+## Where the move stands (8 December 2026, 21:50 Sydney / 10:50 UTC)
 
 Check against Sevalla before relying on this; update it as steps are done. Sevalla shows which variables exist, not their values.
 
@@ -103,13 +103,55 @@ No migration, so no step 9.2 backup: the **Migrate database** job (11:21:37 to 1
 - **Undoing it:** roll the app back first, then the API to deployment `4c8b1088` (`d934bb9`). The API before #56 refuses two statuses, so the history page fails if the API goes back alone. Nothing to restore: the deploy changed no schema.
 - **A quiet hour** (step 9.1): the API's ninth restart of the day, but the first after midnight in Sydney.
 
+**Two deploys on 8 December, 08:51 and 08:56 UTC (19:51 and 19:56 Sydney), both of `main` at `bd3fc8d`** (miczagami/cincin_backend#96: admins can delete a player's account from the admin dashboard, the same way the app deletes it; it also carried #94, the record of the 13:12 UTC deploy). No migration, so no step 9.2 backup: both **Migrate database** jobs found 25 migrations and "No pending migrations to apply". The admin dashboard's side auto-deployed at 08:36 UTC.
+- **Sevalla's labels don't match the logs.** It shows the first deploy (`5f87cbf0`) as **skipped** and the second (`be27df2a`) as **failed**, with a finish time of 09:20:58 UTC. Until the next deploy, it showed the application as "Deployment failed". But both deploys worked:
+  - Each log ends "Web has been deployed successfully" (08:52:48 and 08:57:57 UTC).
+  - Each time, a new web process started (`Environment: production`, `Stripe: configured`, `Cron: enabled`) and the old one stopped 15 s later.
+  - The API served players afterwards: a multi-device game's players reconnected at 09:12 UTC.
+
+  Read a deploy's log, not just its label.
+- **Not a quiet hour** (step 9.1): two restarts five minutes apart, at 19:52 and 19:58 Sydney on a Tuesday.
+
+**Done on 8 December, 10:50 UTC (21:50 Sydney):** a deploy of `main` at `36e3e8e` (miczagami/cincin_backend#98) shipped the server side of the Cellar, the app tab that was Buy (#97):
+- `GET /api/cellar` lists the bottles the player scanned or played. Each one comes with:
+  - their rating and their note;
+  - the latest game's date, context and notes found;
+  - a red or white style, worked out from the grape;
+  - the featured seller.
+- `PUT /api/cellar/:bottleId` saves a rating (1–5) and a note (up to 500 characters).
+- Retailer links carry a bid per click (`bidCents`). The featured seller of a bottle is its highest bid; a tie goes to the lower price, then the older link.
+- Admin routes for links and bids, behind the admin dashboard's new **Retailers** page. Each change is audited.
+- Click tracking checks its `source`, and accepts `cellar`.
+
+Step 9.2's backup came first: `before-98-deploy-cellar` (10:46:42 UTC, 48 kB, kept to 22 December). Before deploying, I checked **Deployments** for another one under way: there had been none since 08:56 UTC. The deploy (`04bed902`) ran from 10:49:21 to 10:50:32 UTC. The **Migrate database** job applied `20261210090000_cellar` in under a second (26 migrations). The migration:
+- adds `cellar_entries`, one row per player and bottle, deleted with either. A CHECK keeps `rating` empty or between 1 and 5.
+- adds `affiliate_links.bidCents` (default 0) and `createdAt`;
+- makes `affiliate_clicks.affiliateLinkId` nullable, with `ON DELETE SET NULL` instead of `CASCADE`, so removing a link keeps its clicks for billing.
+
+The web process started at 10:50:30 UTC (`Environment: production`, `Stripe: configured`, `Cron: enabled`). No errors in the runtime log since, other than npm's update notice. Checks run inside the web process, with Sevalla's run-a-command:
+- `/health` answered `{"status":"ok","database":"connected"}`.
+- `/api/cellar` and `/api/admin/bottles` answered 401 without a sign-in, so the new routes exist.
+- `/api/commerce/buy-tab` also answered 401, so the old Buy tab's endpoint is still there for older app builds.
+
+More on this deploy:
+- **The admin dashboard went first.** Its build of `36e3e8e` auto-deployed from 10:45:24 to 10:47:02 UTC, so for about three minutes the **Retailers** page's calls would have got 404s. The access log shows no `/api/admin` requests between 10:44 and 10:51 UTC.
+- **The app is still to go.** Its side, miczagami/cincin_frontend#116 (the Cellar tab), merges once its CI passes. It auto-deploys, and this entry gets its times then.
+- **No bids yet.** Until staff enter retailer links and bids (admin → **Retailers**), no bottle has a featured seller. The app offers Find a Stockist (a web search) instead of Buy.
+- **No user count was noted with the backup** (step 9.2): that needs the database's external connection opened.
+- **Undoing it:** roll the app back first, then the API to deployment `be27df2a` (`bd3fc8d`). Nothing needs restoring: the older code ignores the new table and columns. To remove them as well:
+  1. Run `DROP TABLE "cellar_entries"; ALTER TABLE "affiliate_links" DROP COLUMN "bidCents", DROP COLUMN "createdAt";`.
+  2. Delete the migration's `_prisma_migrations` row.
+
+  `affiliate_clicks.affiliateLinkId` can stay nullable.
+- **A quiet hour** (step 9.1): the runtime log shows no socket activity in the hour before. This was the API's third restart of the day, at 21:50 Sydney on a Tuesday.
+
 ### Services
 
 | Service | Sevalla name | State |
 |---|---|---|
 | Marketing site | `cincin_www` (`cincinwww-mp12w.kinsta.page`) | **Live** on `playcincin.com`. No build, publish directory `public`, Error file empty, auto-deploy on. `www` redirects to the apex (301s in its access log, including a real visitor on 4 December). The domain is a wildcard (`playcincin.com` and `*.playcincin.com`), so any subdomain without its own Sevalla domain lands here. Its sign-up and log-in links work again since `app` went Active (the last 404 for `/auth/…` here was 13:02 UTC on 4 December). Since 7 December 11:26 UTC it also serves `/terms` and `/privacy`, the app's agreement step's links: drafts for legal review, with a banner and `noindex`. |
 | App | `cincin_frontend` (`cincinfrontend-fg3fi.kinsta.page`) | **Live** on `app.playcincin.com` (Active, SSL). Node 22, `npm run build`, `dist`, Error file empty, auto-deploy on. Build variables: `VITE_API_URL` and `VITE_WS_URL` only. Missing: `VITE_FIREBASE_*` (push) and `VITE_SENTRY_DSN`, `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, `SENTRY_PROJECT` (error monitoring). Each needs a rebuild to take effect. |
-| API | `cincin_backend` (`cincinbackend-kxv3o.sevalla.app`) | **Live** on `api.playcincin.com` (Active, SSL). Latest deploy 7 December 11:40 UTC, a restart of commit `d934bb9` (deployed 11:22 UTC; latest `main` but for runbook records): start-up log `Environment: production`, `Stripe: configured`, `Cron: enabled`; no pending migrations (25, the last the flavour-tree backfill of 11:13 UTC). `CONSENT_REQUIRED=true` since the 11:40 UTC restart: sign-ups and signed-in players must have accepted the current Terms and Privacy Policy. Sydney, Dockerfile build, auto-deploy off, web process s1 × 1, readiness `/health` (3 s), liveness `/health/live` (5 s), **Migrate database** job before each deploy. Variables set (all runtime only, except `SENDGRID_API_KEY`, also set for builds until the next deploy picks up runtime only): `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGIN` (`https://app.playcincin.com,https://admin.playcincin.com`), `APP_URL`, `CLIENT_IP_HEADER`, `SENTRY_ENVIRONMENT`, `CRON_ENABLED` (set, but not to `false`: see "Scheduled jobs" below), `AGE_VERIFY_PROVIDER=onfido`, `CONSENT_REQUIRED=true`, `STRIPE_SECRET_KEY`, `STRIPE_MONTHLY_PRICE_ID`, `STRIPE_ANNUAL_PRICE_ID`, `STRIPE_WEBHOOK_SECRET`, `ANTHROPIC_API_KEY`, `SENDGRID_API_KEY`. Missing: Onfido keys, Firebase, Sentry DSN. |
+| API | `cincin_backend` (`cincinbackend-kxv3o.sevalla.app`) | **Live** on `api.playcincin.com` (Active, SSL). Latest deploy 8 December 10:50 UTC, commit `36e3e8e` (#98, the Cellar; latest `main` except for runbook records): start-up log `Environment: production`, `Stripe: configured`, `Cron: enabled`; no pending migrations (26, the last the Cellar's, applied at 10:50 UTC). `CONSENT_REQUIRED=true` since the 11:40 UTC restart: sign-ups and signed-in players must have accepted the current Terms and Privacy Policy. Sydney, Dockerfile build, auto-deploy off, web process s1 × 1, readiness `/health` (3 s), liveness `/health/live` (5 s), **Migrate database** job before each deploy. Variables set (all runtime only, except `SENDGRID_API_KEY`, also set for builds until the next deploy picks up runtime only): `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGIN` (`https://app.playcincin.com,https://admin.playcincin.com`), `APP_URL`, `CLIENT_IP_HEADER`, `SENTRY_ENVIRONMENT`, `CRON_ENABLED` (set, but not to `false`: see "Scheduled jobs" below), `AGE_VERIFY_PROVIDER=onfido`, `CONSENT_REQUIRED=true`, `STRIPE_SECRET_KEY`, `STRIPE_MONTHLY_PRICE_ID`, `STRIPE_ANNUAL_PRICE_ID`, `STRIPE_WEBHOOK_SECRET`, `ANTHROPIC_API_KEY`, `SENDGRID_API_KEY`. Missing: Onfido keys, Firebase, Sentry DSN. |
 | Admin dashboard | `cincin_admin` (`cincinadmin-8mpuo.kinsta.page`) | **Live** on `admin.playcincin.com` (Active, SSL), and working: on 4 December a staff login loaded the overview, users, clubs and audit log. Built from this repo's `admin/` (`npm ci`, `npm run build`, `dist`, Node 22), auto-deploy on for changes under `admin/**`. Build variable `VITE_API_URL`. See [ADMIN-DASHBOARD.md](ADMIN-DASHBOARD.md). |
 | Database | `cincin-db` (`cincin-db-u8vuo`) | **In use.** PostgreSQL 17 in Sydney, db1 (0.25 CPU, 250 MB RAM, 1 GB storage), database and user `cincin`. Backup target **Daily dump (Sevalla bucket)** in `cincin-db-backups` (Oceania): automatic dumps kept 7 days, manual ones 14. First dump 4 December 05:20 UTC. Resize when storage or memory runs short. No Redis: the API only reports Redis on `/health`. |
 

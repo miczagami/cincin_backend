@@ -1,17 +1,20 @@
 /**
  * Scan photos: the label photo a player took, kept so the player and CinCin staff can check a
- * scan against the bottle it found. They are kept in a private Cloudflare R2 bucket (through R2's
- * S3 API) and only ever shown through a signed link that works for a few minutes.
+ * scan against the bottle it found. They are kept in a private Sevalla object storage bucket
+ * (Cloudflare R2 underneath, through its S3 API) and only ever shown through a signed link that
+ * works for a few minutes.
  *
  * A photo is stored at scans/<userId>/<scanId>.<ext>, so a player's photos can all be found, and
- * deleted, by their user ID. The bucket's lifecycle rule deletes every photo 90 days after it was
- * taken (documentation/backendREADME.md, "Scan photos").
+ * deleted, by their user ID. The daily delete-old-scan-photos job deletes each photo
+ * config.storage.photoKeepDays (90) days after it was taken (documentation/backendREADME.md,
+ * "Scan photos").
  *
  * Off until config.storage is filled in: nothing is kept, and there are no photo links.
  */
 const { S3Client, PutObjectCommand, GetObjectCommand, ListObjectsV2Command, DeleteObjectsCommand } = require("@aws-sdk/client-s3");
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 const config = require("../config");
+const prisma = require("../config/database");
 
 const EXTENSIONS = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
 
@@ -94,4 +97,37 @@ async function deleteScanPhotos(userId) {
   return deleted;
 }
 
-module.exports = { isEnabled, isKept, saveScanPhoto, scanPhotoUrl, deleteScanPhotos };
+// Most keys one DeleteObjects request takes
+const DELETE_BATCH = 1000;
+
+/**
+ * Delete the photos of scans taken longer ago than config.storage.photoKeepDays, and forget their
+ * keys. Run daily (the delete-old-scan-photos job). Returns how many were deleted. A batch that
+ * can't be deleted keeps its keys, so the next run tries it again.
+ */
+async function deleteOldScanPhotos() {
+  if (!isEnabled()) return 0;
+  const takenBefore = new Date(Date.now() - config.storage.photoKeepDays * 24 * 60 * 60 * 1000);
+  let deleted = 0;
+  for (;;) {
+    const scans = await prisma.bottleScan.findMany({
+      where: { rawImageUrl: { not: null }, createdAt: { lt: takenBefore } },
+      select: { id: true, rawImageUrl: true },
+      orderBy: { createdAt: "asc" },
+      take: DELETE_BATCH,
+    });
+    if (!scans.length) return deleted;
+    const result = await s3().send(new DeleteObjectsCommand({
+      Bucket: config.storage.scansBucket,
+      Delete: { Objects: scans.map((scan) => ({ Key: scan.rawImageUrl })), Quiet: true },
+    }));
+    // With Quiet, only the keys that couldn't be deleted come back
+    const failed = new Set((result.Errors || []).map((e) => e.Key));
+    const gone = scans.filter((scan) => !failed.has(scan.rawImageUrl));
+    await prisma.bottleScan.updateMany({ where: { id: { in: gone.map((scan) => scan.id) } }, data: { rawImageUrl: null } });
+    deleted += gone.length;
+    if (failed.size) throw new Error(`${failed.size} old scan photo(s) not deleted: ${result.Errors[0].Code || "error"}`);
+  }
+}
+
+module.exports = { isEnabled, isKept, saveScanPhoto, scanPhotoUrl, deleteScanPhotos, deleteOldScanPhotos };

@@ -15,6 +15,7 @@ const { monitorCronJob, reportError, scrubLogText } = require("../monitoring");
 //       lobbies (hourly)
 //    7. Purge deleted accounts past the grace period (daily)
 //    8. End comped Pro that has run out (hourly)
+//    9. Delete label scan photos past the 90 days they are kept (daily)
 //
 //  Uses node-cron for scheduling. Each run checks in to a Sentry
 //  cron monitor; a failure is logged and reported, and doesn't
@@ -126,6 +127,19 @@ const JOBS = [
       const { expireCompedPro } = require("../services/subscriptionService");
       const ended = await expireCompedPro();
       if (ended > 0) console.log(`[Cron] Ended ${ended} comped Pro subscription(s)`);
+    },
+  },
+  {
+    // 9. Delete scan photos past the days they are kept — daily at 03:30, after the account purge
+    name: "delete-old-scan-photos",
+    about: "Deletes the label photos of scans taken more than 90 days ago.",
+    schedule: "30 3 * * *",
+    starting: "Deleting old scan photos...",
+    label: "Old scan photo deletion",
+    run: async () => {
+      const { deleteOldScanPhotos } = require("../services/storageService");
+      const deleted = await deleteOldScanPhotos();
+      if (deleted > 0) console.log(`[Cron] Deleted ${deleted} old scan photo(s)`);
     },
   },
 ];

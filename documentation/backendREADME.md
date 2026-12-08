@@ -184,29 +184,28 @@ cincin-backend/
 A label scan's photo is kept, so the player and CinCin admin staff can check what a scan found
 against what was photographed (`src/services/storageService.js`):
 
-- **Where:** a private Cloudflare R2 bucket (`STORAGE_SCANS_BUCKET`, e.g. `cincin-scans`), at
-  `scans/<userId>/<scanId>.jpg`. The scan's `rawImageUrl` column holds that key (not a URL).
+- **Where:** a private Sevalla object storage bucket (Cloudflare R2 underneath, used through its S3
+  API; `STORAGE_SCANS_BUCKET`), at `scans/<userId>/<scanId>.jpg`. The scan's `rawImageUrl` column
+  holds that key (not a URL).
 - **Who sees them:** the player, on their Buy tab (`labelPhotoUrl`, from their latest scan of each
   bottle); admin staff, on the player's page in the admin dashboard (`recentScans[].photoUrl`;
   support staff see only whether a scan has one). Always through a signed link that works for 15
   minutes; the bucket itself is never public.
-- **How long:** the bucket's lifecycle rule deletes each photo 90 days after it was taken
-  (`config.storage.photoKeepDays` must match it: no links are made to older photos). Deleting an
-  account deletes its photos when the account is purged.
+- **How long:** the daily `delete-old-scan-photos` job (03:30) deletes each photo 90 days after it
+  was taken (`config.storage.photoKeepDays`) and clears its key; no links are made to older photos.
+  Purging a deleted account deletes its photos first, and waits for the next run if it can't.
 - **Off** until all of `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY` and
   `STORAGE_SCANS_BUCKET` are set. A photo that can't be kept never fails the scan.
 
-Set it up once, in Cloudflare:
+Set it up once, in Sevalla:
 
-1. **R2 → Overview:** enable R2 on the account (once).
-2. **Create bucket** `cincin-scans`: location automatic, Standard storage, no public access, no
-   custom domain.
-3. **cincin-scans → Settings → Object lifecycle rules → Add rule:** all objects, delete 90 days
-   after upload. (Or `npx wrangler r2 bucket lifecycle add cincin-scans scan-photos --expire-days 90`.)
-4. **R2 → Manage API tokens → Create API token:** permission *Object Read & Write*, applied to
-   `cincin-scans` only. Copy the Access Key ID and Secret Access Key.
-5. On Sevalla, set the `STORAGE_*` variables on the API application (endpoint
-   `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`) and redeploy.
+1. **Object storage → Create bucket:** name `cincin-scans`, location *Oceania*, public access
+   off. (API: `createObjectStorageV3` with `{"display_name": "cincin-scans", "location": "oc"}`.)
+   Its response, or the bucket's **Settings** tab, gives the bucket name, endpoint and keys; the
+   keys work for this bucket only.
+2. **The API application → Environment variables:** set `STORAGE_ENDPOINT` (the bucket's endpoint),
+   `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY` and `STORAGE_SCANS_BUCKET` (the bucket
+   name Sevalla gave it), then redeploy.
 
 ### Bottle pictures
 

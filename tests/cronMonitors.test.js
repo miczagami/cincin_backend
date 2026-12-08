@@ -42,6 +42,7 @@ const SCHEDULE = [
   { name: "expire-idle-games", expression: "30 * * * *" },
   { name: "purge-deleted-accounts", expression: "0 3 * * *" },
   { name: "expire-comped-pro", expression: "15 * * * *" },
+  { name: "delete-old-scan-photos", expression: "30 3 * * *" },
 ];
 
 let cron;

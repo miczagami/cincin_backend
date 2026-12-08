@@ -80,7 +80,7 @@ Each change asks for confirmation, and the ones a player didn't make themselves 
 | Comp Pro (admin) | Player → **Comp Pro** | See below. |
 | Club admin wants to hand over, or left | Club → **Hand over** | To a current member; the old admin stays a member. The app has no way to do this itself. |
 | Club breaking the rules | Club → **Archive club** | Read-only, its active season ends. **Unarchive** opens it again (its admin must still have an account). |
-| A scan found the wrong bottle (admin) | Player → **Recent scans** | Each label scan's photo is shown next to the bottle it found; click it for the full photo. Support staff see only whether a scan has one. Photos are kept 90 days (backendREADME.md, "Scan photos"). |
+| A scan found the wrong bottle (admin) | Player → **Recent scans** | Each label scan's photo is shown next to the bottle it found; click it for the full photo. Support staff see only whether a scan has one. Photos are kept 90 days, then the daily `delete-old-scan-photos` job deletes them (backendREADME.md, "Scan photos"). |
 | Refund, or a billing question | Player → **Stripe customer** link | Refunds and credits are made in Stripe's dashboard, not here. |
 
 ### Comped Pro

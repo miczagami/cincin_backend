@@ -11,6 +11,7 @@ const { startServer, client, createUser, prisma } = require("./helpers");
 const config = require("../../src/config");
 const { setStaffRole } = require("../../scripts/set-staff-role");
 const { purgeDeletedAccounts } = require("../../src/services/accountPurgeService");
+const { deleteOldScanPhotos } = require("../../src/services/storageService");
 const { captureConsole } = require("../captureConsole");
 
 const mockCreateMessage = jest.fn();
@@ -164,5 +165,67 @@ test("a deleted account's scan photos are deleted with its personal data", async
   expect(sent).toContainEqual({
     name: "DeleteObjectsCommand",
     input: { Bucket: "cincin-scans", Delete: { Objects: [{ Key: `scans/${player.id}/a.jpg` }, { Key: `scans/${player.id}/b.jpg` }], Quiet: true } },
+  });
+});
+
+test("a deleted account whose photos can't be deleted keeps its scans until they can be", async () => {
+  const player = await createUser({ tier: "PRO" });
+  const token = await api.login(player.email);
+  const { body: scanned } = await scanLabel(token);
+  expect((await api.delete("/users/me", { token })).status).toBe(200);
+  await prisma.user.update({ where: { id: player.id }, data: { deletedAt: new Date(Date.now() - 31 * DAY) } });
+  S3Client.prototype.send.mockRejectedValue(new Error("storage is down"));
+  const logs = captureConsole();
+
+  await purgeDeletedAccounts().finally(() => logs.restore());
+
+  // Erasing the scans would leave their photos with nothing pointing at them, never to be deleted
+  expect(await prisma.bottleScan.findUnique({ where: { id: scanned.scanId } })).not.toBeNull();
+  expect((await prisma.user.findUnique({ where: { id: player.id } })).purgedAt).toBeNull();
+});
+
+describe("the daily job that deletes old photos", () => {
+  const deletions = () => sent.filter((c) => c.name === "DeleteObjectsCommand").flatMap((c) => c.input.Delete.Objects.map((o) => o.Key));
+
+  test("deletes photos taken more than 90 days ago, and forgets them; newer ones stay", async () => {
+    const token = await api.login((await createUser({ tier: "PRO" })).email);
+    const { body: old } = await scanLabel(token);
+    const { body: recent } = await scanLabel(token);
+    await prisma.bottleScan.update({ where: { id: old.scanId }, data: { createdAt: new Date(Date.now() - 91 * DAY) } });
+    await prisma.bottleScan.update({ where: { id: recent.scanId }, data: { createdAt: new Date(Date.now() - 89 * DAY) } });
+    const oldKey = (await prisma.bottleScan.findUnique({ where: { id: old.scanId } })).rawImageUrl;
+    sent = [];
+
+    const deleted = await deleteOldScanPhotos();
+
+    expect(deleted).toBeGreaterThanOrEqual(1);
+    expect(deletions()).toContain(oldKey);
+    expect(deletions()).not.toContain(expect.stringContaining(recent.scanId));
+    expect((await prisma.bottleScan.findUnique({ where: { id: old.scanId } })).rawImageUrl).toBeNull();
+    expect((await prisma.bottleScan.findUnique({ where: { id: recent.scanId } })).rawImageUrl).not.toBeNull();
+    // Nothing left to delete on the next run
+    sent = [];
+    expect(await deleteOldScanPhotos()).toBe(0);
+    expect(deletions()).toEqual([]);
+  });
+
+  test("a photo storage couldn't delete is kept on its scan, for the next run", async () => {
+    const token = await api.login((await createUser({ tier: "PRO" })).email);
+    const { body: old } = await scanLabel(token);
+    await prisma.bottleScan.update({ where: { id: old.scanId }, data: { createdAt: new Date(Date.now() - 91 * DAY) } });
+    const key = (await prisma.bottleScan.findUnique({ where: { id: old.scanId } })).rawImageUrl;
+    S3Client.prototype.send.mockImplementation(async (command) => (
+      command.constructor.name === "DeleteObjectsCommand" ? { Errors: [{ Key: key, Code: "InternalError" }] } : {}
+    ));
+
+    await expect(deleteOldScanPhotos()).rejects.toThrow(/not deleted: InternalError/);
+
+    expect((await prisma.bottleScan.findUnique({ where: { id: old.scanId } })).rawImageUrl).toBe(key);
+  });
+
+  test("with no storage set up, it does nothing", async () => {
+    Object.assign(config.storage, unconfigured);
+    expect(await deleteOldScanPhotos()).toBe(0);
+    expect(sent).toEqual([]);
   });
 });

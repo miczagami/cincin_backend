@@ -50,9 +50,17 @@ async function purgeDeletedAccounts() {
   });
 
   for (const account of accounts) {
-    // Photos of the player's scans. Should this fail, the bucket's lifecycle rule still deletes
-    // them within 90 days of being taken.
-    await processorStep(account.id, "Scan photos", () => storageService.deleteScanPhotos(account.id));
+    // Photos of the player's scans first. Should that fail, their personal data waits for the next
+    // run: erasing their scans would leave the photos with nothing pointing at them, so neither
+    // this nor the delete-old-scan-photos job would ever delete them.
+    try {
+      const deleted = await storageService.deleteScanPhotos(account.id);
+      if (deleted > 0) console.log(`[AccountPurge] ${deleted} scan photo(s) deleted for user ${account.id}`);
+    } catch (err) {
+      reportPurgeFailure(account.id, "Scan photos not deleted", err);
+      await tellProcessors(account);
+      continue;
+    }
     try {
       await eraseLocalData(account.id); // again, harmlessly, for an account with a step to retry
     } catch (err) {

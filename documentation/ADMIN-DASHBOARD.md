@@ -18,7 +18,7 @@ Apple sign-in). An account is staff when it has a **staff role**, which only the
 | Role | Can |
 |---|---|
 | `SUPPORT` | Look players and clubs up; restore a deleted account; sign a player out everywhere; resend verification or mark an email verified; require a player to prove their age; reset a Free player's monthly scans; hand a club over, archive or unarchive it; view settings, configuration and scheduled jobs. |
-| `ADMIN` | All of that, and: mark a player's age verified; grant extra scans; comp Pro and end a comp; change settings and flags; turn scheduled jobs off or on, change their schedules and run them now; send announcements; read the whole audit log; change another staff member's account. |
+| `ADMIN` | All of that, and: delete a player's account; mark a player's age verified; grant extra scans; comp Pro and end a comp; change settings and flags; turn scheduled jobs off or on, change their schedules and run them now; send announcements; read the whole audit log; change another staff member's account. |
 
 Nobody can make support changes to their own account, except an admin granting themselves extra
 scans (the audit log marks it "Own account"). The role is checked on every request, so
@@ -68,6 +68,7 @@ Each change asks for confirmation, and the ones a player didn't make themselves 
 
 | Task | Where | Notes |
 |---|---|---|
+| Delete an account (admin) | Player → **Delete account** | When a player asks and can't do it in the app, or for an account breaking the rules. It is exactly what deleting it in the app does: a paid subscription is cancelled, comped Pro ends, they leave their clubs (a club they run is handed to its longest-standing member, or archived), and they're signed out everywhere. Type the player's email to confirm, and give a reason. **Restore account** undoes it within the grace period (30 days); after that the daily purge erases their personal data. Staff accounts are refused: take the role away first (below). |
 | Restore a deleted account | Player → **Restore account** | Only on a request sent from the account's own email, within the grace period. What it brings back: documentation/SUPPORT-ACCOUNT-RESTORE.md. |
 | Sign out everywhere | Player → **Sign out everywhere** | For a lost phone, or someone else signed in. |
 | Verification email never came | Player → **Resend verification** | Goes to the account's email. |

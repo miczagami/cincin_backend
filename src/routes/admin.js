@@ -53,6 +53,12 @@ router.get("/users", support, [query("q").optional().isString().isLength({ max: 
 router.get("/users/:id", support, [id("id")], validate, handle((req) => adminService.getUserDetail(req.params.id, req.staff)));
 router.post("/users/:id/restore", support, [id("id")], validate,
   handle((req) => adminService.restoreUser(req.staff, req.params.id)));
+router.post("/users/:id/delete", admin, [
+  id("id"),
+  body("confirmEmail").isString().isLength({ min: 3, max: 320 }).withMessage("Type the player's email to confirm"),
+  reason,
+], validate,
+  handle((req) => adminService.deleteUser(req.staff, req.params.id, req.body)));
 router.post("/users/:id/sign-out", support, [id("id")], validate,
   handle((req) => adminService.signOutEverywhere(req.staff, req.params.id)));
 router.post("/users/:id/resend-verification", support, [id("id")], validate,

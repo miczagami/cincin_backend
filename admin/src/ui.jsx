@@ -175,6 +175,7 @@ export const ACTION_LABELS = {
   "user.require_age_proof": "Required proof of age",
   "user.reset_scans": "Reset this month's scans",
   "user.grant_scans": "Granted extra scans",
+  "user.delete": "Deleted the account",
   "user.comp_pro": "Comped Pro",
   "user.end_comp_pro": "Ended comped Pro",
   "club.hand_over": "Handed the club over",

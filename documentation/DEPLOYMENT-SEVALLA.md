@@ -139,7 +139,7 @@ More on this deploy:
   - The app's page at `app.playcincin.com` kept the 09:51 UTC build until 11:03:27 UTC, about a minute after the deploy finished. After that it sent the new build: the bottom nav's "Cellar" tab, and the `CellarPage` chunk.
   - The API was live 11 minutes before the app, so no player was given a Cellar the API couldn't answer.
   - Not checked live: a signed-in player's Cellar. The first player to open the tab is the check: `GET /api/cellar` should answer 200 in the access log.
-- **Placeholder links, no bids yet (added 11:13 UTC).** No retailer has bid, so each of production's 9 bottles has one link, to keep Buy from showing nothing. Each link is to Dan Murphy's own search page for the bottle (`https://www.danmurphys.com.au/shop/<slug>`), with no price and a `bidCents` of 0. The app shows **Buy** from Dan Murphy's, with no price.
+- **Placeholder links, no bids yet (added 11:14:55 UTC).** No retailer has bid, so each of production's 9 bottles has one link, to keep Buy from showing nothing. Each link is to Dan Murphy's own search page for the bottle (`https://www.danmurphys.com.au/shop/<slug>`), with no price and a `bidCents` of 0. The app shows **Buy** from Dan Murphy's, with no price.
 
   | Bottle | Slug |
   |---|---|

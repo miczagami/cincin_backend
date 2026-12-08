@@ -15,7 +15,7 @@ DNS stays on Cloudflare. Nothing changes for players until the DNS records are s
 
 **Where configuration lives:** this runbook covers how to host on Sevalla. The [production configuration checklist](https://github.com/miczagami/cincin_frontend/blob/claude/sharp-gauss-5tdzpq/research/production-config-checklist.md) covers what each feature needs in production: every variable, provider dashboard, webhook and non-Sevalla DNS record, and how to check each one. Update that link when the checklist moves out of `research/`. Where the two disagree about hosting on Sevalla (commas in values, `/health`, the Node version, Stripe's test event, the Stripe webhook's API version, step numbers), this runbook is the newer one.
 
-## Where the move stands (8 December 2026, 21:50 Sydney / 10:50 UTC)
+## Where the move stands (8 December 2026, 22:03 Sydney / 11:03 UTC)
 
 Check against Sevalla before relying on this; update it as steps are done. Sevalla shows which variables exist, not their values.
 
@@ -135,7 +135,10 @@ The web process started at 10:50:30 UTC (`Environment: production`, `Stripe: con
 
 More on this deploy:
 - **The admin dashboard went first.** Its build of `36e3e8e` auto-deployed from 10:45:24 to 10:47:02 UTC, so for about three minutes the **Retailers** page's calls would have got 404s. The access log shows no `/api/admin` requests between 10:44 and 10:51 UTC.
-- **The app is still to go.** Its side, miczagami/cincin_frontend#116 (the Cellar tab), merges once its CI passes. It auto-deploys, and this entry gets its times then.
+- **Then the app.** miczagami/cincin_frontend#116 (`e6ea513`) turns the Buy tab into the Cellar, and `/buy` now redirects to `/cellar`. It merged at 11:01:59 UTC, once its CI had passed. It auto-deployed (`bd1a8736`) from 11:02:03 to 11:02:33 UTC.
+  - The app's page at `app.playcincin.com` kept the 09:51 UTC build until 11:03:27 UTC, about a minute after the deploy finished. After that it sent the new build: the bottom nav's "Cellar" tab, and the `CellarPage` chunk.
+  - The API was live 11 minutes before the app, so no player was given a Cellar the API couldn't answer.
+  - Not checked live: a signed-in player's Cellar. The first player to open the tab is the check: `GET /api/cellar` should answer 200 in the access log.
 - **No bids yet.** Until staff enter retailer links and bids (admin → **Retailers**), no bottle has a featured seller. The app offers Find a Stockist (a web search) instead of Buy.
 - **No user count was noted with the backup** (step 9.2): that needs the database's external connection opened.
 - **Undoing it:** roll the app back first, then the API to deployment `be27df2a` (`bd3fc8d`). Nothing needs restoring: the older code ignores the new table and columns. To remove them as well:

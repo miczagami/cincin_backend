@@ -2,7 +2,7 @@
  * The admin dashboard's API (documentation/ADMIN-DASHBOARD.md). Staff only: requireStaff checks
  * the signed-in account's staffRole on every request. SUPPORT staff look players and clubs up and
  * make the account and club fixes; ADMIN staff also mark a player's age verified, comp Pro, change settings and scheduled jobs, send announcements
- * and read the whole audit log. Every change is recorded in the audit log (adminService).
+ * and read the whole audit log, and enter retailers' links and bids for the Cellar's Buy button. Every change is recorded in the audit log (adminService).
  */
 const express = require("express");
 const { body, param, query, validationResult } = require("express-validator");
@@ -11,6 +11,7 @@ const { requireStaff } = require("../middleware/staff");
 const adminService = require("../services/adminService");
 const settingsService = require("../services/settingsService");
 const scheduledJobService = require("../services/scheduledJobService");
+const retailerLinkService = require("../services/retailerLinkService");
 const { DRINKING_AGE } = require("../services/ageVerifyService");
 
 // Regions with a drinking age of their own (ageVerifyService); any other region is held to the default
@@ -87,6 +88,26 @@ router.post("/users/:id/comp-pro", admin,
   handle((req) => adminService.compPro(req.staff, req.params.id, req.body.days, req.body.reason)));
 router.post("/users/:id/end-comp-pro", admin, [id("id"), reason], validate,
   handle((req) => adminService.endCompPro(req.staff, req.params.id, req.body.reason)));
+
+// ─── Retailers: each bottle's links and bids; the highest bid is its featured seller (#97) ───
+const linkRules = (required) => {
+  const field = (name) => (required ? body(name) : body(name).optional());
+  return [
+    field("partner").isString().trim().isLength({ min: 1, max: 100 }).withMessage("Give the retailer's name"),
+    field("url").isURL({ protocols: ["https"], require_protocol: true }).isLength({ max: 2000 }).withMessage("Give the link as an https:// address"),
+    body("price").optional({ values: "null" }).isFloat({ min: 0, max: 1000000 }).withMessage("Price must be a number, or empty").toFloat(),
+    body("currency").optional().isString().isLength({ min: 3, max: 3 }).isAlpha().withMessage("Currency is a 3-letter code, e.g. AUD"),
+    field("bidCents").isInt({ min: 0, max: 100000 }).withMessage("Bid is whole cents per click, 0 to 100000").toInt(),
+  ];
+};
+router.get("/bottles", support, [query("q").optional().isString().isLength({ max: 200 })], validate,
+  handle((req) => retailerLinkService.searchBottles(req.query.q).then((bottles) => ({ bottles }))));
+router.post("/bottles/:id/links", admin, [id("id"), ...linkRules(true)], validate,
+  handle((req) => retailerLinkService.addLink(req.staff, req.params.id, req.body)));
+router.patch("/links/:id", admin, [id("id"), ...linkRules(false)], validate,
+  handle((req) => retailerLinkService.updateLink(req.staff, req.params.id, req.body)));
+router.delete("/links/:id", admin, [id("id")], validate,
+  handle((req) => retailerLinkService.removeLink(req.staff, req.params.id)));
 
 // ─── Cellar Clubs ───
 router.get("/clubs", support, [query("q").optional().isString().isLength({ max: 200 })], validate,

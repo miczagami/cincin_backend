@@ -97,6 +97,24 @@ kept apart from their Stripe subscription:
   The player can't subscribe while it runs; they can once it ends.
 - Deleting the account ends it, and a restore doesn't bring it back.
 
+## Retailers
+
+**Retailers** holds each bottle's retailer links, behind the **Buy** button in the app's Cellar
+(cincin_backend#97). Search for a bottle by name, producer or ID; with no search, the page lists
+the bottles that have links.
+
+- Each link has the retailer's name, an `https://` link to the bottle, an optional price and
+  currency, and a **bid**: what the retailer pays per click, entered in dollars and stored in cents.
+- The bottle's **featured seller** is its link with the highest bid. A tie goes to the lower price,
+  then the older link. The page marks it **Featured**. The Cellar's Buy button opens that link and
+  records the click (`affiliate_clicks`, source `cellar`); a bottle with no link shows **Find a
+  Stockist** instead, a web search for it.
+- Support staff can look; admin staff add, change and remove links. Each change is in the audit
+  log, with the bid before and after.
+- Removing a link keeps its clicks, with their retailer and bottle, for the retailer's bill.
+- Bids are agreed with each retailer outside the app and entered here. There is no self-serve
+  portal for retailers yet.
+
 ## Settings and flags
 
 **Settings & flags** lists what staff can change without a deploy. Admin staff change them; every
@@ -164,7 +182,7 @@ that goes through SendGrid's marketing tools instead. It can't be taken back onc
 ## The audit log
 
 `staff_actions`: who (their account and a copy of their email), what, to which player, club,
-setting or announcement, the details (the reason given, the before and after), and when. Entries
+setting, announcement or retailer link, the details (the reason given, the before and after), and when. Entries
 name players by ID only, never by email, so the log keeps no copy of personal data the purge
 erases. Admin staff read the whole log under **Audit log**; each player's and club's page shows the
 entries about it.

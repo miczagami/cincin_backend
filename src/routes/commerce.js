@@ -2,6 +2,8 @@ const express = require("express");
 const router = express.Router();
 const commerceService = require("../services/commerceService");
 const { requireAuth, optionalAuth } = require("../middleware/auth");
+const { affiliateClickRules } = require("../validators/phase4");
+const { validate } = require("../validators/cellarClub");
 
 // ═══════════════════════════════════════════════════════════════
 //  COMMERCE ROUTES — Phase 4
@@ -9,7 +11,8 @@ const { requireAuth, optionalAuth } = require("../middleware/auth");
 //  Spec ref: Sections 8.3, 8.4
 //
 //  Buy Tab:
-//    GET   /api/commerce/buy-tab           — Scanned bottles with affiliate links
+//    GET   /api/commerce/buy-tab           — Scanned bottles with affiliate links (app builds from
+//                                            before the Cellar, GET /api/cellar, still call it)
 //    GET   /api/commerce/bottles/:id/links — Affiliate links for a specific bottle
 //    POST  /api/commerce/affiliate/click   — Track affiliate click
 //
@@ -45,12 +48,9 @@ router.get("/bottles/:id/links", optionalAuth, async (req, res, next) => {
 });
 
 // POST /api/commerce/affiliate/click
-router.post("/affiliate/click", optionalAuth, async (req, res, next) => {
+router.post("/affiliate/click", optionalAuth, affiliateClickRules, validate, async (req, res, next) => {
   try {
     const { affiliateLinkId, source } = req.body;
-    if (!affiliateLinkId) {
-      return res.status(400).json({ error: "affiliateLinkId is required" });
-    }
     const result = await commerceService.trackAffiliateClick(
       req.user?.id || null,
       affiliateLinkId,

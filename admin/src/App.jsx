@@ -6,6 +6,7 @@ import Overview from "./pages/Overview.jsx";
 import Users from "./pages/Users.jsx";
 import UserDetail from "./pages/UserDetail.jsx";
 import Clubs from "./pages/Clubs.jsx";
+import Retailers from "./pages/Retailers.jsx";
 import ClubDetail from "./pages/ClubDetail.jsx";
 import Settings from "./pages/Settings.jsx";
 import Config from "./pages/Config.jsx";
@@ -69,6 +70,7 @@ function Shell({ staff, onSignOut }) {
         <NavLink to="/" end>Overview</NavLink>
         <NavLink to="/users">Players</NavLink>
         <NavLink to="/clubs">Cellar Clubs</NavLink>
+        <NavLink to="/retailers">Retailers</NavLink>
         <p className="nav-label">App</p>
         <NavLink to="/settings">Settings &amp; flags</NavLink>
         <NavLink to="/jobs">Scheduled jobs</NavLink>
@@ -88,6 +90,7 @@ function Shell({ staff, onSignOut }) {
           <Route path="/users/:id" element={<UserDetail />} />
           <Route path="/clubs" element={<Clubs />} />
           <Route path="/clubs/:id" element={<ClubDetail />} />
+          <Route path="/retailers" element={<Retailers canEdit={admin} />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="/jobs" element={<Jobs />} />
           <Route path="/jobs/:name" element={<JobDetail />} />

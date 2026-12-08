@@ -152,6 +152,52 @@ describe("account fixes", () => {
   });
 });
 
+describe("deleting a player", () => {
+  const remove = (player, body, token = adminToken) => api.post(`/admin/users/${player.id}/delete`, body, { token });
+
+  test("an admin deletes an account as the player would, and can restore it in the grace period", async () => {
+    const player = await createUser();
+    const playerToken = await api.login(player.email);
+
+    const res = await remove(player, { confirmEmail: player.email.toUpperCase(), reason: "Ticket 12, asked by email" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.deleted).toBe(true);
+    const deleted = await prisma.user.findUnique({ where: { id: player.id } });
+    expect(deleted.deletedAt).not.toBeNull();
+    expect(await prisma.session.count({ where: { userId: player.id } })).toBe(0);
+    expect((await api.get("/users/me", { token: playerToken })).status).toBe(401);
+    expect((await lastAction(player.id))).toMatchObject({ action: "user.delete", actorId: adminStaff.id, details: { reason: "Ticket 12, asked by email" } });
+    const detail = await api.get(`/admin/users/${player.id}`, { token: adminToken });
+    expect(detail.body.user.graceEndsAt).not.toBeNull();
+
+    expect((await api.post(`/admin/users/${player.id}/restore`, {}, { token: adminToken })).status).toBe(200);
+    expect((await prisma.user.findUnique({ where: { id: player.id } })).deletedAt).toBeNull();
+  });
+
+  test("needs the player's email typed to confirm, and a reason", async () => {
+    const player = await createUser();
+
+    expect((await remove(player, { confirmEmail: "someone@else.test", reason: "Ticket 12" })).status).toBe(400);
+    expect((await remove(player, { reason: "Ticket 12" })).status).toBe(400);
+    expect((await remove(player, { confirmEmail: player.email })).status).toBe(400);
+    expect((await prisma.user.findUnique({ where: { id: player.id } })).deletedAt).toBeNull();
+  });
+
+  test("support staff can't, staff accounts and staff's own are refused, and a deleted one can't be deleted again", async () => {
+    const player = await createUser();
+    const body = (p) => ({ confirmEmail: p.email, reason: "Ticket 12" });
+
+    expect((await remove(player, body(player), supportToken)).status).toBe(403);
+    expect((await remove(adminStaff, body(adminStaff))).status).toBe(403);
+    expect((await remove(supportStaff, body(supportStaff))).status).toBe(409);
+    expect((await prisma.user.findUnique({ where: { id: supportStaff.id } })).deletedAt).toBeNull();
+
+    expect((await remove(player, body(player))).status).toBe(200);
+    expect((await remove(player, body(player))).status).toBe(409);
+  });
+});
+
 describe("extra scans", () => {
   const scan = (token) => api.post("/scan/barcode", { barcode: "0000000000017" }, { token });
   const user = (id) => prisma.user.findUnique({ where: { id } });

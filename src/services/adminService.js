@@ -15,7 +15,7 @@ const scheduledJobService = require("./scheduledJobService");
 const subscriptionService = require("./subscriptionService");
 const storageService = require("./storageService");
 const ageVerifyService = require("./ageVerifyService");
-const { restoreDeletedAccount } = require("./userService");
+const { restoreDeletedAccount, deleteAccount } = require("./userService");
 const { withAppPath } = require("./notificationLinks");
 
 const PAGE = 25;
@@ -204,6 +204,8 @@ async function getUserDetail(userId, staff = null) {
         : null,
       stripeDashboardUrl: user.stripeCustomerId ? `https://dashboard.stripe.com/customers/${user.stripeCustomerId}` : null,
     },
+    // How long a deleted account can be restored, for the Delete account warning
+    graceDays: config.accountDeletion.graceDays,
     sessions,
     devices: pushTokens,
     clubs: memberships.map((m) => ({ ...m.club, role: m.role, joinedAt: m.joinedAt, leftAt: m.leftAt, isAdmin: m.club.adminId === userId })),
@@ -243,6 +245,28 @@ async function restoreUser(staff, userId) {
   const restored = await restoreDeletedAccount(userId);
   await audit(staff, "user.restore", { type: "user", id: userId });
   return restored;
+}
+
+/**
+ * Delete the player's account, as deleting it in the app does (userService.deleteAccount): a paid
+ * subscription is cancelled, comped Pro ends, they leave their clubs (one they run is handed on or
+ * archived) and are signed out everywhere. Their personal data is erased by the daily purge once
+ * the grace period is over; until then **Restore account** undoes it. `confirmEmail` must be the
+ * account's email, so the wrong player can't be deleted by mistake. Staff accounts are refused:
+ * their role is taken away first (scripts/set-staff-role.js).
+ */
+async function deleteUser(staff, userId, { confirmEmail, reason }) {
+  const user = await targetUser(staff, userId, { email: true });
+  requireOpen(user);
+  if (user.staffRole) {
+    throw new AppError("This is a staff account. Take its staff role away first (scripts/set-staff-role.js … none).", 409);
+  }
+  if ((confirmEmail || "").trim().toLowerCase() !== user.email.toLowerCase()) {
+    throw new AppError("Type the player's email exactly as shown to confirm.", 400);
+  }
+  const { erasedBy } = await deleteAccount(userId);
+  await audit(staff, "user.delete", { type: "user", id: userId }, { reason });
+  return { deleted: true, erasedBy };
 }
 
 /** Sign the player out on every device: each session ends, and its tokens stop working at once. */
@@ -695,6 +719,7 @@ module.exports = {
   searchUsers,
   getUserDetail,
   restoreUser,
+  deleteUser,
   signOutEverywhere,
   resendVerification,
   markEmailVerified,

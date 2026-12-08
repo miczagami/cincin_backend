@@ -111,6 +111,13 @@ export default function UserDetail() {
                   confirm="Ends it now. Without a paid subscription the player goes back to Free, and leaves clubs past the Free limit."
                   run={(v) => api.post(`${path}/end-comp-pro`, v)} onDone={done("Comped Pro ended.")} />
               )}
+              {isAdmin(staff) && open && (
+                <ActionButton label="Delete account" needsReason tone="danger" disabled={self || Boolean(u.staffRole)}
+                  confirm={`As if they deleted it in the app: any paid subscription is cancelled and comped Pro ends, they leave their clubs (one they run is handed on or archived), and they're signed out everywhere. You can restore it for ${d.graceDays ?? 30} days; after that the daily purge erases their personal data for good.${u.staffRole ? " This is a staff account: take its staff role away first." : ""}`}
+                  fields={[{ name: "confirmEmail", label: `Type ${u.email} to confirm`, type: "text" }]}
+                  run={(v) => api.post(`${path}/delete`, v)}
+                  onDone={done("Account deleted. Restore it here within the grace period if needed.")} />
+              )}
             </div>
 
             <div className="grid">

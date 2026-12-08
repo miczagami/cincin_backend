@@ -138,7 +138,7 @@ More on this deploy:
 - **Then the app.** miczagami/cincin_frontend#116 (`e6ea513`) turns the Buy tab into the Cellar, and `/buy` now redirects to `/cellar`. It merged at 11:01:59 UTC, once its CI had passed. It auto-deployed (`bd1a8736`) from 11:02:03 to 11:02:33 UTC.
   - The app's page at `app.playcincin.com` kept the 09:51 UTC build until 11:03:27 UTC, about a minute after the deploy finished. After that it sent the new build: the bottom nav's "Cellar" tab, and the `CellarPage` chunk.
   - The API was live 11 minutes before the app, so no player was given a Cellar the API couldn't answer.
-  - Not checked live: a signed-in player's Cellar. The first player to open the tab is the check: `GET /api/cellar` should answer 200 in the access log.
+  - A signed-in player's Cellar was checked live at 11:30 UTC: see "First Cellar visit" below.
 - **Placeholder links, no bids yet (added 11:14:55 UTC).** No retailer has bid, so each of production's 9 bottles has one link, to keep Buy from showing nothing. Each link is to Dan Murphy's own search page for the bottle (`https://www.danmurphys.com.au/shop/<slug>`), with no price and a `bidCents` of 0. The app shows **Buy** from Dan Murphy's, with no price.
 
   | Bottle | Slug |
@@ -162,7 +162,10 @@ More on this deploy:
 
   `affiliate_clicks.affiliateLinkId` can stay nullable.
 - **A quiet hour** (step 9.1): the runtime log shows no socket activity in the hour before. This was the API's third restart of the day, at 21:50 Sydney on a Tuesday.
-- **Issues closed, with the deploy on record (11:26 UTC).** #97 and miczagami/cincin_frontend#115 closed as completed when their PRs merged. Each now has a closing comment recording what went live, when, and what wasn't checked: [#97](https://github.com/miczagami/cincin_backend/issues/97#issuecomment-7515410626), [frontend#115](https://github.com/miczagami/cincin_frontend/issues/115#issuecomment-7515410983). At 11:27 UTC the access log still had no `/api/cellar` request, so no player had opened the Cellar yet. The first `GET /api/cellar` answered 200 is the live check.
+- **Issues closed, with the deploy on record (11:26 UTC).** #97 and miczagami/cincin_frontend#115 closed as completed when their PRs merged. Each now has a closing comment recording what went live, when, and what wasn't checked: [#97](https://github.com/miczagami/cincin_backend/issues/97#issuecomment-7515410626), [frontend#115](https://github.com/miczagami/cincin_frontend/issues/115#issuecomment-7515410983).
+- **First Cellar visit (11:30 UTC): the live check passed.** A player signed in at 11:30:01 UTC. At 11:30:06 their Cellar loaded: `GET /api/cellar` answered 200, the first Cellar request in production. At 11:30:11 they tapped **Buy**. `affiliate_clicks` has the click: source `cellar`, partner Dan Murphy's, with its link's id. So click tracking works, and the placeholder link was the featured seller.
+  - **The access log shows only the click's preflight** (`OPTIONS /api/commerce/affiliate/click`, 204), not the `POST`. The row in `affiliate_clicks` shows the `POST` arrived. Don't count clicks from the access log; count them from `affiliate_clicks`.
+  - **Not seen from here:** whether Dan Murphy's page opened in the player's browser.
 
 ### Services
 

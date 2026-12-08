@@ -180,6 +180,7 @@ app.use("/api/admin", require("./routes/admin"));                      // admin 
 app.use("/api/palate", require("./routes/palateProfile"));         // Palate Profile dashboard
 app.use("/api/subscription", require("./routes/subscription"));     // Stripe subscriptions
 app.use("/api/commerce", require("./routes/commerce"));             // Buy tab + discovery feed
+app.use("/api/cellar", require("./routes/cellar"));                 // the Cellar tab (was Buy): ratings, notes, featured seller
 app.use("/api/notifications", require("./routes/notifications"));   // Notification centre + push
 
 // ─── Error handling ───

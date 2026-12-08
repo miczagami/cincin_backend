@@ -101,6 +101,7 @@ model User {
   palateStats           PalateCategory[]
   palateSnapshots       PalateSnapshot[]    // Phase 4: per-game accuracy trend
   bottleScans           BottleScan[]
+  cellarEntries         CellarEntry[]       // their rating and note for each bottle in their Cellar
   passwordResets        PasswordReset[]
   sessions              Session[]
   pushTokens            PushToken[]         // Phase 4: push notification tokens
@@ -247,6 +248,7 @@ model Bottle {
   games             Game[]
   scans             BottleScan[]
   affiliateLinks    AffiliateLink[]
+  cellarEntries     CellarEntry[]
   sponsoredTastings SponsoredTasting[] // Phase 4
   sponsoredBonuses  SponsoredBonus[]
 
@@ -304,6 +306,10 @@ model AffiliateLink {
   url       String
   price     Float?
   currency  String? @default("AUD")
+  // What the retailer pays per click, in cents of the link's currency, as agreed with staff. The
+  // bottle's highest bid is its featured seller, behind the Cellar's Buy button (cincin_backend#97).
+  bidCents  Int      @default(0)
+  createdAt DateTime @default(now())
 
   bottle Bottle @relation(fields: [bottleId], references: [id], onDelete: Cascade)
   clicks AffiliateClick[] // Phase 4
@@ -312,18 +318,38 @@ model AffiliateLink {
   @@map("affiliate_links")
 }
 
+// A player's own rating and note for a bottle in their Cellar (the tab that was Buy, cincin_backend#97).
+// Not to be confused with Cellar Clubs. A bottle is in a player's Cellar when they've scanned it or
+// played a completed game of it; this row exists only once they rate it or write a note.
+model CellarEntry {
+  id        String   @id @default(cuid())
+  userId    String
+  bottleId  String
+  rating    Int?     // 1–5 glasses
+  notes     String?  // up to 500 characters
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bottle Bottle @relation(fields: [bottleId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, bottleId])
+  @@index([bottleId])
+  @@map("cellar_entries")
+}
+
 // Phase 4: Affiliate click tracking
 model AffiliateClick {
   id              String   @id @default(cuid())
   userId          String?
-  affiliateLinkId String
+  affiliateLinkId String? // null once staff remove the link: the click still counts for its partner
   bottleId        String
   partner         String
   source          String   @default("buy_tab") // buy_tab, scan_confirm, game_results
   clickedAt       DateTime @default(now())
 
   user          User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
-  affiliateLink AffiliateLink @relation(fields: [affiliateLinkId], references: [id], onDelete: Cascade)
+  affiliateLink AffiliateLink? @relation(fields: [affiliateLinkId], references: [id], onDelete: SetNull)
 
   @@index([userId])
   @@index([affiliateLinkId])

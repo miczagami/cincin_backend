@@ -168,6 +168,7 @@ async function exportData(userId) {
       },
       palateStats: true,
       bottleScans: true,
+      cellarEntries: true, // their ratings and notes in the Cellar
       notifications: { take: 100, orderBy: { createdAt: "desc" } },
     },
   });
@@ -213,6 +214,9 @@ async function exportDataCSV(userId) {
       },
       palateStats: true,
       bottleScans: {
+        include: { bottle: { select: { name: true, category: true } } },
+      },
+      cellarEntries: {
         include: { bottle: { select: { name: true, category: true } } },
       },
     },
@@ -300,6 +304,20 @@ async function exportDataCSV(userId) {
     ),
   ].join("\n");
 
+  // Cellar ratings and notes CSV
+  const cellarCSV = [
+    "bottle_name,bottle_category,rating,notes,updated_at",
+    ...user.cellarEntries.map((entry) =>
+      [
+        `"${escapeCSV(entry.bottle.name)}"`,
+        entry.bottle.category,
+        entry.rating ?? "",
+        `"${escapeCSV(entry.notes || "")}"`,
+        entry.updatedAt.toISOString(),
+      ].join(",")
+    ),
+  ].join("\n");
+
   // Club memberships CSV
   const clubsCSV = [
     "club_name,role,joined_at,left_at",
@@ -320,6 +338,7 @@ async function exportDataCSV(userId) {
       games: gamesCSV,
       guesses: guessesCSV,
       scans: scansCSV,
+      cellar: cellarCSV,
       palate_stats: palateCSV,
       club_memberships: clubsCSV,
     },

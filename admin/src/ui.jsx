@@ -188,13 +188,17 @@ export const ACTION_LABELS = {
   "job.reset": "Reset a scheduled job to its default",
   "job.run": "Ran a scheduled job now",
   "staff.set_role": "Changed a staff role",
+  "retailer_link.add": "Added a retailer link",
+  "retailer_link.update": "Changed a retailer link",
+  "retailer_link.remove": "Removed a retailer link",
 };
 
 const DETAIL_LABELS = {
   reason: "Reason", days: "Days", until: "Until", previous: "Was", value: "Now", fromUserId: "From",
   toUserId: "To", scansUsedBefore: "Scans used before", audience: "Audience", title: "Title",
   recipientCount: "Players", role: "Role", before: "Was", after: "Now", amount: "Extra scans",
-  self: "Own account",
+  self: "Own account", bottleId: "Bottle", partner: "Retailer", url: "Link", price: "Price",
+  currency: "Currency", bidCents: "Bid (cents)", changed: "Changed",
 };
 
 // A scheduled job's state in an audit entry ({ enabled, schedule }), as staff would say it

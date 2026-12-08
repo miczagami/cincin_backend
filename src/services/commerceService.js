@@ -107,7 +107,7 @@ async function getBottleAffiliateLinks(bottleId) {
  *
  * @param {string} userId - may be null for unauthenticated clicks
  * @param {string} affiliateLinkId
- * @param {string} source - 'buy_tab' | 'scan_confirm' | 'game_results'
+ * @param {string} source - 'cellar' | 'buy_tab' | 'scan_confirm' | 'game_results'
  */
 async function trackAffiliateClick(userId, affiliateLinkId, source = "buy_tab") {
   const link = await prisma.affiliateLink.findUnique({

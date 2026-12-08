@@ -112,6 +112,7 @@ async function eraseLocalData(userId) {
     await tx.palateCategory.deleteMany(mine);
     await tx.palateSnapshot.deleteMany(mine);
     await tx.bottleScan.deleteMany(mine);
+    await tx.cellarEntry.deleteMany(mine); // their ratings and notes in the Cellar
     await tx.engagementSummary.deleteMany(mine);
     await tx.offlineSyncQueue.deleteMany(mine);
     // Which sponsored bottles the player tasted, kept only so they earn each bonus once: they can't

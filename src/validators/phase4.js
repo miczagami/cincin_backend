@@ -21,8 +21,8 @@ const affiliateClickRules = [
     .withMessage("affiliateLinkId is required"),
   body("source")
     .optional()
-    .isIn(["buy_tab", "scan_confirm", "game_results"])
-    .withMessage("source must be buy_tab, scan_confirm, or game_results"),
+    .isIn(["cellar", "buy_tab", "scan_confirm", "game_results"])
+    .withMessage("source must be cellar, buy_tab, scan_confirm, or game_results"),
 ];
 
 const pushTokenRules = [

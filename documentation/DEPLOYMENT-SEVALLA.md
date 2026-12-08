@@ -162,6 +162,7 @@ More on this deploy:
 
   `affiliate_clicks.affiliateLinkId` can stay nullable.
 - **A quiet hour** (step 9.1): the runtime log shows no socket activity in the hour before. This was the API's third restart of the day, at 21:50 Sydney on a Tuesday.
+- **Issues closed, with the deploy on record (11:26 UTC).** #97 and miczagami/cincin_frontend#115 closed as completed when their PRs merged. Each now has a closing comment recording what went live, when, and what wasn't checked: [#97](https://github.com/miczagami/cincin_backend/issues/97#issuecomment-7515410626), [frontend#115](https://github.com/miczagami/cincin_frontend/issues/115#issuecomment-7515410983). At 11:27 UTC the access log still had no `/api/cellar` request, so no player had opened the Cellar yet. The first `GET /api/cellar` answered 200 is the live check.
 
 ### Services
 

@@ -129,7 +129,7 @@ describe("strengths and weaknesses", () => {
   test("a category at 100% is never a weakness, even one left out of the strengths", async () => {
     const profile = await profileWith([category("oak", 100), category("berry", 100), category("smoke", 100)]);
 
-    expect(names(profile.strengths)).toEqual(["oak", "berry"]);
+    expect(names(profile.strengths)).toEqual(["berry", "oak"]);
     expect(names(profile.weaknesses)).toEqual([]);
   });
 
@@ -138,7 +138,7 @@ describe("strengths and weaknesses", () => {
       category("vanilla", 100), category("cherry", 100), category("cedar", 0), category("plum", 0),
     ]);
 
-    expect(names(profile.strengths)).toEqual(["vanilla", "cherry"]);
+    expect(names(profile.strengths)).toEqual(["cherry", "vanilla"]);
     expect(names(profile.weaknesses)).toEqual(["cedar", "plum"]);
   });
 
@@ -148,6 +148,31 @@ describe("strengths and weaknesses", () => {
 
     expect(names(profile.strengths)).toEqual(["c95", "c90", "c85", "c80", "c75"]);
     expect(names(profile.weaknesses)).toEqual(["c10", "c20", "c30", "c40", "c50"]);
+  });
+
+  test("categories with the same accuracy are split the same way whatever order their rows come in", async () => {
+    const rows = [category("oak", 75), category("smoke", 50), category("berry", 50), category("cedar", 25)];
+
+    const profile = await profileWith(rows);
+    const reversed = await profileWith([...rows].reverse());
+
+    expect(names(profile.strengths)).toEqual(["oak", "berry"]);
+    expect(names(profile.weaknesses)).toEqual(["cedar", "smoke"]);
+    expect(names(reversed.strengths)).toEqual(names(profile.strengths));
+    expect(names(reversed.weaknesses)).toEqual(names(profile.weaknesses));
+  });
+
+  test("of more than five categories tied at the bottom, the same five are weaknesses whatever order their rows come in", async () => {
+    const rows = [
+      ...[90, 80, 70, 60, 50].map((a) => category(`c${a}`, a)),
+      ...["tar", "sage", "rose", "plum", "musk", "lime", "fig"].map((name) => category(name, 0)),
+    ];
+
+    const profile = await profileWith(rows);
+    const reversed = await profileWith([...rows].reverse());
+
+    expect(names(profile.weaknesses)).toEqual(["fig", "lime", "musk", "plum", "rose"]);
+    expect(names(reversed.weaknesses)).toEqual(names(profile.weaknesses));
   });
 
   test("only the categories in 3 or more games are split between the two", async () => {

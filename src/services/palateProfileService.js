@@ -83,13 +83,15 @@ async function getProfile(userId, { view = "all_time" } = {}) {
   );
   // Strengths take at most the top half, so the rest are left for weaknesses (#95)
   const strengthCount = Math.min(TOP_N, Math.ceil(qualified.length / 2));
+  // Ties go by name, so the database's order of tied rows never moves a category between lists
+  const byName = (a, b) => a.category.localeCompare(b.category);
   const strengths = qualified
     .filter((c) => c.accuracy > 0)
-    .sort((a, b) => b.accuracy - a.accuracy)
+    .sort((a, b) => b.accuracy - a.accuracy || byName(a, b))
     .slice(0, strengthCount);
   const weaknesses = qualified
     .filter((c) => !strengths.includes(c) && c.accuracy < 100)
-    .sort((a, b) => a.accuracy - b.accuracy)
+    .sort((a, b) => a.accuracy - b.accuracy || byName(a, b))
     .slice(0, TOP_N);
 
   return {

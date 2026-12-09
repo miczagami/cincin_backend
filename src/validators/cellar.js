@@ -4,8 +4,13 @@
 const { body, param } = require("express-validator");
 const { NOTES_MAX } = require("../services/cellarService");
 
+const bottleIdRule = param("bottleId").isString().isLength({ min: 1, max: 64 }).withMessage("Bottle not found");
+
+/** Adding a bottle to the Cellar: only the bottle */
+const cellarAddRules = [bottleIdRule];
+
 const cellarEntryRules = [
-  param("bottleId").isString().isLength({ min: 1, max: 64 }).withMessage("Bottle not found"),
+  bottleIdRule,
   // A whole number of glasses, or null to clear it. A string ("4") or a fraction is refused.
   body("rating")
     .optional({ values: "undefined" })
@@ -19,4 +24,4 @@ const cellarEntryRules = [
     .withMessage("Send a rating or notes"),
 ];
 
-module.exports = { cellarEntryRules };
+module.exports = { cellarEntryRules, cellarAddRules };

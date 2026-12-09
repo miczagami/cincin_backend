@@ -196,6 +196,49 @@ describe("PUT /api/cellar/:bottleId", () => {
   });
 });
 
+describe("POST /api/cellar/:bottleId (a bottle looked up, not played)", () => {
+  test("needs a sign-in", async () => {
+    expect((await api.post(`/cellar/${PENFOLDS}`)).status).toBe(401);
+  });
+
+  test("puts a bottle picked from search in the Cellar, at the top", async () => {
+    const me = await player();
+    await scan(me, PACIFIC_ALE, new Date(Date.now() - 3600e3));
+
+    const res = await api.post(`/cellar/${CLOUDY_BAY}`, undefined, { token: me.token });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ bottleId: CLOUDY_BAY });
+
+    const cellar = await cellarOf(me);
+    expect(cellar.bottles.map((b) => b.bottleId)).toEqual([CLOUDY_BAY, PACIFIC_ALE]);
+    // Not a scan of the camera's: the free-tier count of scans is left alone
+    const user = await prisma.user.findUnique({ where: { id: me.id }, select: { monthlyScansUsed: true } });
+    expect(user.monthlyScansUsed).toBe(0);
+  });
+
+  test("a bottle just scanned isn't recorded twice", async () => {
+    const me = await player();
+    await scan(me, PENFOLDS);
+    expect((await api.post(`/cellar/${PENFOLDS}`, undefined, { token: me.token })).status).toBe(200);
+    expect(await prisma.bottleScan.count({ where: { userId: me.id, bottleId: PENFOLDS } })).toBe(1);
+  });
+
+  test("a bottle scanned long ago comes back to the top", async () => {
+    const me = await player();
+    await scan(me, PENFOLDS, new Date(Date.now() - 48 * 3600e3));
+    await scan(me, PACIFIC_ALE, new Date(Date.now() - 3600e3));
+    expect((await api.post(`/cellar/${PENFOLDS}`, undefined, { token: me.token })).status).toBe(200);
+    expect((await cellarOf(me)).bottles.map((b) => b.bottleId)).toEqual([PENFOLDS, PACIFIC_ALE]);
+  });
+
+  test("answers 404 for a bottle that doesn't exist", async () => {
+    const me = await player();
+    const res = await api.post("/cellar/no-such-bottle", undefined, { token: me.token });
+    expect(res.status).toBe(404);
+    expect(await cellarOf(me)).toEqual({ bottles: [], total: 0 });
+  });
+});
+
 describe("the featured seller", () => {
   const link = (bottleId, partner, bidCents, price, createdAt = new Date()) => prisma.affiliateLink.create({
     data: { bottleId, partner, url: `https://${partner.toLowerCase()}.example/buy`, bidCents, price, createdAt },

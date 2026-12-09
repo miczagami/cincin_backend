@@ -89,14 +89,18 @@ describe("strengths and weaknesses", () => {
     category: name, accuracy, totalGuesses: 4, correctGuesses: 0, gamesAppearedIn: 3, nodeId: null,
   });
 
-  /** The Pro player's all-time profile, with `categories` as their aggregate category rows. */
-  async function profileWith(categories) {
+  /** A Pro player with 5 games, whose aggregate category rows are `categories`. */
+  function stubProPlayer(categories) {
     prisma.user.findUnique.mockResolvedValue({ subscriptionTier: "PRO", displayName: "Sam", avatarUrl: null });
     prisma.gamePlayer.count.mockResolvedValue(5);
     prisma.gamePlayer.findMany.mockResolvedValue([]);
     prisma.palateCategory.groupBy.mockResolvedValue([]);
     prisma.palateSnapshot.findMany.mockResolvedValue([]);
     prisma.palateCategory.findMany.mockImplementation(async ({ where }) => (where.nodeId ? [] : categories));
+  }
+  /** That player's all-time profile. */
+  async function profileWith(categories) {
+    stubProPlayer(categories);
     return getProfile("u1");
   }
   const names = (list) => list.map((c) => c.category);
@@ -157,7 +161,7 @@ describe("strengths and weaknesses", () => {
   });
 
   test("recent form splits them the same way", async () => {
-    await profileWith([]);
+    stubProPlayer([]);
     // The last games: one category, guessed right in each of 3 games
     prisma.gamePlayer.findMany.mockResolvedValue(["g1", "g2", "g3"].map((gameId) => ({
       id: `gp-${gameId}`, gameId, totalScore: 0, game: { bottle: { category: "WINE" } }, guesses: [],

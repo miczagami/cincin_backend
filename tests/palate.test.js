@@ -150,14 +150,14 @@ describe("strengths and weaknesses", () => {
     expect(names(profile.weaknesses)).toEqual(["c10", "c20", "c30", "c40", "c50"]);
   });
 
-  test("categories with the same accuracy are split the same way whatever order their rows come in", async () => {
+  test("a category tied with the lowest strength but left out of the strengths is no weakness, whatever order their rows come in", async () => {
     const rows = [category("oak", 75), category("smoke", 50), category("berry", 50), category("cedar", 25)];
 
     const profile = await profileWith(rows);
     const reversed = await profileWith([...rows].reverse());
 
     expect(names(profile.strengths)).toEqual(["oak", "berry"]);
-    expect(names(profile.weaknesses)).toEqual(["cedar", "smoke"]);
+    expect(names(profile.weaknesses)).toEqual(["cedar"]);
     expect(names(reversed.strengths)).toEqual(names(profile.strengths));
     expect(names(reversed.weaknesses)).toEqual(names(profile.weaknesses));
   });

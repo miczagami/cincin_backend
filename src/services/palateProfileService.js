@@ -89,8 +89,10 @@ async function getProfile(userId, { view = "all_time" } = {}) {
     .filter((c) => c.accuracy > 0)
     .sort((a, b) => b.accuracy - a.accuracy || byName(a, b))
     .slice(0, strengthCount);
+  // A weakness scores below every strength: none at 100%, none tied with a strength (#95)
+  const weakBelow = strengths.length ? strengths[strengths.length - 1].accuracy : 100;
   const weaknesses = qualified
-    .filter((c) => !strengths.includes(c) && c.accuracy < 100)
+    .filter((c) => c.accuracy < weakBelow)
     .sort((a, b) => a.accuracy - b.accuracy || byName(a, b))
     .slice(0, TOP_N);
 

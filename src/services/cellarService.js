@@ -187,4 +187,29 @@ async function saveEntry(userId, bottleId, changes) {
   return { bottleId, rating: entry.rating, notes: entry.notes };
 }
 
-module.exports = { getCellar, saveEntry, featuredLink, gameContext, NOTES_MAX, CELLAR_LIMIT };
+// A scan of the bottle this recent is the one that found it: adding it to the Cellar records nothing more
+const JUST_SCANNED_MS = 10 * 60 * 1000;
+
+/**
+ * Put a bottle in the player's Cellar without playing it: one they scanned or searched for to look
+ * up. Recorded as a scan by search (a Cellar is the bottles scanned or played), at the top of the
+ * Cellar, unless they scanned it in the last few minutes, which already put it there. It isn't a
+ * camera scan, so the free tier's monthly count of scans is left alone. Returns { bottleId }.
+ */
+async function addBottle(userId, bottleId) {
+  const bottle = await prisma.bottle.findUnique({ where: { id: bottleId }, select: { id: true } });
+  if (!bottle) throw new AppError("Bottle not found", 404);
+
+  const justScanned = await prisma.bottleScan.findFirst({
+    where: { userId, bottleId, createdAt: { gte: new Date(Date.now() - JUST_SCANNED_MS) } },
+    select: { id: true },
+  });
+  if (!justScanned) {
+    await prisma.bottleScan.create({
+      data: { userId, bottleId, inputMethod: "MANUAL_SEARCH", confidence: 1.0, aiResponse: { addedToCellar: true } },
+    });
+  }
+  return { bottleId };
+}
+
+module.exports = { getCellar, saveEntry, addBottle, featuredLink, gameContext, NOTES_MAX, CELLAR_LIMIT };

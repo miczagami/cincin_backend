@@ -3,12 +3,16 @@
  * type, as percentages) and the per-game trend snapshot.
  */
 jest.mock("../src/config/database", () => ({
-  palateCategory: { findFirst: jest.fn(), update: jest.fn(), create: jest.fn() },
-  palateSnapshot: { upsert: jest.fn() },
+  palateCategory: { findFirst: jest.fn(), update: jest.fn(), create: jest.fn(), findMany: jest.fn(), groupBy: jest.fn() },
+  palateSnapshot: { upsert: jest.fn(), findMany: jest.fn() },
+  user: { findUnique: jest.fn() },
+  gamePlayer: { count: jest.fn(), findMany: jest.fn() },
+  guess: { findMany: jest.fn() },
+  flavourNode: { findMany: jest.fn() },
 }));
 
 const prisma = require("../src/config/database");
-const { recordGameResults } = require("../src/services/palateProfileService");
+const { recordGameResults, getProfile } = require("../src/services/palateProfileService");
 
 beforeEach(() => jest.clearAllMocks());
 
@@ -75,5 +79,98 @@ describe("by node of the drink's flavour tree (Priority 11)", () => {
     await recordGameResults("u1", "g4", { drinkType: "WINE", guesses: [{ category: "cherry", isCorrect: true }] });
 
     for (const [{ data }] of prisma.palateCategory.update.mock.calls) expect(data).not.toHaveProperty("nodeId");
+  });
+});
+
+// A player's strengths and weaknesses (#95): the qualified categories (in 3+ games) split between
+// the two lists, never both, and a category at 100% is no weakness nor one at 0% a strength
+describe("strengths and weaknesses", () => {
+  const category = (name, accuracy) => ({
+    category: name, accuracy, totalGuesses: 4, correctGuesses: 0, gamesAppearedIn: 3, nodeId: null,
+  });
+
+  /** The Pro player's all-time profile, with `categories` as their aggregate category rows. */
+  async function profileWith(categories) {
+    prisma.user.findUnique.mockResolvedValue({ subscriptionTier: "PRO", displayName: "Sam", avatarUrl: null });
+    prisma.gamePlayer.count.mockResolvedValue(5);
+    prisma.gamePlayer.findMany.mockResolvedValue([]);
+    prisma.palateCategory.groupBy.mockResolvedValue([]);
+    prisma.palateSnapshot.findMany.mockResolvedValue([]);
+    prisma.palateCategory.findMany.mockImplementation(async ({ where }) => (where.nodeId ? [] : categories));
+    return getProfile("u1");
+  }
+  const names = (list) => list.map((c) => c.category);
+
+  test("a player with one category, at 100%, has it as a strength and no weakness", async () => {
+    const profile = await profileWith([category("liquorice", 100)]);
+
+    expect(names(profile.strengths)).toEqual(["liquorice"]);
+    expect(names(profile.weaknesses)).toEqual([]);
+  });
+
+  test("a player with three categories has the top half as strengths and the rest as weaknesses", async () => {
+    const profile = await profileWith([category("oak", 100), category("berry", 50), category("smoke", 25)]);
+
+    expect(names(profile.strengths)).toEqual(["oak", "berry"]);
+    expect(names(profile.weaknesses)).toEqual(["smoke"]);
+  });
+
+  test("a player with one category, at 0%, has it as a weakness and no strength", async () => {
+    const profile = await profileWith([category("tobacco", 0)]);
+
+    expect(names(profile.strengths)).toEqual([]);
+    expect(names(profile.weaknesses)).toEqual(["tobacco"]);
+  });
+
+  test("a category at 100% is never a weakness, even one left out of the strengths", async () => {
+    const profile = await profileWith([category("oak", 100), category("berry", 100), category("smoke", 100)]);
+
+    expect(names(profile.strengths)).toEqual(["oak", "berry"]);
+    expect(names(profile.weaknesses)).toEqual([]);
+  });
+
+  test("a player with two categories at 100% and two at 0% has the first as strengths and the second as weaknesses", async () => {
+    const profile = await profileWith([
+      category("vanilla", 100), category("cherry", 100), category("cedar", 0), category("plum", 0),
+    ]);
+
+    expect(names(profile.strengths)).toEqual(["vanilla", "cherry"]);
+    expect(names(profile.weaknesses)).toEqual(["cedar", "plum"]);
+  });
+
+  test("a player with twelve categories has the top 5 as strengths and the bottom 5 as weaknesses", async () => {
+    const accuracies = [95, 90, 85, 80, 75, 70, 60, 50, 40, 30, 20, 10];
+    const profile = await profileWith(accuracies.map((a) => category(`c${a}`, a)));
+
+    expect(names(profile.strengths)).toEqual(["c95", "c90", "c85", "c80", "c75"]);
+    expect(names(profile.weaknesses)).toEqual(["c10", "c20", "c30", "c40", "c50"]);
+  });
+
+  test("only the categories in 3 or more games are split between the two", async () => {
+    const fewGames = (name, accuracy) => ({ ...category(name, accuracy), gamesAppearedIn: 2 });
+    const profile = await profileWith([
+      category("oak", 80), fewGames("berry", 70), fewGames("smoke", 30), category("cedar", 20),
+    ]);
+
+    expect(names(profile.strengths)).toEqual(["oak"]);
+    expect(names(profile.weaknesses)).toEqual(["cedar"]);
+  });
+
+  test("recent form splits them the same way", async () => {
+    await profileWith([]);
+    // The last games: one category, guessed right in each of 3 games
+    prisma.gamePlayer.findMany.mockResolvedValue(["g1", "g2", "g3"].map((gameId) => ({
+      id: `gp-${gameId}`, gameId, totalScore: 0, game: { bottle: { category: "WINE" } }, guesses: [],
+    })));
+    prisma.guess.findMany.mockResolvedValue(["g1", "g2", "g3"].map((gameId) => ({
+      isCorrect: true, pointsAwarded: 2, flavourNodeId: null, tastingNote: { genericNote: "liquorice", note: "liquorice" },
+      round: { gameId, game: { bottle: { category: "WINE" } } },
+    })));
+    prisma.flavourNode.findMany.mockResolvedValue([]);
+
+    const profile = await getProfile("u1", { view: "recent" });
+
+    expect(names(profile.strengths)).toEqual(["liquorice"]);
+    expect(names(profile.weaknesses)).toEqual([]);
   });
 });

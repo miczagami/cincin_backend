@@ -8,7 +8,7 @@ const { AppError } = require("../utils/helpers");
 //
 //  Provides the full analytics dashboard API:
 //    - Accuracy by flavour category
-//    - Strengths (top 5) and weaknesses (bottom 5)
+//    - Strengths and weaknesses: the qualified categories split between the two
 //    - Accuracy by drink type (wine, beer, spirits)
 //    - Trend-over-time chart data (per-game accuracy snapshots)
 //    - All-time and recent-form (last 10 games) views
@@ -18,7 +18,7 @@ const { AppError } = require("../utils/helpers");
 
 const MIN_GAMES_FOR_PROFILE = 3; // Section 6.2: 3 games required
 const MIN_GAMES_FOR_RANKING = 3; // Section 6.3.2: 3 games for top/bottom lists
-const TOP_N = 5;                 // top 5 strengths, bottom 5 weaknesses
+const TOP_N = 5;                 // at most 5 strengths and 5 weaknesses
 const RECENT_FORM_GAMES = 10;   // Section 6.4: last 10 games
 const LOW_CONFIDENCE_THRESHOLD = 5; // Section 6.5: below 5 games = low confidence
 
@@ -81,11 +81,19 @@ async function getProfile(userId, { view = "all_time" } = {}) {
   const qualified = categoryAccuracy.filter(
     (c) => c.gamesAppearedIn >= MIN_GAMES_FOR_RANKING
   );
+  // Strengths take at most the top half, so the rest are left for weaknesses (#95)
+  const strengthCount = Math.min(TOP_N, Math.ceil(qualified.length / 2));
+  // Ties go by name, so the database's order of tied rows never moves a category between lists
+  const byName = (a, b) => a.category.localeCompare(b.category);
   const strengths = qualified
-    .sort((a, b) => b.accuracy - a.accuracy)
-    .slice(0, TOP_N);
+    .filter((c) => c.accuracy > 0)
+    .sort((a, b) => b.accuracy - a.accuracy || byName(a, b))
+    .slice(0, strengthCount);
+  // A weakness scores below every strength: none at 100%, none tied with a strength (#95)
+  const weakBelow = strengths.length ? strengths[strengths.length - 1].accuracy : 100;
   const weaknesses = qualified
-    .sort((a, b) => a.accuracy - b.accuracy)
+    .filter((c) => c.accuracy < weakBelow)
+    .sort((a, b) => a.accuracy - b.accuracy || byName(a, b))
     .slice(0, TOP_N);
 
   return {

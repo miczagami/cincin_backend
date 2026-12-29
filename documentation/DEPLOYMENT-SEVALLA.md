@@ -277,6 +277,12 @@ Configured on 4 December: a restricted live key (Write on Customers, Checkout Se
 7. **Within 7 days of the cutover window, add the `api.playcincin.com` domain** (application → **Domains** → **Add domain**), and add only its `_acme-challenge` record in Cloudflare (DNS only). The CNAME has to wait for the cutover, because Railway's record still holds that name. With the challenge record already in place, the cutover only waits for the CNAME.
    - With Cloudflare's nameservers the CNAME is also the verification record, so the domain stays in **Verification** until the cutover. Sevalla gives up on a domain after 7 days in Verification (**Timed out**, which is final), and adding it again gives new record values. So don't add it earlier, and check it still says **Verification** just before step 6.1. If it timed out, delete it, add it again, and replace the `_acme-challenge` record with the new value.
 
+**Trial conversions and renewals in Google Analytics.** Stripe charges these with the app closed, so the API reports them (`src/services/analyticsService.js`). To switch it on:
+1. Google Analytics → Admin → Data streams → the web stream → **Measurement Protocol API secrets** → create one. Set it on the API as `GA_API_SECRET` (runtime only), then redeploy. Unset, nothing is sent. Don't set it on a rehearsal API.
+2. Stripe → Developers → Webhooks → the live destination: add `invoice.paid` to its events.
+
+Only subscriptions started after both this and the app's side are deployed are counted, and only for players whose browser runs Google Analytics. Use Stripe for revenue.
+
 ## 3. App (`cincin_frontend`)
 
 1. Sevalla → **Static sites** → **Add static site**:

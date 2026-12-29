@@ -243,6 +243,13 @@ module.exports = {
     annualPriceAud: 9.99, // per month, billed annually ($119.88/year)
   },
 
+  // Google Analytics, for the payments Stripe takes with the app closed (analyticsService).
+  // Without the API secret nothing is sent. The measurement ID is public: the app and site send to it.
+  analytics: {
+    measurementId: process.env.GA_MEASUREMENT_ID || "G-1CKXF0V9GF",
+    apiSecret: process.env.GA_API_SECRET || null,
+  },
+
   // ═══════════════════════════════════════════
   //  PHASE 4: Email Service (Sections 10.1, 10.4)
   // ═══════════════════════════════════════════

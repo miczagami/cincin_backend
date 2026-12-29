@@ -12,6 +12,11 @@ const checkoutRules = [
     .bail()
     .isIn(["monthly", "annual"])
     .withMessage("Plan must be 'monthly' or 'annual'"),
+  // The browser's Google Analytics client ID, kept with the subscription (analyticsService). A bad one
+  // is dropped rather than refused: it must never stop a player paying
+  body("gaClientId").customSanitizer((value) => (
+    typeof value === "string" && /^\d{1,20}\.\d{1,20}$/.test(value) ? value : undefined
+  )),
   // Return links are built on the server (subscriptionService), so none are accepted here
 ];
 

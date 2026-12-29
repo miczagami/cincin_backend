@@ -2,6 +2,7 @@ const prisma = require("../config/database");
 const config = require("../config");
 const { AppError } = require("../utils/helpers");
 const { appLink } = require("./appLinks");
+const analytics = require("./analyticsService");
 
 // ═══════════════════════════════════════════════════════════════
 //  SUBSCRIPTION SERVICE — Phase 4 (Stripe Integration)
@@ -78,11 +79,11 @@ async function getSubscriptionStatus(userId) {
  * Requires email verification (Section 7.2).
  *
  * @param {string} userId
- * @param {object} options - { plan: 'monthly' | 'annual' }
+ * @param {object} options - { plan: 'monthly' | 'annual', gaClientId: the browser's Google Analytics client ID, if any }
  */
 // Stripe's return links are built here from APP_URL, never taken from the request, so nobody can
 // have Stripe send a paying player to another site.
-async function createCheckoutSession(userId, { plan = "monthly" }) {
+async function createCheckoutSession(userId, { plan = "monthly", gaClientId }) {
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: {
@@ -148,14 +149,13 @@ async function createCheckoutSession(userId, { plan = "monthly" }) {
     success_url: appLink("subscriptionSuccess"),
     cancel_url: appLink("subscriptionCancel"),
     metadata: { userId: user.id, plan },
+    // gaClientId: whose later payments to tell Google Analytics about (handleInvoicePaid)
+    subscription_data: { metadata: { userId: user.id, ...(gaClientId && { gaClientId }) } },
   };
 
   // Apply trial if eligible (Section 8.2: 7-day trial after first game)
   if (user.trialEligible) {
-    sessionParams.subscription_data = {
-      trial_period_days: 7,
-      metadata: { userId: user.id },
-    };
+    sessionParams.subscription_data.trial_period_days = 7;
   }
 
   const session = await stripe.checkout.sessions.create(sessionParams);
@@ -338,6 +338,8 @@ async function handleWebhookEvent(event) {
       return handleSubscriptionUpdated(event.data.object, event.id);
     case "customer.subscription.deleted":
       return handleSubscriptionDeleted(event.data.object);
+    case "invoice.paid":
+      return handleInvoicePaid(event.data.object);
     case "invoice.payment_failed":
       return handlePaymentFailed(event.data.object);
     default:
@@ -448,6 +450,22 @@ async function handleSubscriptionDeleted(subscription) {
 
   // Handle club membership reduction (Section 8.2: downgrade to 1 club)
   await handleDowngradeClubMemberships(user.id);
+}
+
+/**
+ * Stripe charged a subscription: tell Google Analytics of a trial that became a paid subscription, or
+ * a renewal. Analytics only, so nothing here may fail the webhook, which Stripe would then resend.
+ */
+async function handleInvoicePaid(invoice) {
+  const subscriptionId = analytics.subscriptionIdOf(invoice);
+  if (!config.analytics.apiSecret || !subscriptionId || invoice.billing_reason !== "subscription_cycle") return;
+  try {
+    // Read from Stripe, which answers in the version getStripe() pins, whatever the webhook's is
+    const subscription = await getStripe().subscriptions.retrieve(subscriptionId);
+    await analytics.sendEvents(subscription.metadata?.gaClientId, analytics.paidInvoiceEvents(invoice, subscription));
+  } catch (err) {
+    console.warn(`[Subscription] Paid invoice not counted in analytics: ${err.message}`);
+  }
 }
 
 async function handlePaymentFailed(invoice) {

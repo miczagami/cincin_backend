@@ -38,7 +38,7 @@ router.get("/status", requireAuthBeforeConsent, async (req, res, next) => {
 router.post("/checkout", requireAuth, requireEmailVerified, checkoutRules, validate, async (req, res, next) => {
   try {
     // Return links come from APP_URL on the server; any the request sends are ignored
-    const session = await subscriptionService.createCheckoutSession(req.user.id, { plan: req.body.plan });
+    const session = await subscriptionService.createCheckoutSession(req.user.id, { plan: req.body.plan, gaClientId: req.body.gaClientId });
     res.json(session);
   } catch (err) {
     next(err);
